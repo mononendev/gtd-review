@@ -37,6 +37,10 @@ const (
 	verbResched      = "resched"
 	verbReschedModal = "reschedmodal"
 	verbNextPick     = "nextpick"
+	verbPlan         = "plan"
+	verbPlanDir      = "plandir"
+	verbPlanLaunch   = "planlaunch"
+	verbPlanRetry    = "planretry"
 )
 
 // customID builds "<verb>:<id>" plus optional ":<extra>" segments.
@@ -76,13 +80,27 @@ func retryID(proposalID int64, kind apply.Kind, date string) string {
 const (
 	cmdReview       = "review"
 	cmdReviewStatus = "review-status"
+	cmdPlan         = "plan"
+
+	optPrompt = "prompt"
+	optDir    = "dir"
 )
 
-func commands() []*discordgo.ApplicationCommand {
-	return []*discordgo.ApplicationCommand{
+func (b *Bot) commands() []*discordgo.ApplicationCommand {
+	cmds := []*discordgo.ApplicationCommand{
 		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
 		{Name: cmdReviewStatus, Description: "Show the open review"},
 	}
+	if b.cfg.Planner != nil {
+		cmds = append(cmds, &discordgo.ApplicationCommand{
+			Name: cmdPlan, Description: "Start an omp plan session on the agents VM",
+			Options: []*discordgo.ApplicationCommandOption{
+				{Type: discordgo.ApplicationCommandOptionString, Name: optPrompt, Description: "What to plan", Required: true, MaxLength: 4000},
+				{Type: discordgo.ApplicationCommandOptionString, Name: optDir, Description: "Project directory", Required: true, Autocomplete: true},
+			},
+		})
+	}
+	return cmds
 }
 
 func threadLink(guildID, threadID string) string {

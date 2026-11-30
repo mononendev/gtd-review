@@ -12,6 +12,7 @@ import (
 
 	"github.com/mononendev/gtd-review/internal/apply"
 	"github.com/mononendev/gtd-review/internal/db/dbtest"
+	"github.com/mononendev/gtd-review/internal/plansession"
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
@@ -43,6 +44,7 @@ type fakeDiscord struct {
 	acks      []*discordgo.InteractionResponse
 	followups []string
 	cmds      []*discordgo.ApplicationCommand
+	public    []string // IDs of the public interaction responses
 	appID     string
 	guild     string
 }
@@ -96,11 +98,19 @@ func (d *fakeDiscord) InteractionRespond(_ *discordgo.Interaction, resp *discord
 	return nil
 }
 
-func (d *fakeDiscord) FollowupMessageCreate(_ *discordgo.Interaction, _ bool, data *discordgo.WebhookParams, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+func (d *fakeDiscord) FollowupMessageCreate(i *discordgo.Interaction, _ bool, data *discordgo.WebhookParams, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if data.Flags&discordgo.MessageFlagsEphemeral == 0 {
-		return nil, fmt.Errorf("follow-up is not ephemeral")
+		// Only the /plan result is public: it is the response of a non-ephemeral deferral.
+		if c, ok := i.Data.(discordgo.ApplicationCommandInteractionData); !ok || c.Name != cmdPlan {
+			return nil, fmt.Errorf("follow-up is not ephemeral")
+		}
+		id := d.next("pub")
+		d.msgs[id] = &shownMsg{Channel: i.ChannelID, Content: data.Content, Comps: data.Components}
+		d.public = append(d.public, id)
+		d.events = append(d.events, "public")
+		return &discordgo.Message{ID: id, ChannelID: i.ChannelID}, nil
 	}
 	d.followups = append(d.followups, data.Content)
 	d.events = append(d.events, "followup")
@@ -189,6 +199,7 @@ type fakeReviewer struct {
 	revProblem  string
 	reviseCalls []reviseCall
 	proposed    []string
+	planDirs    [][]string // the plan dirs of each ProposeItem call's context
 	onPropose   func()
 }
 
@@ -202,9 +213,10 @@ func (r *fakeReviewer) Item(_ context.Context, t todoist.Task) (review.Item, err
 	return review.Item{Task: t, Capture: t.Content, Fingerprint: todoist.Fingerprint(t)}, nil
 }
 
-func (r *fakeReviewer) ProposeItem(_ context.Context, _ *review.Context, it review.Item, _ *proposer.RuleState) (proposer.Proposal, string, error) {
+func (r *fakeReviewer) ProposeItem(_ context.Context, c *review.Context, it review.Item, _ *proposer.RuleState) (proposer.Proposal, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.planDirs = append(r.planDirs, c.Prompt.PlanDirs)
 	r.proposed = append(r.proposed, it.Task.ID)
 	if r.onPropose != nil {
 		r.onPropose()
@@ -234,12 +246,17 @@ type fakeTodo struct {
 	overdueTasks []todoist.Task
 	projects     []todoist.Project
 	open         []todoist.Task
+	comments     map[string][]todoist.Comment
+	taskErr      error // GetTask fails with it for every task
 }
 
 func (f *fakeTodo) GetTask(_ context.Context, id string) (todoist.Task, error) {
 	t, ok := f.tasks[id]
 	if !ok {
-		return todoist.Task{}, fmt.Errorf("task %s not found", id)
+		return todoist.Task{}, fmt.Errorf("task %s: %w", id, todoist.ErrNotFound)
+	}
+	if f.taskErr != nil {
+		return todoist.Task{}, f.taskErr
 	}
 	return t, nil
 }
@@ -263,6 +280,52 @@ func (f *fakeTodo) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.
 	return f.open, nil
 }
 
+func (f *fakeTodo) ListComments(_ context.Context, id string) ([]todoist.Comment, error) {
+	return f.comments[id], nil
+}
+
+// ---- fake planner ----
+
+type fakePlanner struct {
+	mu         sync.Mutex
+	dirs       []string
+	listErr    error
+	launchErr  error
+	result     plansession.LaunchResult
+	launches   []plansession.LaunchRequest
+	lists      int
+	gate       chan struct{} // when set, Launch blocks until it is closed
+	started    chan struct{}
+	startedOne sync.Once
+}
+
+func (p *fakePlanner) ListDirs(context.Context) ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lists++
+	return p.dirs, p.listErr
+}
+
+func (p *fakePlanner) Launch(_ context.Context, req plansession.LaunchRequest) (plansession.LaunchResult, error) {
+	p.mu.Lock()
+	p.launches = append(p.launches, req)
+	err, res := p.launchErr, p.result
+	p.mu.Unlock()
+	if p.started != nil {
+		p.startedOne.Do(func() { close(p.started) })
+	}
+	if p.gate != nil {
+		<-p.gate
+	}
+	return res, err
+}
+
+func (p *fakePlanner) launched() []plansession.LaunchRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]plansession.LaunchRequest(nil), p.launches...)
+}
+
 // ---- fake applier ----
 
 // fakeApplier answers like internal/apply does for the store: it claims the row, then records the end state of
@@ -275,6 +338,36 @@ type fakeApplier struct {
 	gate    chan struct{} // when set, Apply blocks until it is closed
 	started chan struct{} // closed on the first Apply call
 	once    sync.Once
+	// Comment: texts holds what the bot asked to comment; dry makes the step dry_run; gone and failure script the
+	// answer. Like internal/apply, a comment records its step.
+	texts   []string
+	dry     bool
+	gone    bool
+	failure string
+}
+
+func (a *fakeApplier) Comment(ctx context.Context, proposalID int64, text string) (apply.StepResult, bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.texts = append(a.texts, text)
+	if a.gone {
+		return apply.StepResult{}, true, nil
+	}
+	res := apply.StepResult{Step: "comment", Status: store.StepOK}
+	switch {
+	case a.failure != "":
+		res.Status, res.Error = store.StepFailed, a.failure
+	case a.dry:
+		res.Status = store.StepDryRun
+	}
+	_, err := a.st.RecordApplyStep(ctx, store.ApplyStep{ProposalID: proposalID, Step: res.Step, Status: res.Status, Error: res.Error})
+	return res, false, err
+}
+
+func (a *fakeApplier) comments() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.texts...)
 }
 
 func (a *fakeApplier) Apply(ctx context.Context, req apply.Request) (apply.Result, error) {
@@ -326,9 +419,21 @@ type env struct {
 	rv   *fakeReviewer
 	todo *fakeTodo
 	ap   *fakeApplier
+	pl   *fakePlanner
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newPlanEnv is newEnv with plan sessions on: two allowed dirs and the chart's default prompt template.
+func newPlanEnv(t *testing.T) *env {
+	pl := &fakePlanner{dirs: []string{"/home/u/homelab", "/home/u/projects/gtd-review"},
+		result: plansession.LaunchResult{Session: "gtd-review", TabID: 7, TabNumber: 3}}
+	return newEnvWith(t, func(c *Config) {
+		c.Planner, c.PlanPromptPath, c.TernWebURL = pl, "../plansession/testdata/plan-prompt.md", "https://tern.example"
+	})
+}
+
+func newEnvWith(t *testing.T, tune func(*Config)) *env {
 	t.Helper()
 	st := store.New(dbtest.New(t))
 	dc := newFakeDiscord()
@@ -336,14 +441,19 @@ func newEnv(t *testing.T) *env {
 	todo := &fakeTodo{tasks: map[string]todoist.Task{}}
 	ap := &fakeApplier{st: st, results: map[int64]apply.Result{}}
 	loc, _ := time.LoadLocation("America/New_York")
-	b := New(Config{
+	cfg := Config{
 		UserID: testUser, ChannelID: testChannel, Location: loc,
 		Now: func() time.Time { return time.Date(2026, 11, 30, 7, 30, 0, 0, loc) },
-	}, dc, st, rv, todo, ap)
+	}
+	if tune != nil {
+		tune(&cfg)
+	}
+	b := New(cfg, dc, st, rv, todo, ap)
 	if err := b.Setup(context.Background(), "app-1"); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, bot: b, dc: dc, st: st, rv: rv, todo: todo, ap: ap}
+	pl, _ := cfg.Planner.(*fakePlanner)
+	return &env{t: t, bot: b, dc: dc, st: st, rv: rv, todo: todo, ap: ap, pl: pl}
 }
 
 func taskProp(title string) proposer.Proposal {
@@ -422,4 +532,40 @@ func contains(t *testing.T, got string, want ...string) {
 			t.Errorf("missing %q in:\n%s", w, got)
 		}
 	}
+}
+
+// clickIn is click for a message component in a channel; values are the picks of a select menu.
+func (e *env) clickIn(channel, msgID, customID string, values ...string) {
+	e.bot.HandleInteraction(&discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "i-" + customID, Token: "tok", Type: discordgo.InteractionMessageComponent, ChannelID: channel,
+		Member:  &discordgo.Member{User: &discordgo.User{ID: testUser}},
+		Message: &discordgo.Message{ID: msgID, ChannelID: channel},
+		Data:    discordgo.MessageComponentInteractionData{CustomID: customID, Values: values},
+	}})
+}
+
+func (e *env) planCommand(prompt, dir string) {
+	e.bot.HandleInteraction(&discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "i-plan", Token: "tok", Type: discordgo.InteractionApplicationCommand, ChannelID: testChannel,
+		Member: &discordgo.Member{User: &discordgo.User{ID: testUser}},
+		Data: discordgo.ApplicationCommandInteractionData{Name: cmdPlan, Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: optPrompt, Type: discordgo.ApplicationCommandOptionString, Value: prompt},
+			{Name: optDir, Type: discordgo.ApplicationCommandOptionString, Value: dir},
+		}},
+	}})
+}
+
+func (e *env) autocomplete(typed string) []*discordgo.ApplicationCommandOptionChoice {
+	e.bot.HandleInteraction(&discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
+		ID: "i-ac", Token: "tok", Type: discordgo.InteractionApplicationCommandAutocomplete, ChannelID: testChannel,
+		Member: &discordgo.Member{User: &discordgo.User{ID: testUser}},
+		Data: discordgo.ApplicationCommandInteractionData{Name: cmdPlan, Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: optDir, Type: discordgo.ApplicationCommandOptionString, Value: typed, Focused: true},
+		}},
+	}})
+	a := e.dc.acks[len(e.dc.acks)-1]
+	if a.Type != discordgo.InteractionApplicationCommandAutocompleteResult {
+		e.t.Fatalf("response type = %v", a.Type)
+	}
+	return a.Data.Choices
 }

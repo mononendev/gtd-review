@@ -93,6 +93,8 @@ type Result struct {
 // Applier is what the bot calls.
 type Applier interface {
 	Apply(ctx context.Context, req Request) (Result, error)
+	// Comment adds a comment to the proposal's task; see service.Comment.
+	Comment(ctx context.Context, proposalID int64, text string) (StepResult, bool, error)
 }
 
 // NoteWriter is the vault surface apply needs; *vault.Vault implements it.

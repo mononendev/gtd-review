@@ -58,6 +58,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 	if err != nil {
 		return rev, err
 	}
+	rc.Prompt.PlanDirs = b.refreshPlanDirs(ctx)
 	items, err := b.rv.Inbox(ctx)
 	if err != nil {
 		return rev, err
@@ -158,7 +159,7 @@ func (b *Bot) insertAndPost(ctx context.Context, threadID string, row store.Prop
 	if err != nil {
 		return false, err
 	}
-	msgID, err := b.post(threadID, b.itemText(p), itemButtons(p, buttonOpts{}), nil)
+	msgID, err := b.post(threadID, b.itemText(p), b.buttons(p, buttonOpts{}), nil)
 	if err != nil {
 		return false, fmt.Errorf("post item %d: %w", p.ID, err)
 	}

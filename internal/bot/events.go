@@ -37,9 +37,15 @@ func (b *Bot) HandleInteraction(e *discordgo.InteractionCreate) {
 		return
 	}
 	switch i.Type {
+	case discordgo.InteractionApplicationCommandAutocomplete:
+		b.onAutocomplete(i) // must answer inside the 3 seconds; it reads the cached directories
 	case discordgo.InteractionApplicationCommand:
 		name := i.ApplicationCommandData().Name
-		if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, discordgo.MessageFlagsEphemeral) {
+		var flags discordgo.MessageFlags = discordgo.MessageFlagsEphemeral
+		if name == cmdPlan {
+			flags = 0 // the plan result is shown in the channel
+		}
+		if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, flags) {
 			return
 		}
 		b.spawn(func(ctx context.Context) { b.onCommand(ctx, i, name) })
@@ -115,6 +121,8 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 			}
 			b.followup(i, fmt.Sprintf("Open review: %s · %d open items", threadLink(b.guildID, r.DiscordThreadID), n))
 		}
+	case cmdPlan:
+		b.onPlanCommand(ctx, i)
 	default:
 		b.log.Warn("bot: unknown command", "name", name)
 		b.followup(i, "Unknown command.")
@@ -146,6 +154,12 @@ func (b *Bot) onComponent(ctx context.Context, i *discordgo.Interaction, customI
 		b.onNextPick(ctx, i, id)
 	case verbDiscuss:
 		b.onDiscuss(ctx, i, id)
+	case verbPlan:
+		b.onPlan(ctx, i, id)
+	case verbPlanDir:
+		b.onPlanDir(ctx, i, id)
+	case verbPlanLaunch, verbPlanRetry:
+		b.onLaunchTap(ctx, i, id)
 	case verbApplyAll:
 		b.onApplyAll(ctx, i, id)
 	case verbNextPhase:

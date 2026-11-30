@@ -10,6 +10,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/bot"
 	"github.com/mononendev/gtd-review/internal/config"
 	"github.com/mononendev/gtd-review/internal/db"
+	"github.com/mononendev/gtd-review/internal/plansession"
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/scheduler"
@@ -48,6 +49,16 @@ func serveCmd() *cobra.Command {
 			}
 			st := store.New(pool)
 			todo := todoist.New(cfg.TodoistToken)
+			// Plan sessions: a bad key, known_hosts file or prompt template fails here, not at the first launch.
+			planner, err := plansession.NewClient(plansession.Config{
+				Addr: cfg.AgentsSSHAddr, User: cfg.AgentsSSHUser, KeyPath: cfg.AgentsSSHKeyPath, KnownHostsPath: cfg.AgentsKnownHosts,
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := plansession.LoadTemplate(cfg.PlanPromptPath); err != nil {
+				return err
+			}
 			runner := review.New(todo, v, proposer.NewClaude(cfg.AnthropicAPIKey, cfg.Model), review.Options{})
 			applier := apply.New(apply.Deps{
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
@@ -62,7 +73,11 @@ func serveCmd() *cobra.Command {
 			}
 			defer sched.Stop()
 			return bot.Run(ctx, bot.Deps{
-				Config:   bot.Config{UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, Location: loc},
+				Config: bot.Config{
+					UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, Location: loc,
+					Planner:        planner,
+					PlanPromptPath: cfg.PlanPromptPath, TernWebURL: cfg.TernWebURL,
+				},
 				Token:    cfg.DiscordToken,
 				Store:    st,
 				Reviewer: runner,

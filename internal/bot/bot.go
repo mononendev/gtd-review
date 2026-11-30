@@ -36,6 +36,7 @@ type Todo interface {
 	ListTasks(ctx context.Context, q todoist.TaskQuery) ([]todoist.Task, error)
 	ListTasksByFilter(ctx context.Context, query string) ([]todoist.Task, error)
 	ListProjects(ctx context.Context) ([]todoist.Project, error)
+	ListComments(ctx context.Context, taskID string) ([]todoist.Comment, error)
 }
 
 var _ Todo = todoist.API(nil)
@@ -47,6 +48,10 @@ type Config struct {
 	Location  *time.Location
 	Logger    *slog.Logger
 	Now       func() time.Time
+	// Planner turns plan sessions on; nil leaves out the Plan button and /plan.
+	Planner        Planner
+	PlanPromptPath string // the prompt template, read on every launch
+	TernWebURL     string // shown in the launch result
 }
 
 // Bot handles Discord events for one guild and one user.
@@ -64,6 +69,8 @@ type Bot struct {
 	locks map[int64]*sync.Mutex
 	// posting marks reviews whose phase 2 is still posting.
 	posting map[int64]bool
+	// dirs are the allowed plan directories, read from the agents VM at each review start (guarded by mu).
+	dirs []string
 
 	guildID string
 	appID   string
@@ -84,7 +91,7 @@ func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap app
 		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, posting: map[int64]bool{}}
 }
 
-// Setup reads the guild from the review channel and registers the guild commands.
+// Setup reads the guild from the review channel, registers the guild commands and reads the plan directories.
 func (b *Bot) Setup(ctx context.Context, appID string) error {
 	ch, err := b.dc.Channel(b.cfg.ChannelID)
 	if err != nil {
@@ -94,9 +101,10 @@ func (b *Bot) Setup(ctx context.Context, appID string) error {
 		return fmt.Errorf("bot: channel %s is not in a guild", b.cfg.ChannelID)
 	}
 	b.guildID, b.appID = ch.GuildID, appID
-	if _, err := b.dc.ApplicationCommandBulkOverwrite(appID, b.guildID, commands()); err != nil {
+	if _, err := b.dc.ApplicationCommandBulkOverwrite(appID, b.guildID, b.commands()); err != nil {
 		return fmt.Errorf("bot: register commands: %w", err)
 	}
+	b.refreshPlanDirs(ctx)
 	return nil
 }
 

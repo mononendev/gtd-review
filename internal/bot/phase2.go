@@ -614,7 +614,7 @@ func (b *Bot) restalePhase2(ctx context.Context, rev store.Review, old store.Pro
 			return err
 		}
 		b.edit(rev.DiscordThreadID, old.DiscordMessageID,
-			compose(coverageText(old), "🔄 the chosen task changed in Todoist, pick again"), itemButtons(old, buttonOpts{}))
+			compose(coverageText(old), "🔄 the chosen task changed in Todoist, pick again"), b.buttons(old, buttonOpts{}))
 		return nil
 	}
 	var names map[string]string
@@ -635,7 +635,7 @@ func (b *Bot) restalePhase2(ctx context.Context, rev store.Review, old store.Pro
 		return fmt.Errorf("mark stale: %w", err)
 	}
 	b.edit(rev.DiscordThreadID, np.DiscordMessageID, compose("🔄 changed in Todoist, re-proposed", b.itemText(np)),
-		itemButtons(np, buttonOpts{}))
+		b.buttons(np, buttonOpts{}))
 	return nil
 }
 

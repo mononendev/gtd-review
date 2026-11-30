@@ -176,8 +176,15 @@ func (f *fakeTodoist) DeleteTask(_ context.Context, id string) error {
 	delete(f.tasks, id)
 	return nil
 }
-func (f *fakeTodoist) CreateComment(context.Context, string, string) (todoist.Comment, error) {
+func (f *fakeTodoist) CreateComment(_ context.Context, id, _ string) (todoist.Comment, error) {
 	f.writes = append(f.writes, "comment")
+	if err := f.fail("comment"); err != nil {
+		return todoist.Comment{}, err
+	}
+	if t, ok := f.tasks[id]; ok {
+		t.NoteCount++ // a real comment bumps the task's note count
+		f.tasks[id] = t
+	}
 	return todoist.Comment{}, nil
 }
 

@@ -96,10 +96,10 @@ func (b *Bot) applyLocked(ctx context.Context, req apply.Request) (apply.Result,
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
 	case apply.StatusFailed:
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
-			itemButtons(p, buttonOpts{Retry: true, RetryKind: req.Kind, RetryDate: req.DueDate}))
+			b.buttons(p, buttonOpts{Retry: true, RetryKind: req.Kind, RetryDate: req.DueDate}))
 	case apply.StatusRefused:
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
-			itemButtons(p, buttonOpts{NoApply: true}))
+			b.buttons(p, buttonOpts{NoApply: true}))
 	case apply.StatusGone:
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
 	case apply.StatusStale:
@@ -139,7 +139,7 @@ func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal,
 		}
 	}
 	b.edit(rev.DiscordThreadID, np.DiscordMessageID, compose("🔄 changed in Todoist, re-proposed", b.itemText(np)),
-		itemButtons(np, buttonOpts{}))
+		b.buttons(np, buttonOpts{}))
 	return nil
 }
 
@@ -154,6 +154,7 @@ func (b *Bot) reproposal(ctx context.Context, t todoist.Task) (json.RawMessage, 
 	if err != nil {
 		return nil, "could not re-propose: " + err.Error()
 	}
+	rc.Prompt.PlanDirs = b.planDirs(ctx)
 	prop, problem, err := b.rv.ProposeItem(ctx, rc, it, rc.NewRuleState())
 	if err != nil {
 		return nil, "proposer error: " + err.Error()
@@ -300,6 +301,7 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
 	if err != nil {
 		return err
 	}
+	rc.Prompt.PlanDirs = b.planDirs(ctx)
 	turns, err := b.st.Turns(ctx, proposalID)
 	if err != nil {
 		return err
@@ -350,7 +352,7 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
 	if err != nil {
 		return err
 	}
-	b.edit(rev.DiscordThreadID, p.DiscordMessageID, b.itemText(p), itemButtons(p, buttonOpts{}))
+	b.edit(rev.DiscordThreadID, p.DiscordMessageID, b.itemText(p), b.buttons(p, buttonOpts{}))
 	b.refreshHeader(ctx, rev)
 	return nil
 }

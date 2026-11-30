@@ -184,6 +184,7 @@ type buttonOpts struct {
 	RetryKind apply.Kind // what Retry repeats
 	NoApply   bool       // the apply was refused: no ✅ button
 	RetryDate string     // the date a retried reschedule repeats
+	Plan      bool       // plan sessions work: task and project items get a Plan button
 }
 
 // itemButtons returns the item's buttons.
@@ -208,6 +209,11 @@ func itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 	}
 	cs = append(cs,
 		btn("✏️ Discuss", customID(verbDiscuss, p.ID), discordgo.SecondaryButton),
+	)
+	if o.Plan && prop != nil && (prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject) {
+		cs = append(cs, btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton))
+	}
+	cs = append(cs,
 		btn("💤 Someday", customID(verbSomeday, p.ID), discordgo.SecondaryButton),
 		btn("🗑 Trash", customID(verbTrash, p.ID), discordgo.DangerButton),
 	)
