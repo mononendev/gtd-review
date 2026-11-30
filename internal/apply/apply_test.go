@@ -1,0 +1,860 @@
+package apply_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/config"
+	"github.com/mononendev/gtd-review/internal/db/dbtest"
+	"github.com/mononendev/gtd-review/internal/proposer"
+	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
+	"github.com/mononendev/gtd-review/internal/vault"
+)
+
+const template = "# T\n\n```\n# [Descriptive Title]\n\n**Created:** YYYY-MM-DD\n" +
+	"**Source:** Todoist — [original task text]\n**Project:** [Todoist project name]\n\n## Notes\n\n" +
+	"[Content here — paste stuff]\n```\n"
+
+// fakeTodoist is a stateful Todoist that records every write call.
+type fakeTodoist struct {
+	todoist.API
+	tasks      map[string]todoist.Task
+	comments   map[string][]todoist.Comment
+	projects   []todoist.Project
+	sections   []todoist.Section
+	writes     []string
+	getErr     error
+	failOn     map[string]error // write call name -> error (consumed once)
+	onGet      func()           // called by GetTask
+	onProjects func() error     // called by ListProjects; its error is returned
+}
+
+func (f *fakeTodoist) fail(name string) error {
+	err := f.failOn[name]
+	delete(f.failOn, name)
+	return err
+}
+
+func (f *fakeTodoist) GetTask(_ context.Context, id string) (todoist.Task, error) {
+	if f.onGet != nil {
+		f.onGet()
+	}
+	if f.getErr != nil {
+		return todoist.Task{}, f.getErr
+	}
+	t, ok := f.tasks[id]
+	if !ok {
+		return todoist.Task{}, todoist.ErrNotFound
+	}
+	return t, nil
+}
+func (f *fakeTodoist) ListProjects(context.Context) ([]todoist.Project, error) {
+	if f.onProjects != nil {
+		if err := f.onProjects(); err != nil {
+			return nil, err
+		}
+	}
+	return f.projects, nil
+}
+func (f *fakeTodoist) ListSections(_ context.Context, pid string) ([]todoist.Section, error) {
+	var out []todoist.Section
+	for _, s := range f.sections {
+		if pid == "" || s.ProjectID == pid {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+func (f *fakeTodoist) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.Task, error) {
+	var out []todoist.Task
+	for _, t := range f.tasks {
+		if q.ProjectID == "" || t.ProjectID == q.ProjectID {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+func (f *fakeTodoist) ListComments(_ context.Context, id string) ([]todoist.Comment, error) {
+	return f.comments[id], nil
+}
+func (f *fakeTodoist) MoveTask(_ context.Context, id string, p todoist.MoveParams) (todoist.Task, error) {
+	f.writes = append(f.writes, fmt.Sprintf("move %s project=%s section=%s", id, p.ProjectID, p.SectionID))
+	if err := f.fail("move"); err != nil {
+		return todoist.Task{}, err
+	}
+	t := f.tasks[id]
+	if p.SectionID != "" {
+		t.SectionID = p.SectionID
+		for _, s := range f.sections {
+			if s.ID == p.SectionID {
+				t.ProjectID = s.ProjectID
+			}
+		}
+	} else {
+		t.ProjectID, t.SectionID = p.ProjectID, ""
+	}
+	f.tasks[id] = t
+	return t, nil
+}
+func (f *fakeTodoist) UpdateTask(_ context.Context, cur todoist.Task, p todoist.UpdateParams) (todoist.Task, error) {
+	if (p.DueString != nil || p.ClearDue) && cur.Due != nil && cur.Due.IsRecurring {
+		return todoist.Task{}, todoist.ErrRecurringDateChange
+	}
+	desc := ""
+	if p.Description != nil {
+		desc = *p.Description
+	}
+	f.writes = append(f.writes, fmt.Sprintf("update %s labels=%v prio=%v content=%v desc=%q due=%v clear=%v",
+		cur.ID, ptrSlice(p.Labels), p.Priority != nil, p.Content != nil, desc, p.DueString != nil, p.ClearDue))
+	if err := f.fail("update"); err != nil {
+		return todoist.Task{}, err
+	}
+	t := f.tasks[cur.ID]
+	if p.Content != nil {
+		t.Content = *p.Content
+	}
+	if p.Description != nil {
+		t.Description = *p.Description
+	}
+	if p.Labels != nil {
+		l := slices.DeleteFunc(slices.Clone(*p.Labels), func(s string) bool { return s == "en" })
+		if slices.Contains(cur.Labels, "en") {
+			l = append(l, "en")
+		}
+		t.Labels = todoist.NormalizeLabels(l)
+	}
+	if p.Priority != nil {
+		t.Priority = *p.Priority
+	}
+	if p.DueString != nil {
+		t.Due = &todoist.Due{String: *p.DueString, Date: "2026-12-01"}
+	}
+	if p.ClearDue {
+		t.Due = nil
+	}
+	f.tasks[cur.ID] = t
+	return t, nil
+}
+func (f *fakeTodoist) UpdateDue(_ context.Context, cur todoist.Task, date string) (todoist.Task, error) {
+	f.writes = append(f.writes, fmt.Sprintf("update_due %s %s", cur.ID, date))
+	if err := f.fail("update_due"); err != nil {
+		return todoist.Task{}, err
+	}
+	t := f.tasks[cur.ID]
+	d := todoist.Due{Date: date}
+	if t.Due != nil {
+		d = *t.Due
+		d.Date = date
+	}
+	t.Due = &d
+	f.tasks[cur.ID] = t
+	return t, nil
+}
+func (f *fakeTodoist) CloseTask(_ context.Context, id string) error {
+	f.writes = append(f.writes, "close "+id)
+	if err := f.fail("close"); err != nil {
+		return err
+	}
+	t := f.tasks[id]
+	t.Checked = true
+	f.tasks[id] = t
+	return nil
+}
+func (f *fakeTodoist) DeleteTask(_ context.Context, id string) error {
+	f.writes = append(f.writes, "delete "+id)
+	if err := f.fail("delete"); err != nil {
+		return err
+	}
+	delete(f.tasks, id)
+	return nil
+}
+func (f *fakeTodoist) CreateComment(context.Context, string, string) (todoist.Comment, error) {
+	f.writes = append(f.writes, "comment")
+	return todoist.Comment{}, nil
+}
+
+func ptrSlice(p *[]string) []string {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+type fakeVault struct {
+	notes map[string]string
+	errs  []error
+	calls []vault.NoteRequest
+}
+
+func (v *fakeVault) References() (vault.References, error) {
+	return vault.References{NoteTemplate: template}, nil
+}
+func (v *fakeVault) Exists(p string) (bool, error) { _, ok := v.notes[p]; return ok, nil }
+func (v *fakeVault) WriteNote(r vault.NoteRequest) error {
+	v.calls = append(v.calls, r)
+	if len(v.errs) > 0 {
+		err := v.errs[0]
+		v.errs = v.errs[1:]
+		if err != nil {
+			return err
+		}
+	}
+	v.notes[r.Path] = r.Body
+	return nil
+}
+
+type env struct {
+	t   *testing.T
+	st  *store.Store
+	td  *fakeTodoist
+	v   *fakeVault
+	rev store.Review
+	app func(mode config.WriteMode) apply.Applier
+}
+
+var now = time.Date(2026, 11, 30, 23, 30, 0, 0, time.UTC) // 18:30 in New York, still Nov 30 there
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	st := store.New(dbtest.New(t))
+	rev, err := st.StartReview(context.Background(), store.KindDaily)
+	if err != nil {
+		t.Fatal(err)
+	}
+	td := &fakeTodoist{
+		tasks:    map[string]todoist.Task{},
+		comments: map[string][]todoist.Comment{},
+		failOn:   map[string]error{},
+		projects: []todoist.Project{
+			{ID: "pInbox", Name: "Inbox", InboxProject: true},
+			{ID: "pSoft", Name: "Software"},
+			{ID: "pSome", Name: "Someday/Maybe"},
+			{ID: "pPrint", Name: "3D Printing"},
+		},
+		sections: []todoist.Section{{ID: "sPrint", Name: "Ideas", ProjectID: "pPrint"}},
+	}
+	v := &fakeVault{notes: map[string]string{}}
+	e := &env{t: t, st: st, td: td, v: v, rev: rev}
+	e.app = func(mode config.WriteMode) apply.Applier {
+		ny, _ := time.LoadLocation("America/New_York")
+		return apply.New(apply.Deps{Store: st, Todoist: td, Vault: v, Mode: mode, ObsidianVaultName: "My Vault",
+			Now: func() time.Time { return now }, Location: ny})
+	}
+	return e
+}
+
+func inbox(id string) todoist.Task {
+	return todoist.Task{ID: id, Content: "buy milk", ProjectID: "pInbox", Labels: []string{"en"}, Priority: 1}
+}
+
+func (e *env) add(task todoist.Task, prop *proposer.Proposal) store.Proposal {
+	e.t.Helper()
+	e.td.tasks[task.ID] = task
+	p := store.Proposal{ReviewID: e.rev.ID, Kind: "inbox", TodoistTaskID: task.ID, RawContent: "raw capture", Fingerprint: todoist.Fingerprint(task)}
+	if prop != nil {
+		b, err := json.Marshal(prop)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		p.Proposal = b
+	}
+	got, err := e.st.InsertProposal(context.Background(), p)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+func prop(action string, mut func(*proposer.Proposal)) *proposer.Proposal {
+	p := &proposer.Proposal{Action: action, Labels: []string{}, FirstActions: []string{}, Reason: "r"}
+	if mut != nil {
+		mut(p)
+	}
+	return p
+}
+
+func (e *env) apply(mode config.WriteMode, r apply.Request) apply.Result {
+	e.t.Helper()
+	res, err := e.app(mode).Apply(context.Background(), r)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res
+}
+
+func (e *env) status(id int64) string {
+	p, err := e.st.GetProposal(context.Background(), id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return p.Status
+}
+
+func stepNames(r apply.Result) string {
+	var s []string
+	for _, st := range r.Steps {
+		s = append(s, st.Step+":"+st.Status)
+	}
+	return strings.Join(s, ",")
+}
+
+func eq(t *testing.T, name string, got, want any) {
+	t.Helper()
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("%s = %v, want %v", name, got, want)
+	}
+}
+
+func TestTaskWithMoveNextRelatedNote(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.Description = "old desc"
+	p := e.add(task, prop("task", func(p *proposer.Proposal) {
+		p.Title = new("Buy milk at store")
+		p.Project, p.Section = new("3d printing"), new("ideas")
+		p.Labels = []string{"errands"}
+		p.Next = true
+		p.Priority, p.Due = new("p2"), new("tomorrow")
+		p.RelatedNote = new("10-Resources/Dev/My Note.md")
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "move:ok,update:ok")
+	eq(t, "outcome", res.Outcome, "filed")
+	eq(t, "writes", e.td.writes, []string{
+		"move t1 project= section=sPrint",
+		`update t1 labels=[errands next] prio=true content=true desc="old desc\n\nobsidian://open?vault=My%20Vault&file=10-Resources%2FDev%2FMy%20Note" due=true clear=false`,
+	})
+	got := e.td.tasks["t1"]
+	if !slices.Contains(got.Labels, "en") || !slices.Contains(got.Labels, "next") {
+		t.Errorf("labels = %v", got.Labels)
+	}
+	eq(t, "db status", e.status(p.ID), "applied")
+	steps, _ := e.st.ApplySteps(context.Background(), p.ID)
+	if len(steps) != 2 || steps[0].TaskFingerprintAfter == "" || steps[1].TaskFingerprintAfter != todoist.Fingerprint(got) {
+		t.Errorf("recorded steps = %+v", steps)
+	}
+}
+
+func TestTaskNoMoveNoNext(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.ProjectID = "pSoft"
+	p := e.add(task, prop("task", func(p *proposer.Proposal) { p.Project = new("Software"); p.Labels = []string{"work"} }))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "steps", stepNames(res), "update:ok")
+	eq(t, "writes", e.td.writes, []string{`update t1 labels=[work] prio=false content=false desc="" due=false clear=false`})
+}
+
+func TestTaskMoveToProjectRoot(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.Project = new("Software") }))
+	e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "first write", e.td.writes[0], "move t1 project=pSoft section=")
+}
+
+func TestSomeday(t *testing.T) {
+	for _, kind := range []apply.Kind{apply.KindSomeday, apply.KindApply} {
+		e := newEnv(t)
+		task := inbox("t1")
+		task.Labels = []string{"home", "en"}
+		task.Due = &todoist.Due{String: "friday", Date: "2026-12-04"}
+		var pr *proposer.Proposal
+		if kind == apply.KindApply {
+			pr = prop("someday", nil)
+		}
+		p := e.add(task, pr)
+		res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: kind})
+		eq(t, string(kind)+" status", res.Status, apply.StatusApplied)
+		eq(t, "outcome", res.Outcome, "someday")
+		eq(t, "writes", e.td.writes, []string{
+			"move t1 project=pSome section=",
+			`update t1 labels=[] prio=false content=false desc="" due=false clear=true`,
+		})
+		eq(t, "labels", e.td.tasks["t1"].Labels, []string{"en"})
+	}
+}
+
+func TestSomedayAlreadyThereAndRecurring(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.ProjectID = "pSome"
+	p := e.add(task, nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday})
+	eq(t, "steps (no move)", stepNames(res), "update:ok")
+
+	rec := inbox("t2")
+	rec.Due = &todoist.Due{String: "every monday", Date: "2026-12-07", IsRecurring: true}
+	p2 := e.add(rec, nil)
+	n := len(e.td.writes)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p2.ID, Kind: apply.KindSomeday})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "problem", res.Problem, apply.ProblemRecurring)
+	eq(t, "writes", len(e.td.writes), n)
+	eq(t, "db", e.status(p2.ID), "failed")
+}
+
+func TestRecurringTaskDueRefused(t *testing.T) {
+	e := newEnv(t)
+	rec := inbox("t1")
+	rec.Due = &todoist.Due{String: "every monday", Date: "2026-12-07", IsRecurring: true}
+	p := e.add(rec, prop("task", func(p *proposer.Proposal) { p.Due = new("tomorrow") }))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "problem", res.Problem, "recurring task: change the date in Todoist")
+	eq(t, "writes", e.td.writes, []string(nil))
+}
+
+func TestNoteCreateWithCommentsThenDelete(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.Description = "task desc"
+	e.td.comments["t1"] = []todoist.Comment{
+		{Content: "first comment", PostedAt: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)},
+		{Content: "removed", IsDeleted: true},
+	}
+	p := e.add(task, prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/Dev/x.md", Mode: "create", Title: "X Title", Body: "LLM body"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "write_note:ok,delete:ok")
+	eq(t, "outcome", res.Outcome, "noted")
+	body := e.v.notes["10-Resources/Dev/x.md"]
+	for _, want := range []string{"# X Title", "**Created:** 2026-11-30", "**Source:** Todoist — raw capture", "**Project:** Inbox",
+		"LLM body", "task desc", "- 2026-11-20T09:00:00Z: first comment", "raw capture"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("note body lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "removed") {
+		t.Errorf("deleted comment leaked into note:\n%s", body)
+	}
+	eq(t, "writes", e.td.writes, []string{"delete t1"})
+}
+
+func TestNoteAppend(t *testing.T) {
+	e := newEnv(t)
+	e.v.notes["10-Resources/Dev/x.md"] = "old"
+	e.td.comments["t1"] = []todoist.Comment{{Content: "c1", PostedAt: now}}
+	p := e.add(inbox("t1"), prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/Dev/x.md", Mode: "append", Title: "More", Body: "extra"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	c := e.v.calls[0]
+	if c.Mode != "append" || c.Title != "More" || !strings.Contains(c.Body, "extra") || !strings.Contains(c.Body, ": c1") {
+		t.Errorf("append request = %+v", c)
+	}
+}
+
+func TestNoteBadPathRefused(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "../etc/passwd.md", Mode: "create", Title: "x", Body: "b"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "writes", len(e.td.writes)+len(e.v.calls), 0)
+}
+
+func TestNoteWriteFailureKeepsTask(t *testing.T) {
+	e := newEnv(t)
+	e.v.errs = []error{errors.New("disk full")}
+	p := e.add(inbox("t1"), prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/Dev/x.md", Mode: "create", Title: "x", Body: "b"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusFailed)
+	eq(t, "steps", stepNames(res), "write_note:failed")
+	eq(t, "writes (no delete)", len(e.td.writes), 0)
+	// Retry succeeds.
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry status", res.Status, apply.StatusApplied)
+	eq(t, "retry steps", stepNames(res), "write_note:ok,delete:ok")
+}
+
+func TestTrashAndDoNow(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash})
+	eq(t, "trash", stepNames(res), "delete:ok")
+	eq(t, "trash outcome", res.Outcome, "deleted")
+
+	p2 := e.add(inbox("t2"), prop("do_now", nil))
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p2.ID, Kind: apply.KindApply})
+	eq(t, "do_now", stepNames(res), "close:ok")
+	eq(t, "do_now outcome", res.Outcome, "done_now")
+	eq(t, "writes", e.td.writes, []string{"delete t1", "close t2"})
+}
+
+func TestProjectActionRefused(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("project", nil))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusRefused)
+}
+
+func TestKeepTodayAndReschedule(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.Due = &todoist.Due{String: "every monday", Date: "2026-11-23", IsRecurring: true}
+	p := e.add(task, nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepToday})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "kept")
+	eq(t, "writes", e.td.writes, []string{"update_due t1 2026-11-30"}) // New York date, not the UTC date
+
+	p2 := e.add(inbox("t2"), nil)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p2.ID, Kind: apply.KindReschedule, DueDate: "2026-12-24"})
+	eq(t, "resched outcome", res.Outcome, "rescheduled")
+	eq(t, "writes", e.td.writes[1], "update_due t2 2026-12-24")
+
+	p3 := e.add(inbox("t3"), nil)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p3.ID, Kind: apply.KindReschedule, DueDate: "tomorrow"})
+	eq(t, "bad date", res.Status, apply.StatusRefused)
+}
+
+func TestRescheduleRecurringTimeRefused(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.Due = &todoist.Due{String: "every monday", Date: "2026-11-23", IsRecurring: true}
+	p := e.add(task, nil)
+	e.td.failOn["update_due"] = todoist.ErrRecurringDateChange
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindReschedule, DueDate: "2026-12-01"})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "problem", res.Problem, apply.ProblemRecurring)
+}
+
+func TestSetNext(t *testing.T) {
+	e := newEnv(t)
+	cover := store.Proposal{ReviewID: e.rev.ID, Kind: "next_coverage", TodoistProjectID: "pSoft", RawContent: "Project Software has no next"}
+	cp, err := e.st.InsertProposal(context.Background(), cover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := todoist.Task{ID: "a", Content: "A", ProjectID: "pSoft", Labels: []string{"work", "en"}}
+	w := todoist.Task{ID: "w", Content: "W", ProjectID: "pSoft", Labels: []string{"waiting_for"}}
+	e.td.tasks["a"], e.td.tasks["w"] = a, w
+
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "w"})
+	eq(t, "waiting_for status", res.Status, apply.StatusRefused)
+	eq(t, "writes", len(e.td.writes), 0)
+
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a", Retry: true})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "next_set")
+	eq(t, "labels", e.td.tasks["a"].Labels, []string{"en", "next", "work"})
+
+	// A task of another project is refused.
+	e.td.tasks["z"] = todoist.Task{ID: "z", ProjectID: "pPrint"}
+	cp2, _ := e.st.InsertProposal(context.Background(), cover)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp2.ID, Kind: apply.KindSetNext, NextTaskID: "z"})
+	eq(t, "other project", res.Status, apply.StatusRefused)
+
+	// A chosen task that is gone is refused, not marked gone.
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp2.ID, Kind: apply.KindSetNext, NextTaskID: "nope", Retry: true})
+	eq(t, "gone pick", res.Status, apply.StatusRefused)
+	eq(t, "row", e.status(cp2.ID), "failed")
+}
+
+func TestSetNextRefusedWhenProjectHasNext(t *testing.T) {
+	e := newEnv(t)
+	cp, _ := e.st.InsertProposal(context.Background(), store.Proposal{ReviewID: e.rev.ID, Kind: "next_coverage", TodoistProjectID: "pSoft", RawContent: "x"})
+	e.td.tasks["a"] = todoist.Task{ID: "a", ProjectID: "pSoft"}
+	e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"next"}}
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a"})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	if !strings.Contains(res.Problem, "already has next: holder") {
+		t.Errorf("problem = %q", res.Problem)
+	}
+}
+
+func TestGuard(t *testing.T) {
+	t.Run("equal applies", func(t *testing.T) {
+		e := newEnv(t)
+		p := e.add(inbox("t1"), nil)
+		eq(t, "status", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}).Status, apply.StatusApplied)
+	})
+	t.Run("changed is stale with zero writes", func(t *testing.T) {
+		e := newEnv(t)
+		p := e.add(inbox("t1"), nil)
+		ch := e.td.tasks["t1"]
+		ch.Content = "buy oat milk"
+		e.td.tasks["t1"] = ch
+		res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash})
+		eq(t, "status", res.Status, apply.StatusStale)
+		if res.Task == nil || res.Task.Content != "buy oat milk" {
+			t.Errorf("Task = %+v", res.Task)
+		}
+		eq(t, "writes", len(e.td.writes), 0)
+		// The row is in a state MarkStale accepts.
+		np, err := e.st.MarkStale(context.Background(), p.ID, todoist.Fingerprint(*res.Task), nil, "changed")
+		if err != nil || np.Status != "proposed" || e.status(p.ID) != "stale" {
+			t.Errorf("MarkStale: %+v %v", np, err)
+		}
+	})
+	t.Run("404 and checked are gone", func(t *testing.T) {
+		e := newEnv(t)
+		p := e.add(inbox("t1"), nil)
+		delete(e.td.tasks, "t1")
+		res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash})
+		eq(t, "404", res.Status, apply.StatusGone)
+		eq(t, "db", e.status(p.ID), "gone")
+
+		c := inbox("t2")
+		c.Checked = true
+		p2 := e.add(c, nil)
+		eq(t, "checked", e.apply(config.WriteLive, apply.Request{ProposalID: p2.ID, Kind: apply.KindTrash}).Status, apply.StatusGone)
+		eq(t, "writes", len(e.td.writes), 0)
+	})
+	t.Run("fetch error fails with no writes", func(t *testing.T) {
+		e := newEnv(t)
+		p := e.add(inbox("t1"), nil)
+		e.td.getErr = errors.New("HTTP 503")
+		res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash})
+		eq(t, "status", res.Status, apply.StatusFailed)
+		eq(t, "steps", stepNames(res), "fetch:failed")
+		eq(t, "error", res.Steps[0].Error, "HTTP 503")
+		eq(t, "writes", len(e.td.writes), 0)
+		eq(t, "db", e.status(p.ID), "failed")
+		// Retry works once Todoist is back.
+		e.td.getErr = nil
+		eq(t, "retry", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash, Retry: true}).Status, apply.StatusApplied)
+	})
+}
+
+func TestDuplicateClaim(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), nil)
+	eq(t, "first", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}).Status, apply.StatusApplied)
+	eq(t, "second", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}).Status, apply.StatusDuplicate)
+	eq(t, "writes", e.td.writes, []string{"delete t1"})
+}
+
+func TestRuleRecheckRefuses(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	p := e.add(task, prop("task", func(p *proposer.Proposal) { p.Project = new("Software"); p.Next = true }))
+	// Another task took next after the proposal was made.
+	e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"@next"}}
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	if !strings.Contains(res.Problem, "project Software already has next: holder") {
+		t.Errorf("problem = %q", res.Problem)
+	}
+	eq(t, "writes", len(e.td.writes), 0)
+	eq(t, "db", e.status(p.ID), "failed")
+
+	// A holder that is waiting_for does not block.
+	e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"next", "waiting_for"}}
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "status after holder waits", res.Status, apply.StatusApplied)
+}
+
+func TestPartialFailureThenRetry(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.Project = new("Software"); p.Labels = []string{"work"}; p.Next = true }))
+	e.td.failOn["update"] = errors.New("HTTP 503")
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusFailed)
+	eq(t, "steps", stepNames(res), "move:ok,update:failed")
+	eq(t, "db", e.status(p.ID), "failed")
+	fp, _ := e.st.LastFingerprint(context.Background(), p.ID)
+	eq(t, "guard fingerprint is post-move", fp, todoist.Fingerprint(e.td.tasks["t1"]))
+
+	// Retry: the move is not repeated, the guard passes against the post-move state.
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry status", res.Status, apply.StatusApplied)
+	eq(t, "retry steps (move no longer planned: task already there)", stepNames(res), "update:ok")
+	n := 0
+	for _, w := range e.td.writes {
+		if strings.HasPrefix(w, "move") {
+			n++
+		}
+	}
+	eq(t, "moves", n, 1)
+	eq(t, "labels", e.td.tasks["t1"].Labels, []string{"en", "next", "work"})
+}
+
+func TestRetryStaleWhenChangedAfterPartial(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.Project = new("Software") }))
+	e.td.failOn["update"] = errors.New("HTTP 503")
+	e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	ch := e.td.tasks["t1"]
+	ch.Content = "edited by hand"
+	e.td.tasks["t1"] = ch
+	n := len(e.td.writes)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "status", res.Status, apply.StatusStale)
+	eq(t, "writes", len(e.td.writes), n)
+}
+
+func TestDryRunWritesNothing(t *testing.T) {
+	cases := map[string]struct {
+		task  func() todoist.Task
+		prop  *proposer.Proposal
+		req   apply.Request
+		steps string
+	}{
+		"task": {func() todoist.Task { return inbox("t1") },
+			prop("task", func(p *proposer.Proposal) {
+				p.Project = new("Software")
+				p.Next = true
+				p.RelatedNote = new("10-Resources/a.md")
+			}),
+			apply.Request{Kind: apply.KindApply}, "move:dry_run,update:dry_run"},
+		"someday": {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindSomeday}, "move:dry_run,update:dry_run"},
+		"note": {func() todoist.Task { return inbox("t1") },
+			prop("note", func(p *proposer.Proposal) {
+				p.Note = &proposer.NoteProposal{Path: "10-Resources/a.md", Mode: "create", Title: "t", Body: "b"}
+			}), apply.Request{Kind: apply.KindApply}, "write_note:dry_run,delete:dry_run"},
+		"trash":   {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindTrash}, "delete:dry_run"},
+		"do_now":  {func() todoist.Task { return inbox("t1") }, prop("do_now", nil), apply.Request{Kind: apply.KindApply}, "close:dry_run"},
+		"keep":    {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindKeepToday}, "update_due:dry_run"},
+		"resched": {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindReschedule, DueDate: "2026-12-24"}, "update_due:dry_run"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			p := e.add(c.task(), c.prop)
+			c.req.ProposalID = p.ID
+			res := e.apply(config.WriteDryRun, c.req)
+			eq(t, "status", res.Status, apply.StatusApplied)
+			if !res.DryRun || res.Outcome == "" {
+				t.Errorf("DryRun=%v Outcome=%q", res.DryRun, res.Outcome)
+			}
+			eq(t, "steps", stepNames(res), c.steps)
+			eq(t, "todoist writes", len(e.td.writes), 0)
+			eq(t, "vault writes", len(e.v.calls), 0)
+			rows, _ := e.st.ApplySteps(context.Background(), p.ID)
+			if len(rows) != len(res.Steps) {
+				t.Fatalf("rows = %d, steps = %d", len(rows), len(res.Steps))
+			}
+			for _, r := range rows {
+				eq(t, "row status", r.Status, "dry_run")
+			}
+			eq(t, "db", e.status(p.ID), "applied")
+		})
+	}
+}
+
+func TestDryRunSetNext(t *testing.T) {
+	e := newEnv(t)
+	cp, _ := e.st.InsertProposal(context.Background(), store.Proposal{ReviewID: e.rev.ID, Kind: "next_coverage", TodoistProjectID: "pSoft", RawContent: "x"})
+	e.td.tasks["a"] = todoist.Task{ID: "a", ProjectID: "pSoft"}
+	res := e.apply(config.WriteDryRun, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "update:dry_run")
+	eq(t, "writes", len(e.td.writes), 0)
+}
+
+func TestDryRunStillGuards(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), nil)
+	ch := e.td.tasks["t1"]
+	ch.Content = "changed"
+	e.td.tasks["t1"] = ch
+	eq(t, "status", e.apply(config.WriteDryRun, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}).Status, apply.StatusStale)
+}
+
+func TestRetryWithDifferentKindDoesNotSkipSteps(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.Project = new("Software") }))
+	e.td.failOn["update"] = errors.New("HTTP 503")
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "first", stepNames(res), "move:ok,update:failed")
+	e.td.failOn["move"] = errors.New("HTTP 503")
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday})
+	eq(t, "someday", stepNames(res), "move:failed")
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday, Retry: true})
+	eq(t, "retry status", res.Status, apply.StatusApplied)
+	eq(t, "retry steps", stepNames(res), "move:ok,update:ok")
+	eq(t, "project", e.td.tasks["t1"].ProjectID, "pSome")
+}
+
+func TestNoteAppendNotRepeatedOnRetry(t *testing.T) {
+	e := newEnv(t)
+	e.v.notes["10-Resources/Dev/x.md"] = "old"
+	p := e.add(inbox("t1"), prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/Dev/x.md", Mode: "append", Title: "More", Body: "extra"}
+	}))
+	e.td.failOn["delete"] = errors.New("HTTP 503")
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "first", stepNames(res), "write_note:ok,delete:failed")
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry", stepNames(res), "write_note:ok,delete:ok")
+	eq(t, "WriteNote calls", len(e.v.calls), 1)
+}
+
+func TestCancelledContextStillPersists(t *testing.T) {
+	t.Run("mid-plan", func(t *testing.T) {
+		e := newEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		e.td.onProjects = func() error { cancel(); return ctx.Err() }
+		p := e.add(inbox("t1"), nil)
+		res, err := e.app(config.WriteLive).Apply(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eq(t, "status", res.Status, apply.StatusFailed)
+		eq(t, "db", e.status(p.ID), "failed")
+		rows, _ := e.st.ApplySteps(context.Background(), p.ID)
+		if len(rows) != 1 || rows[0].Step != "plan" || rows[0].Status != "failed" {
+			t.Errorf("rows = %+v", rows)
+		}
+	})
+	t.Run("infrastructure error leaves no applying row", func(t *testing.T) {
+		e := newEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		e.td.onGet = cancel // the next store read fails
+		p := e.add(inbox("t1"), nil)
+		if _, err := e.app(config.WriteLive).Apply(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}); err == nil {
+			t.Fatal("want an infrastructure error")
+		}
+		eq(t, "db", e.status(p.ID), "failed")
+	})
+}
+
+func TestSetNextNeedsCoverageItem(t *testing.T) {
+	e := newEnv(t)
+	e.td.tasks["a"] = todoist.Task{ID: "a", ProjectID: "pSoft"}
+	p := e.add(inbox("t1"), nil) // an inbox item, no project
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSetNext, NextTaskID: "a"})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "writes", len(e.td.writes), 0)
+}
+
+func TestRelatedNoteURIEscapesAmpersand(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.RelatedNote = new("10-Resources/R&D notes.md") }))
+	e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	want := "obsidian://open?vault=My%20Vault&file=10-Resources%2FR%26D%20notes"
+	if got := e.td.tasks["t1"].Description; got != want {
+		t.Errorf("description = %q, want %q", got, want)
+	}
+}
+
+func TestNoteRendersAttachments(t *testing.T) {
+	e := newEnv(t)
+	e.td.comments["t1"] = []todoist.Comment{{Content: "see file", PostedAt: now,
+		FileAttachment: &todoist.FileAttachment{FileName: "a.pdf", FileURL: "https://files.example/a.pdf", FileType: "application/pdf"}}}
+	p := e.add(inbox("t1"), prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/x.md", Mode: "create", Title: "x", Body: "b"}
+	}))
+	e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	if body := e.v.notes["10-Resources/x.md"]; !strings.Contains(body, "see file [a.pdf](https://files.example/a.pdf)") {
+		t.Errorf("body = %s", body)
+	}
+}

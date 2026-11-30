@@ -55,6 +55,15 @@ type Label struct {
 	Name string `json:"name"`
 }
 
+// FileAttachment is the file of a comment. Todoist v1 documents file_name, file_url and file_type; resource_type
+// is read when present.
+type FileAttachment struct {
+	FileName     string `json:"file_name"`
+	FileURL      string `json:"file_url"`
+	FileType     string `json:"file_type"`
+	ResourceType string `json:"resource_type"`
+}
+
 // Comment is a task comment. The API names the task ID field item_id.
 type Comment struct {
 	ID        string    `json:"id"`
@@ -63,6 +72,8 @@ type Comment struct {
 	Content   string    `json:"content"`
 	PostedAt  time.Time `json:"posted_at"`
 	IsDeleted bool      `json:"is_deleted"`
+	// FileAttachment is nil for a comment without a file.
+	FileAttachment *FileAttachment `json:"file_attachment"`
 }
 
 // TaskQuery narrows ListTasks. All set fields are ANDed by the API.

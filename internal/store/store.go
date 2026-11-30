@@ -102,7 +102,9 @@ type ApplyStep struct {
 	Status               string
 	Error                string
 	TaskFingerprintAfter string
-	At                   time.Time
+	// Detail identifies what a step wrote (for write_note: mode and path), so a retry can tell a repeated write.
+	Detail string
+	At     time.Time
 }
 
 // Turn is one message of an item's discussion.
@@ -481,10 +483,10 @@ func (s *Store) RecordApplyStep(ctx context.Context, st ApplyStep) (ApplyStep, e
 		}
 		return ApplyStep{}, err
 	}
-	err = tx.QueryRow(ctx, `insert into apply_steps (proposal_id, seq, step, status, error, task_fingerprint_after)
-		values ($1, (select coalesce(max(seq),0)+1 from apply_steps where proposal_id = $1), $2, $3, $4, $5)
+	err = tx.QueryRow(ctx, `insert into apply_steps (proposal_id, seq, step, status, error, task_fingerprint_after, detail)
+		values ($1, (select coalesce(max(seq),0)+1 from apply_steps where proposal_id = $1), $2, $3, $4, $5, $6)
 		returning id, seq, at`,
-		st.ProposalID, st.Step, st.Status, nullText(st.Error), nullText(st.TaskFingerprintAfter)).Scan(&st.ID, &st.Seq, &st.At)
+		st.ProposalID, st.Step, st.Status, nullText(st.Error), nullText(st.TaskFingerprintAfter), nullText(st.Detail)).Scan(&st.ID, &st.Seq, &st.At)
 	if err != nil {
 		return ApplyStep{}, err
 	}
@@ -494,7 +496,7 @@ func (s *Store) RecordApplyStep(ctx context.Context, st ApplyStep) (ApplyStep, e
 // ApplySteps returns the steps of a proposal in order.
 func (s *Store) ApplySteps(ctx context.Context, proposalID int64) ([]ApplyStep, error) {
 	rows, err := s.pool.Query(ctx, `select id, proposal_id, seq, step, status, coalesce(error,''),
-		coalesce(task_fingerprint_after,''), at from apply_steps where proposal_id = $1 order by seq, id`, proposalID)
+		coalesce(task_fingerprint_after,''), coalesce(detail,''), at from apply_steps where proposal_id = $1 order by seq, id`, proposalID)
 	if err != nil {
 		return nil, err
 	}
@@ -502,7 +504,7 @@ func (s *Store) ApplySteps(ctx context.Context, proposalID int64) ([]ApplyStep, 
 	var out []ApplyStep
 	for rows.Next() {
 		var st ApplyStep
-		if err := rows.Scan(&st.ID, &st.ProposalID, &st.Seq, &st.Step, &st.Status, &st.Error, &st.TaskFingerprintAfter, &st.At); err != nil {
+		if err := rows.Scan(&st.ID, &st.ProposalID, &st.Seq, &st.Step, &st.Status, &st.Error, &st.TaskFingerprintAfter, &st.Detail, &st.At); err != nil {
 			return nil, err
 		}
 		out = append(out, st)
