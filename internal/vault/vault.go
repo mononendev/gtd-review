@@ -1,5 +1,5 @@
 // Package vault reads the daily-review skill files from the Obsidian vault copy, searches it for candidate notes, and
-// writes notes under 10-Resources/ with a temp file, a rename and a read-back.
+// writes notes under the WriteRoots with a temp file, a rename and a read-back.
 package vault
 
 import (

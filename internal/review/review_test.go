@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,4 +116,132 @@ func ptr[T any](v T) *T { return &v }
 func (f fakeTodo) ListSections(context.Context, string) ([]todoist.Section, error) { return nil, nil }
 func (f fakeTodo) ListLabels(context.Context) ([]todoist.Label, error) {
 	return []todoist.Label{{Name: "home"}}, nil
+}
+
+func TestCaptureItemAndProposal(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Swole"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Swole", "Bench press.md"), []byte("# Bench press\nlog"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := vault.Open(root)
+	note := proposer.Proposal{
+		Action: proposer.ActionNote, Labels: []string{}, FirstActions: []string{}, Reason: "r",
+		Note: &proposer.NoteProposal{Path: "Swole/Bench press.md", Mode: proposer.NoteAppend, Title: "11-30", Body: "5x5 at 80kg"},
+	}
+	r := New(fakeTodo{}, v, fakeProposer{p: note}, Options{})
+	it, err := r.Capture(context.Background(), "  bench press 5x5 at 80kg ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !it.IsCapture() || it.Task.ID != "" || it.Fingerprint != "" || it.Capture != "bench press 5x5 at 80kg" ||
+		it.Input.Source != proposer.SourceCapture || it.Input.Content != it.Capture {
+		t.Fatalf("capture item = %+v", it)
+	}
+	if len(it.Input.Candidates) != 1 || it.Input.Candidates[0].Path != "Swole/Bench press.md" {
+		t.Fatalf("candidates = %+v", it.Input.Candidates)
+	}
+	if _, err := r.Capture(context.Background(), "  "); err == nil {
+		t.Error("empty capture accepted")
+	}
+
+	// A capture never touches the rule state, which may be nil.
+	c := &Context{}
+	c.Prompt.Projects = []proposer.ProjectInfo{{Name: "Inbox"}}
+	if _, problem, err := r.ProposeItem(context.Background(), c, it, nil); err != nil || problem != "" {
+		t.Fatalf("propose: problem %q err %v", problem, err)
+	}
+	if _, problem, err := r.ReviseItem(context.Background(), c, it, nil, "again", nil); err != nil || problem != "" {
+		t.Fatalf("revise: problem %q err %v", problem, err)
+	}
+
+	// Capture validation: a task answer is a problem, and a missing append target too.
+	task := proposer.Proposal{Action: proposer.ActionTask, Project: ptr("Cars"), Priority: ptr("p3"), Labels: []string{}, FirstActions: []string{}, Reason: "r"}
+	r = New(fakeTodo{}, v, fakeProposer{p: task}, Options{})
+	if _, problem, _ := r.ProposeItem(context.Background(), c, it, nil); problem != "invalid: a vault capture can only be note or unsure, not \"task\"" {
+		t.Errorf("task answer: problem %q", problem)
+	}
+	missing := note
+	missing.Note = &proposer.NoteProposal{Path: "Swole/none.md", Mode: proposer.NoteAppend, Title: "t", Body: "b"}
+	r = New(fakeTodo{}, v, fakeProposer{p: missing}, Options{})
+	if _, problem, _ := r.ProposeItem(context.Background(), c, it, nil); problem == "" {
+		t.Error("append to a missing note accepted")
+	}
+}
+
+func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
+	root := t.TempDir()
+	v, _ := vault.Open(root)
+	// 2026-12-01 03:30 UTC is still Nov 30 in New York.
+	utc := time.Date(2026, 12, 1, 3, 30, 0, 0, time.UTC)
+	ny, _ := time.LoadLocation("America/New_York")
+	newRunner := func(p proposer.Proposal) *Runner {
+		return New(fakeTodo{}, v, fakeProposer{p: p}, Options{Now: func() time.Time { return utc }, Location: ny})
+	}
+	journal := proposer.Proposal{Action: proposer.ActionNote, Labels: []string{}, FirstActions: []string{}, Reason: "r"}
+	journal.Note = &proposer.NoteProposal{Path: "Daily Notes/11-30-2026.md", Mode: proposer.NoteCreate, Title: "Day", Body: "walk"}
+	r := newRunner(journal)
+	c := &Context{}
+
+	it, err := r.Capture(context.Background(), "journal: walked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := it.Input
+	if in.DailyNotePath != "Daily Notes/11-30-2026.md" || in.DailyNoteExists || in.Today.Format("2006-01-02") != "2026-11-30" {
+		t.Fatalf("first capture input = %+v", in)
+	}
+	if _, problem, _ := r.ProposeItem(context.Background(), c, it, nil); problem != "" {
+		t.Fatalf("create: %q", problem)
+	}
+	msg := proposer.BuildUserMessage(in)
+	if !strings.Contains(msg, "does not exist yet") {
+		t.Errorf("message = %s", msg)
+	}
+
+	// The day's note now exists: the second journal capture sees it first, and an append validates.
+	if err := v.WriteNote(vault.NoteRequest{Path: "Daily Notes/11-30-2026.md", Mode: vault.ModeCreate, Body: "# Day\nwalk"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "10-Resources"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "10-Resources", "Journal ideas.md"), []byte("# Journal ideas"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	journal.Note = &proposer.NoteProposal{Path: "Daily Notes/11-30-2026.md", Mode: proposer.NoteAppend, Title: "Evening", Body: "tea"}
+	r = newRunner(journal)
+	it, err = r.Capture(context.Background(), "journal ideas: tea")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !it.Input.DailyNoteExists || it.Input.Candidates[0].Path != "Daily Notes/11-30-2026.md" {
+		t.Fatalf("candidates = %+v exists %v", it.Input.Candidates, it.Input.DailyNoteExists)
+	}
+	n := 0
+	for _, x := range it.Input.Candidates {
+		if x.Path == "Daily Notes/11-30-2026.md" {
+			n++
+		}
+	}
+	if n != 1 || len(it.Input.Candidates) > maxCandidates {
+		t.Errorf("candidates not deduplicated or capped: %+v", it.Input.Candidates)
+	}
+	if _, problem, err := r.ProposeItem(context.Background(), c, it, nil); err != nil || problem != "" {
+		t.Fatalf("append: problem %q err %v", problem, err)
+	}
+	if msg := proposer.BuildUserMessage(it.Input); !strings.Contains(msg, "exists (it is the first candidate note)") {
+		t.Errorf("message = %s", msg)
+	}
+
+	// Inbox items get the same date and daily note.
+	items, err := r.Inbox(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Input.DailyNotePath != "Daily Notes/11-30-2026.md" || !items[0].Input.DailyNoteExists {
+		t.Errorf("inbox input = %+v", items[0].Input)
+	}
 }

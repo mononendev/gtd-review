@@ -28,9 +28,9 @@ import (
 type Kind string
 
 const (
-	KindApply      Kind = "apply"      // the proposal's action: task | someday | note | trash | do_now
-	KindSomeday    Kind = "someday"    // 💤 button, any item
-	KindTrash      Kind = "trash"      // 🗑 button, any item
+	KindApply      Kind = "apply"      // the proposal's action: task | someday | note | trash | do_now (a capture: note)
+	KindSomeday    Kind = "someday"    // 💤 button, any item except a capture
+	KindTrash      Kind = "trash"      // 🗑 button, any item; on a capture it discards the capture and touches nothing
 	KindKeepToday  Kind = "keep_today" // phase 2 overdue
 	KindReschedule Kind = "reschedule" // phase 2 overdue; Request.DueDate YYYY-MM-DD
 	KindSetNext    Kind = "set_next"   // phase 2 next coverage; Request.NextTaskID
@@ -198,6 +198,9 @@ func (s *service) record(ctx context.Context, p store.Proposal, name, status, er
 }
 
 func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Result, error) {
+	if p.Kind == store.ProposalCapture {
+		return s.runCapture(ctx, p, req)
+	}
 	// What to do, decided from the request and the stored proposal; no reads yet.
 	var prop proposer.Proposal
 	action := ""
@@ -294,7 +297,73 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 		return s.refused(ctx, p, nil, pl.problem)
 	}
 
-	// Execute.
+	return s.execute(ctx, p, steps, pl, task)
+}
+
+// runCapture applies a vault capture. There is no task: no Todoist call, no fingerprint guard. Apply writes the
+// proposal's note; the trash button discards the capture. Nothing else applies.
+func (s *service) runCapture(ctx context.Context, p store.Proposal, req Request) (Result, error) {
+	var pl plan
+	switch req.Kind {
+	case KindApply:
+		if len(p.Proposal) == 0 {
+			return s.refused(ctx, p, nil, "proposal has no stored action")
+		}
+		prop, err := proposer.ParseProposal(p.Proposal)
+		if err != nil {
+			return s.refused(ctx, p, nil, "stored proposal is invalid: "+err.Error())
+		}
+		if prop.Action != proposer.ActionNote {
+			return s.refused(ctx, p, nil, fmt.Sprintf("action %q cannot be applied to a vault capture", prop.Action))
+		}
+		if pl, err = s.planCapture(p, prop); err != nil {
+			return s.refused(ctx, p, nil, err.Error())
+		}
+	case KindTrash:
+		pl = plan{outcome: store.OutcomeDiscarded}
+	default:
+		return s.refused(ctx, p, nil, fmt.Sprintf("%q does not apply to a vault capture", req.Kind))
+	}
+	steps, err := s.Store.ApplySteps(ctx, p.ID)
+	if err != nil {
+		return Result{}, err
+	}
+	return s.execute(ctx, p, steps, pl, todoist.Task{})
+}
+
+// planCapture builds the single write_note step of a capture. The body is the proposal's body and, when it adds
+// anything, the raw capture text stored in the row.
+func (s *service) planCapture(p store.Proposal, prop proposer.Proposal) (plan, error) {
+	n := prop.Note
+	if n == nil {
+		return plan{}, errors.New("note action has no note")
+	}
+	if err := checkNote(n); err != nil {
+		return plan{}, err
+	}
+	write := s.noteStep(n)
+	body := strings.TrimRight(n.Body, "\n")
+	if raw := strings.TrimSpace(p.RawContent); raw != "" && raw != strings.TrimSpace(body) {
+		body += "\n\n**Original capture:** " + raw
+	}
+	if n.Mode == proposer.NoteCreate {
+		refs, err := s.Vault.References()
+		if err != nil {
+			write.err = err
+		} else if body, err = vault.RenderNote(refs.NoteTemplate, vault.NoteFields{
+			Title: n.Title, Created: s.Now(), Source: p.RawContent, SourceName: "Discord", Project: "Discord capture", Notes: body,
+		}); err != nil {
+			write.err = err
+		}
+	} else {
+		body += "\n"
+	}
+	s.bindNote(&write, n, body)
+	return plan{outcome: "noted", steps: []step{write}}, nil
+}
+
+// execute runs the planned steps in order, records them and finishes the claimed row.
+func (s *service) execute(ctx context.Context, p store.Proposal, steps []store.ApplyStep, pl plan, task todoist.Task) (Result, error) {
 	// Steps are re-planned from the live task, so a retry repeats nothing that already took effect (a move is only
 	// planned when the location differs). The one write that is not idempotent is a note append, so a note write
 	// that was already recorded ok for the same mode and path is not repeated.
@@ -379,7 +448,7 @@ func (s *service) plan(ctx context.Context, p store.Proposal, req Request, prop 
 	case proposer.ActionSomeday:
 		return s.planSomeday(ctx, task)
 	default:
-		return s.planTask(ctx, req, prop, task)
+		return s.planTask(ctx, p, prop, task)
 	}
 }
 
@@ -482,7 +551,7 @@ func (s *service) updateStep(params todoist.UpdateParams, request map[string]any
 	}
 }
 
-func (s *service) planTask(ctx context.Context, req Request, prop proposer.Proposal, task todoist.Task) (plan, error) {
+func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.Proposal, task todoist.Task) (plan, error) {
 	if prop.Due != nil && isRecurring(task) {
 		return refuse(ProblemRecurring), nil
 	}
@@ -521,6 +590,32 @@ func (s *service) planTask(ctx context.Context, req Request, prop proposer.Propo
 
 	var pl plan
 	pl.outcome = "filed"
+	// The note goes first: when the write fails nothing in Todoist changes, and when a later Todoist step fails the
+	// retry does not repeat the write (see the noteDone skip in execute).
+	var links []string
+	if prop.RelatedNote != nil {
+		if err := vault.CheckPath(*prop.RelatedNote); err != nil {
+			return refuse("related note: " + err.Error()), nil
+		}
+		links = append(links, s.noteURI(*prop.RelatedNote))
+	}
+	if n := prop.Note; n != nil {
+		if err := checkNote(n); err != nil {
+			return refuse(err.Error()), nil
+		}
+		if prop.RelatedNote != nil && *prop.RelatedNote == n.Path {
+			return refuse("related note and note are the same note"), nil
+		}
+		write := s.noteStep(n)
+		body, err := s.noteBody(ctx, p, *n, task)
+		if err != nil {
+			write.err = err
+		} else {
+			s.bindNote(&write, n, body)
+		}
+		pl.steps = append(pl.steps, write)
+		links = append(links, s.noteURI(n.Path))
+	}
 	sectionID := ""
 	if prop.Section != nil {
 		sections, err := s.Todoist.ListSections(ctx, targetID)
@@ -568,20 +663,21 @@ func (s *service) planTask(ctx context.Context, req Request, prop proposer.Propo
 		params.DueString = prop.Due
 		reqLog["due_string"] = *prop.Due
 	}
-	if prop.RelatedNote != nil {
-		if err := vault.CheckPath(*prop.RelatedNote); err != nil {
-			return refuse("related note: " + err.Error()), nil
+	d := strings.TrimRight(task.Description, "\n")
+	changed := false
+	for _, uri := range links {
+		if strings.Contains(d, uri) {
+			continue
 		}
-		uri := s.noteURI(*prop.RelatedNote)
-		if !strings.Contains(task.Description, uri) {
-			d := strings.TrimRight(task.Description, "\n")
-			if d != "" {
-				d += "\n\n"
-			}
-			d += uri
-			params.Description = &d
-			reqLog["description"] = d
+		if d != "" {
+			d += "\n\n"
 		}
+		d += uri
+		changed = true
+	}
+	if changed {
+		params.Description = &d
+		reqLog["description"] = d
 	}
 	pl.steps = append(pl.steps, s.updateStep(params, reqLog))
 	return pl, nil
@@ -652,24 +748,45 @@ func (s *service) planNote(ctx context.Context, p store.Proposal, prop proposer.
 	if n == nil {
 		return refuse("note action has no note"), nil
 	}
-	if err := vault.CheckPath(n.Path); err != nil {
-		return refuse("note path: " + err.Error()), nil
+	if err := checkNote(n); err != nil {
+		return refuse(err.Error()), nil
 	}
-	if n.Mode != proposer.NoteCreate && n.Mode != proposer.NoteAppend {
-		return refuse(fmt.Sprintf("note mode %q is not create or append", n.Mode)), nil
-	}
-	write := step{name: StepWriteNote, detail: n.Mode + " " + n.Path, request: map[string]any{"path": n.Path, "mode": n.Mode, "title": n.Title}}
+	write := s.noteStep(n)
 	body, err := s.noteBody(ctx, p, *n, task)
 	if err != nil {
 		write.err = err
 	} else {
-		write.request["body"] = body
-		req := vault.NoteRequest{Path: n.Path, Mode: n.Mode, Title: n.Title, Body: body}
-		write.run = func(context.Context, todoist.Task) (*todoist.Task, error) {
-			return nil, s.Vault.WriteNote(req)
-		}
+		s.bindNote(&write, n, body)
 	}
 	return plan{outcome: "noted", steps: []step{write, s.deleteStep()}}, nil
+}
+
+// checkNote refuses a note whose path or mode the vault writer would not take.
+func checkNote(n *proposer.NoteProposal) error {
+	if err := vault.CheckPath(n.Path); err != nil {
+		return fmt.Errorf("note path: %w", err)
+	}
+	if n.Mode != proposer.NoteCreate && n.Mode != proposer.NoteAppend {
+		return fmt.Errorf("note mode %q is not create or append", n.Mode)
+	}
+	return nil
+}
+
+// noteStep is the write_note step of n without its body; bindNote adds the body and the writer call. Its detail
+// (mode and path) is what a retry compares to skip a write that already succeeded.
+func (s *service) noteStep(n *proposer.NoteProposal) step {
+	return step{name: StepWriteNote, detail: n.Mode + " " + n.Path, request: map[string]any{"path": n.Path, "mode": n.Mode, "title": n.Title}}
+}
+
+func (s *service) bindNote(st *step, n *proposer.NoteProposal, body string) {
+	if st.err != nil {
+		return
+	}
+	st.request["body"] = body
+	req := vault.NoteRequest{Path: n.Path, Mode: n.Mode, Title: n.Title, Body: body}
+	st.run = func(context.Context, todoist.Task) (*todoist.Task, error) {
+		return nil, s.Vault.WriteNote(req)
+	}
 }
 
 // noteBody builds the text written to the vault: the proposal's body, the task description, every comment and the

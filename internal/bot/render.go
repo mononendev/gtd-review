@@ -73,7 +73,10 @@ func eligibleForApplyAll(p store.Proposal, prop *proposer.Proposal) bool {
 		return false
 	}
 	switch prop.Action {
-	case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote:
+	case proposer.ActionTask:
+		// A task that writes to the vault needs its own tap on the note it shows.
+		return prop.Note == nil
+	case proposer.ActionSomeday, proposer.ActionNote:
 		return true
 	}
 	return false
@@ -121,6 +124,9 @@ func proposalLine(prop proposer.Proposal) string {
 	}
 	if prop.Due != nil && *prop.Due != "" {
 		parts = append(parts, "due "+*prop.Due)
+	}
+	if prop.Action == proposer.ActionTask && prop.Note != nil {
+		parts = append(parts, "+ note "+prop.Note.Mode+" "+truncate(prop.Note.Path, 200))
 	}
 	return "→ " + strings.Join(parts, " · ")
 }

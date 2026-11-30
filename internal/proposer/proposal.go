@@ -48,8 +48,15 @@ const (
 	LabelEn         = "en"
 )
 
-// NotePathPrefix is the only vault folder a proposal may write into.
-const NotePathPrefix = "10-Resources/"
+// Item sources. An inbox item is a Todoist Inbox task; a capture is text Alex sent to the bot to put in the vault,
+// with no Todoist task behind it.
+const (
+	SourceInbox   = "inbox"
+	SourceCapture = "capture"
+)
+
+// CaptureActions lists the actions a capture may get.
+var CaptureActions = []string{ActionNote, ActionUnsure}
 
 // NoteProposal is a vault note to create or append to.
 type NoteProposal struct {
@@ -144,6 +151,9 @@ type NoteCandidate struct {
 
 // ProposalInput is the raw item under review.
 type ProposalInput struct {
+	// Source is SourceInbox (default when empty) or SourceCapture. A capture has no TaskID; Content is the text
+	// to put in the vault.
+	Source  string
 	TaskID  string
 	Content string // the task's current content
 	// OriginalCapture is the raw capture text when it differs from Content (the task was edited after capture).
@@ -151,6 +161,12 @@ type ProposalInput struct {
 	Description     string
 	Comments        []string
 	AddedAt         time.Time
+	// Today is the current date; the model needs it for Daily Notes file names. Zero omits it.
+	Today time.Time
+	// DailyNotePath is today's Daily Notes file (Daily Notes/MM-DD-YYYY.md); DailyNoteExists says whether it is
+	// there. Empty DailyNotePath omits both from the message.
+	DailyNotePath   string
+	DailyNoteExists bool
 	Candidates      []NoteCandidate
 }
 

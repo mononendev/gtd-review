@@ -144,7 +144,7 @@ func TestSearchExcerpt(t *testing.T) {
 }
 
 func TestCheckPath(t *testing.T) {
-	good := []string{"10-Resources/a.md", "10-Resources/Development/gtd-review sync check.md", "10-Resources/a/b/c.md"}
+	good := []string{"Daily Notes/11-30-2026.md", "Swole/Lifts/week 1.md", "10-Resources/a.md", "10-Resources/Development/gtd-review sync check.md", "10-Resources/a/b/c.md"}
 	for _, p := range good {
 		if err := CheckPath(p); err != nil {
 			t.Errorf("CheckPath(%q) = %v", p, err)
@@ -156,6 +156,17 @@ func TestCheckPath(t *testing.T) {
 		"10-Resources/../00-System/a.md": "dotdot",
 		"10-Resources/a..b.md":           "dotdot inside a name",
 		"00-System/a.md":                 "outside",
+		"00-System/Utility/a.md":         "system",
+		"20-Archive/a.md":                "archive",
+		"Utility/a.md":                   "utility",
+		"Daily Notes":                    "daily root itself",
+		"Swole":                          "swole root itself",
+		"Daily Notes/.obsidian/a.md":     "hidden under daily",
+		"Swole/../00-System/a.md":        "dotdot under swole",
+		"Swole/.hidden.md":               "hidden file under swole",
+		"daily notes/a.md":               "daily case",
+		"Swole-old/a.md":                 "swole prefix only",
+		".obsidian/Swole/a.md":           "obsidian before swole",
 		"20-Projects/a.md":               "outside",
 		"10-Resources":                   "root itself",
 		"10-Resources/a.txt":             "extension",
@@ -284,6 +295,50 @@ func TestWriteNoteRejects(t *testing.T) {
 	}
 }
 
+func TestWriteNoteEachRoot(t *testing.T) {
+	v := newVault(t)
+	for _, p := range []string{"10-Resources/n.md", "Daily Notes/11-30-2026.md", "Swole/n.md"} {
+		if err := v.WriteNote(NoteRequest{Path: p, Mode: ModeCreate, Body: "x"}); err != nil {
+			t.Fatalf("create %s: %v", p, err)
+		}
+		if err := v.WriteNote(NoteRequest{Path: p, Mode: ModeAppend, Title: "T", Body: "y"}); err != nil {
+			t.Fatalf("append %s: %v", p, err)
+		}
+		if got := read(t, v, p); got != "x\n\n## T\n\ny\n" {
+			t.Errorf("%s = %q", p, got)
+		}
+	}
+}
+
+func TestWriteNoteRefusedRoots(t *testing.T) {
+	v := newVault(t)
+	for _, p := range []string{"00-System/a.md", "20-Archive/a.md", "Utility/a.md", "a.md"} {
+		if err := v.WriteNote(NoteRequest{Path: p, Mode: ModeCreate, Body: "x"}); err == nil {
+			t.Errorf("write to %s accepted", p)
+		}
+		if _, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(p))); err == nil {
+			t.Errorf("%s was created", p)
+		}
+	}
+}
+
+func TestWriteNoteSymlinkEscapeOtherRoot(t *testing.T) {
+	v := newVault(t)
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(v.root, "Swole"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(v.root, "Swole", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WriteNote(NoteRequest{Path: "Swole/link/x.md", Mode: ModeCreate, Body: "x"}); err == nil {
+		t.Fatal("write through symlink = nil error")
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
+		t.Errorf("wrote %d entries outside the vault", len(ents))
+	}
+}
+
 func TestWriteNoteSymlinkEscape(t *testing.T) {
 	v := newVault(t)
 	outside := t.TempDir()
@@ -363,6 +418,34 @@ func TestRenderNote(t *testing.T) {
 		"line one\n\nComment: YYYY-MM-DD [Content here]\n"
 	if got != want {
 		t.Errorf("RenderNote =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRenderNoteSourceName(t *testing.T) {
+	f := NoteFields{Title: "t", Created: time.Now(), Source: "bench 5x5", Project: "p", Notes: "n", SourceName: "Discord"}
+	got, err := RenderNote(testTemplate, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "**Source:** Discord — bench 5x5\n") || strings.Contains(got, "Todoist") {
+		t.Errorf("RenderNote =\n%s", got)
+	}
+}
+
+func TestNote(t *testing.T) {
+	v := newVault(t)
+	if _, ok := v.Note("Daily Notes/11-30-2026.md"); ok {
+		t.Error("missing note found")
+	}
+	if err := v.WriteNote(NoteRequest{Path: "Daily Notes/11-30-2026.md", Mode: ModeCreate, Body: "# Day\nfelt ok"}); err != nil {
+		t.Fatal(err)
+	}
+	c, ok := v.Note("Daily Notes/11-30-2026.md")
+	if !ok || c.Path != "Daily Notes/11-30-2026.md" || !strings.Contains(c.Excerpt, "felt ok") {
+		t.Errorf("Note = %+v %v", c, ok)
+	}
+	if _, ok := v.Note("../x.md"); ok {
+		t.Error("bad path found")
 	}
 }
 

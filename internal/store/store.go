@@ -33,6 +33,11 @@ const (
 	ProposalInbox        = "inbox"
 	ProposalOverdue      = "overdue"
 	ProposalNextCoverage = "next_coverage"
+	// ProposalCapture is a vault capture sent to the bot: no review (ReviewID 0, stored NULL) and no Todoist task.
+	ProposalCapture = "capture"
+
+	// OutcomeDiscarded is the outcome of a capture that Alex dropped with the trash button.
+	OutcomeDiscarded = "discarded"
 
 	EndDone       = "done"
 	EndSuperseded = "superseded"
@@ -78,6 +83,7 @@ type Review struct {
 }
 
 // Proposal is one item of a review. Proposal holds the proposer's JSON (nil when none). Empty strings stand for NULL.
+// A ReviewID of 0 stands for NULL: only a capture (Kind ProposalCapture) has none.
 type Proposal struct {
 	ID               int64
 	ReviewID         int64
@@ -272,7 +278,7 @@ func (s *Store) SetReviewNudged(ctx context.Context, id int64) error {
 
 // ---- proposals ----
 
-const proposalCols = `id, review_id, kind, coalesce(todoist_task_id,''), coalesce(todoist_project_id,''), raw_content,
+const proposalCols = `id, coalesce(review_id,0), kind, coalesce(todoist_task_id,''), coalesce(todoist_project_id,''), raw_content,
 	coalesce(fingerprint,''), proposal, coalesce(problem,''), status, coalesce(outcome,''),
 	coalesce(discord_message_id,''), task_added_at, created_at, updated_at`
 
@@ -307,6 +313,14 @@ func nullText(s string) any {
 	return s
 }
 
+// nullID maps 0 to NULL.
+func nullID(id int64) any {
+	if id == 0 {
+		return nil
+	}
+	return id
+}
+
 // nullJSON maps empty JSON to NULL.
 func nullJSON(j json.RawMessage) any {
 	if len(j) == 0 {
@@ -323,7 +337,7 @@ func (s *Store) InsertProposal(ctx context.Context, p Proposal) (Proposal, error
 	return scanProposal(s.pool.QueryRow(ctx, `insert into proposals
 		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning `+proposalCols,
-		p.ReviewID, p.Kind, nullText(p.TodoistTaskID), nullText(p.TodoistProjectID), p.RawContent, nullText(p.Fingerprint),
+		nullID(p.ReviewID), p.Kind, nullText(p.TodoistTaskID), nullText(p.TodoistProjectID), p.RawContent, nullText(p.Fingerprint),
 		nullJSON(p.Proposal), nullText(p.Problem), p.Status, nullText(p.Outcome), nullText(p.DiscordMessageID), p.TaskAddedAt))
 }
 
@@ -336,6 +350,16 @@ func (s *Store) GetProposal(ctx context.Context, id int64) (Proposal, error) {
 func (s *Store) ProposalByMessage(ctx context.Context, messageID string) (Proposal, error) {
 	return scanProposal(s.pool.QueryRow(ctx, `select `+proposalCols+` from proposals
 		where discord_message_id = $1 and status <> 'stale' order by id desc limit 1`, messageID))
+}
+
+// OpenCaptures returns the captures still awaiting Alex (proposed, applying or failed), oldest first.
+func (s *Store) OpenCaptures(ctx context.Context) ([]Proposal, error) {
+	rows, err := s.pool.Query(ctx, `select `+proposalCols+` from proposals
+		where kind = 'capture' and status in ('proposed','applying','failed') order by id`)
+	if err != nil {
+		return nil, err
+	}
+	return collectProposals(rows)
 }
 
 // ProposalsByReview returns every proposal of a review in insertion order, stale rows included.
@@ -414,7 +438,7 @@ func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint string, 
 	np, err := scanProposal(tx.QueryRow(ctx, `insert into proposals
 		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning `+proposalCols,
-		old.ReviewID, old.Kind, nullText(old.TodoistTaskID), nullText(old.TodoistProjectID), old.RawContent,
+		nullID(old.ReviewID), old.Kind, nullText(old.TodoistTaskID), nullText(old.TodoistProjectID), old.RawContent,
 		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt))
 	if err != nil {
 		return Proposal{}, err
@@ -459,7 +483,7 @@ func (s *Store) OldestOpenItem(ctx context.Context, reviewID int64) (p Proposal,
 	return p, err == nil, err
 }
 
-// OutcomeCounts counts applied items by outcome (noted, filed, someday, deleted, done_now, kept, rescheduled, next_set).
+// OutcomeCounts counts applied items by outcome (noted, filed, someday, deleted, done_now, kept, rescheduled, next_set; captures belong to no review and are not counted).
 func (s *Store) OutcomeCounts(ctx context.Context, reviewID int64) (map[string]int, error) {
 	rows, err := s.pool.Query(ctx, `select outcome, count(*) from proposals
 		where review_id = $1 and status = 'applied' and outcome is not null group by outcome`, reviewID)

@@ -671,3 +671,31 @@ func TestAddedDateUsesConfiguredZone(t *testing.T) {
 	r := e.start()
 	contains(t, e.dc.msg(e.proposals(r.ID)[0].DiscordMessageID).Content, "added 2026-11-20")
 }
+
+func TestTaskWithNoteShowsNoteAndNeedsOwnTap(t *testing.T) {
+	e := newEnv(t)
+	withNote := taskProp("A")
+	withNote.Note = &proposer.NoteProposal{Path: "Swole/bench.md", Mode: proposer.NoteCreate, Title: "Lifts", Body: "5x5"}
+	e.addItem("t1", "a", withNote, "")
+	e.addItem("t2", "b", taskProp("B"), "")
+	r := e.start()
+	ps := e.proposals(r.ID)
+
+	contains(t, e.dc.msg(ps[0].DiscordMessageID).Content, "+ note create Swole/bench.md")
+	if got := e.dc.msg(ps[1].DiscordMessageID).Content; strings.Contains(got, "+ note") {
+		t.Errorf("plain task shows a note: %s", got)
+	}
+	if !slices.Contains(labels(e.dc.msg(ps[0].DiscordMessageID).Comps), "✅ Apply") {
+		t.Errorf("task with note lacks its own Apply: %v", labels(e.dc.msg(ps[0].DiscordMessageID).Comps))
+	}
+
+	e.click(testUser, customID(verbApplyAll, r.ID))
+	e.bot.Wait()
+	var applied []int64
+	for _, q := range e.ap.requests() {
+		applied = append(applied, q.ProposalID)
+	}
+	if !slices.Equal(applied, []int64{ps[1].ID}) {
+		t.Fatalf("apply all applied %v, want only the plain task %v", applied, ps[1].ID)
+	}
+}

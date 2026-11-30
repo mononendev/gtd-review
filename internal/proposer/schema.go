@@ -70,9 +70,17 @@ func nullableString() map[string]any { return map[string]any{"type": []any{"stri
 // BuildSchema returns the JSON schema of one Proposal, with project, section, label, and plan_dir enums taken from
 // pc. Every key is required, nullable fields allow null, and no extra keys are allowed. Rules a schema cannot
 // express (item counts, cross-field rules, related_note membership) are enforced by Validate.
-func BuildSchema(pc PromptContext) map[string]any {
-	actions := make([]any, len(Actions))
-	for i, a := range Actions {
+//
+// For SourceCapture the action enum is note and unsure, and project, section, priority, due, related_note and
+// plan_dir allow only null. Labels, next and first_actions keep their types; Validate requires them empty.
+func BuildSchema(pc PromptContext, source string) map[string]any {
+	capture := source == SourceCapture
+	acts := Actions
+	if capture {
+		acts = CaptureActions
+	}
+	actions := make([]any, len(acts))
+	for i, a := range acts {
 		actions[i] = a
 	}
 	labels := ProposalLabels(pc.Labels)
@@ -113,6 +121,12 @@ func BuildSchema(pc PromptContext) map[string]any {
 	required := make([]any, len(proposalKeys))
 	for i, k := range proposalKeys {
 		required[i] = k
+	}
+	if capture {
+		null := map[string]any{"type": "null"}
+		for _, k := range []string{"project", "section", "priority", "due", "related_note", "plan_dir"} {
+			props[k] = null
+		}
 	}
 	return map[string]any{
 		"type":                 "object",

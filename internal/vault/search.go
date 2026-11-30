@@ -123,6 +123,23 @@ func (v *Vault) Search(query string, limit int) []Candidate {
 	return out
 }
 
+// Note returns the note at vault-relative path p as a candidate (path and excerpt); ok is false when it is not a
+// readable regular file. p must pass CheckPath.
+func (v *Vault) Note(p string) (c Candidate, ok bool) {
+	if CheckPath(p) != nil {
+		return Candidate{}, false
+	}
+	full := filepath.Join(v.root, filepath.FromSlash(p))
+	if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
+		return Candidate{}, false
+	}
+	head, err := readHead(full)
+	if err != nil {
+		return Candidate{}, false
+	}
+	return Candidate{Path: p, Excerpt: excerpt(head)}, true
+}
+
 func readHead(p string) (string, error) {
 	f, err := os.Open(p)
 	if err != nil {

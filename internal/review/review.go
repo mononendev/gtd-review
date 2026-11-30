@@ -26,6 +26,8 @@ type Options struct {
 	Now      func() time.Time
 	Logger   *slog.Logger
 	PlanDirs []string // allowed plan_dir values; empty turns plan_dir off
+	// Location is the zone of "today" (the Daily Notes file name and the date in the prompt); default: the zone of Now().
+	Location *time.Location
 }
 
 // Runner proposes for Inbox items.
@@ -57,7 +59,8 @@ type Context struct {
 // NewRuleState returns a rule state seeded with the live next holders; use one per review, in item order.
 func (c *Context) NewRuleState() *proposer.RuleState { return proposer.NewRuleState(c.Prompt.Projects) }
 
-// Item is one Inbox task with everything the proposer sees.
+// Item is one Inbox task with everything the proposer sees. A vault capture (see Runner.Capture) is an Item too:
+// Task is zero, Fingerprint is empty and Input.Source is proposer.SourceCapture.
 type Item struct {
 	Task        todoist.Task
 	Capture     string // raw capture text for display; the task content when the activity log has none
@@ -196,7 +199,53 @@ func (r *Runner) item(ctx context.Context, t todoist.Task) (Item, error) {
 	for _, c := range r.v.Search(strings.TrimSpace(capture+" "+t.Content), maxCandidates) {
 		in.Candidates = append(in.Candidates, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
 	}
+	r.dated(&in)
 	return Item{Task: t, Capture: capture, Fingerprint: todoist.Fingerprint(t), Input: in}, nil
+}
+
+// IsCapture reports whether the item is a vault capture rather than an Inbox task.
+func (it Item) IsCapture() bool { return it.Input.Source == proposer.SourceCapture }
+
+// Capture builds the item for text that Alex sent to the bot to put in the vault. There is no task; the candidate
+// notes come from a vault search on the text. Propose it with ProposeItem and revise it with ReviseItem.
+func (r *Runner) Capture(ctx context.Context, text string) (Item, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return Item{}, fmt.Errorf("review: empty capture")
+	}
+	in := proposer.ProposalInput{Source: proposer.SourceCapture, Content: text, AddedAt: r.opts.Now()}
+	for _, c := range r.v.Search(text, maxCandidates) {
+		in.Candidates = append(in.Candidates, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
+	}
+	r.dated(&in)
+	return Item{Capture: text, Input: in}, nil
+}
+
+// today returns the current date in the review's zone.
+func (r *Runner) today() time.Time {
+	now := r.opts.Now()
+	if r.opts.Location != nil {
+		now = now.In(r.opts.Location)
+	}
+	return now
+}
+
+// dated fills in's date and today's daily note: when Daily Notes/MM-DD-YYYY.md exists it becomes the first candidate.
+func (r *Runner) dated(in *proposer.ProposalInput) {
+	in.Today = r.today()
+	in.DailyNotePath = "Daily Notes/" + in.Today.Format("01-02-2006") + ".md"
+	c, ok := r.v.Note(in.DailyNotePath)
+	in.DailyNoteExists = ok
+	if !ok {
+		return
+	}
+	cands := []proposer.NoteCandidate{{Path: c.Path, Excerpt: c.Excerpt}}
+	for _, x := range in.Candidates {
+		if x.Path != c.Path && len(cands) < maxCandidates {
+			cands = append(cands, x)
+		}
+	}
+	in.Candidates = cands
 }
 
 func (r *Runner) noteExists(path string) bool {
@@ -211,9 +260,13 @@ func (r *Runner) noteExists(path string) bool {
 // check validates p and applies the bot-side rules. A proposal that passes is recorded in state.
 func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer.RuleState) (proposer.Proposal, string) {
 	vc := c.Prompt.Validation(it.Input.Candidates, r.noteExists)
+	vc.Source = it.Input.Source
 	p = proposer.Canonicalize(p, vc)
 	if err := proposer.Validate(p, vc); err != nil {
 		return p, "invalid: " + err.Error()
+	}
+	if it.IsCapture() {
+		return p, "" // no task: the next-action and p1 rules and the review's rule state do not apply
 	}
 	if problem := proposer.CheckRules(p, *state); problem != "" {
 		return p, problem
@@ -224,7 +277,7 @@ func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer
 
 // ProposeItem asks the proposer, validates the answer and applies the bot-side rules. A non-empty problem means
 // show the item as ❓ with that text; the proposal is returned anyway so it can be stored, with project, section and label names in the live spelling. err is a proposer
-// failure. Call it in item order with one state per review.
+// failure. Call it in item order with one state per review. For a capture, state is not used and may be nil.
 func (r *Runner) ProposeItem(ctx context.Context, c *Context, it Item, state *proposer.RuleState) (proposer.Proposal, string, error) {
 	p, err := r.p.Propose(proposer.WithPromptContext(ctx, &c.Prompt), it.Input)
 	if err != nil {

@@ -92,8 +92,22 @@ func BuildSystemPrompt(pc PromptContext) string {
 }
 
 // BuildUserMessage renders one item. Item text is wrapped in tags so the model can tell data from instructions.
+//
+// A capture (in.Source == SourceCapture) says so in the first paragraph; everything else about it is data in the
+// same tags. The system prompt stays the same for both sources, so one cache entry serves a whole review plus any
+// captures made during it.
 func BuildUserMessage(in ProposalInput) string {
 	var b strings.Builder
+	if in.Source == SourceCapture {
+		b.WriteString("This is a direct vault capture sent from Discord, not a Todoist Inbox item. The text in <capture> is " +
+			"the content Alex wants in the vault. There is no Todoist task: answer with `note` or `unsure` only, and " +
+			"leave project, section, labels, next, priority, due, first_actions, related_note and plan_dir empty.\n\n")
+		section(&b, "capture", esc(in.Content))
+		writeToday(&b, in)
+		writeCandidates(&b, in.Candidates)
+		b.WriteString("Propose.")
+		return b.String()
+	}
 	section(&b, "capture", esc(in.Content))
 	if in.OriginalCapture != "" {
 		section(&b, "original_capture", esc(in.OriginalCapture))
@@ -105,14 +119,33 @@ func BuildUserMessage(in ProposalInput) string {
 	if !in.AddedAt.IsZero() {
 		fmt.Fprintf(&b, "<added>%s</added>\n\n", in.AddedAt.Format("2006-01-02 Mon"))
 	}
-	if len(in.Candidates) == 0 {
-		b.WriteString("<candidate_notes>none</candidate_notes>\n\n")
-	}
-	for _, c := range in.Candidates {
-		fmt.Fprintf(&b, "<candidate_note path=%q>\n%s\n</candidate_note>\n\n", esc(c.Path), esc(strings.TrimSpace(c.Excerpt)))
-	}
+	writeToday(&b, in)
+	writeCandidates(&b, in.Candidates)
 	b.WriteString("Propose.")
 	return b.String()
+}
+
+func writeToday(b *strings.Builder, in ProposalInput) {
+	if in.Today.IsZero() {
+		return
+	}
+	fmt.Fprintf(b, "<today>%s</today>\n\n", in.Today.Format("2006-01-02 Mon"))
+	switch {
+	case in.DailyNotePath == "":
+	case in.DailyNoteExists:
+		fmt.Fprintf(b, "<daily_note>Today's daily note %s exists (it is the first candidate note). Append journal entries to it.</daily_note>\n\n", esc(in.DailyNotePath))
+	default:
+		fmt.Fprintf(b, "<daily_note>Today's daily note %s does not exist yet. Create it for journal entries.</daily_note>\n\n", esc(in.DailyNotePath))
+	}
+}
+
+func writeCandidates(b *strings.Builder, cs []NoteCandidate) {
+	if len(cs) == 0 {
+		b.WriteString("<candidate_notes>none</candidate_notes>\n\n")
+	}
+	for _, c := range cs {
+		fmt.Fprintf(b, "<candidate_note path=%q>\n%s\n</candidate_note>\n\n", esc(c.Path), esc(strings.TrimSpace(c.Excerpt)))
+	}
 }
 
 // reviseMessage renders Alex's correction.

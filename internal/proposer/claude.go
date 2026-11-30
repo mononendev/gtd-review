@@ -102,7 +102,7 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		OutputConfig: anthropic.OutputConfigParam{
 			// Low effort keeps adaptive thinking from eating max_tokens before the JSON answer.
 			Effort: anthropic.OutputConfigEffortLow,
-			Format: anthropic.JSONOutputFormatParam{Schema: BuildSchema(*pc)},
+			Format: anthropic.JSONOutputFormatParam{Schema: BuildSchema(*pc, in.Source)},
 		},
 	})
 	if err != nil {

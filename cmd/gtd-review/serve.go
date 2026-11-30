@@ -59,7 +59,7 @@ func serveCmd() *cobra.Command {
 			if _, err := plansession.LoadTemplate(cfg.PlanPromptPath); err != nil {
 				return err
 			}
-			runner := review.New(todo, v, proposer.NewClaude(cfg.AnthropicAPIKey, cfg.Model), review.Options{})
+			runner := review.New(todo, v, proposer.NewClaude(cfg.AnthropicAPIKey, cfg.Model), review.Options{Location: loc})
 			applier := apply.New(apply.Deps{
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
 				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc,

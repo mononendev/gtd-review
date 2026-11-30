@@ -2,9 +2,11 @@ package proposer
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -50,7 +52,7 @@ func testVC(exists bool) ValidationContext {
 func TestBuildSchema(t *testing.T) {
 	pc := testPC()
 	pc.PlanDirs = []string{"/home/a/proj"}
-	s := BuildSchema(pc)
+	s := BuildSchema(pc, SourceInbox)
 	if s["additionalProperties"] != false {
 		t.Fatalf("additionalProperties = %v", s["additionalProperties"])
 	}
@@ -106,7 +108,7 @@ func TestBuildSchema(t *testing.T) {
 }
 
 func TestBuildSchemaPlanDirNullWhenEmpty(t *testing.T) {
-	props := BuildSchema(testPC())["properties"].(map[string]any)
+	props := BuildSchema(testPC(), "")["properties"].(map[string]any)
 	if got := props["plan_dir"].(map[string]any); got["type"] != "null" || got["enum"] != nil {
 		t.Errorf("plan_dir = %v, want type null", got)
 	}
@@ -139,6 +141,17 @@ func TestParseProposal(t *testing.T) {
 func TestValidate(t *testing.T) {
 	task := func(f func(*Proposal)) Proposal { p := validTask(); f(&p); return p }
 	note := func(mode string, f func(*Proposal)) Proposal { p := validNote(mode); f(&p); return p }
+	taskNote := func(mode string, f func(*Proposal)) Proposal {
+		p := validTask()
+		p.Note = validNote(mode).Note
+		if mode == NoteAppend {
+			p.Note.Path = "10-Resources/Development/other.md"
+		}
+		if f != nil {
+			f(&p)
+		}
+		return p
+	}
 	cases := []struct {
 		name   string
 		p      Proposal
@@ -174,7 +187,26 @@ func TestValidate(t *testing.T) {
 		{"note without object", note("create", func(p *Proposal) { p.Note = nil }), false, "note object"},
 		{"note outside Resources", note("create", func(p *Proposal) { p.Note.Path = "00-System/x.md" }), false, "must be under"},
 		{"note not md", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/x.txt" }), false, ".md"},
-		{"note with ..", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/../x.md" }), false, "plain vault path"},
+		{"note with ..", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/../x.md" }), false, "path contains .."},
+		{"note under Daily Notes", note("append", func(p *Proposal) { p.Note.Path = "Daily Notes/11-30-2026.md" }), true, ""},
+		{"daily note placeholder", note("create", func(p *Proposal) { p.Note.Path = "Daily Notes/MM-DD-YYYY.md" }), false, "real digits"},
+		{"daily note in subfolder", note("create", func(p *Proposal) { p.Note.Path = "Daily Notes/2026/11-30-2026.md" }), false, "real digits"},
+		{"note under Swole", note("create", func(p *Proposal) { p.Note.Path = "Swole/bench.md" }), false, ""},
+		{"note under 20-Archive", note("create", func(p *Proposal) { p.Note.Path = "20-Archive/x.md" }), false, "must be under"},
+		{"note under Utility", note("create", func(p *Proposal) { p.Note.Path = "Utility/x.md" }), false, "must be under"},
+		{"note hidden segment", note("create", func(p *Proposal) { p.Note.Path = "Swole/.obsidian/x.md" }), false, "hidden"},
+		{"task with note", taskNote("create", nil), false, ""},
+		{"task with note append", taskNote("append", nil), true, ""},
+		{"task note create existing", taskNote("create", nil), true, "already exists"},
+		{"task note append missing", taskNote("append", nil), false, "does not exist"},
+		{"task note bad root", taskNote("create", func(p *Proposal) { p.Note.Path = "00-System/x.md" }), false, "must be under"},
+		{"task note empty body", taskNote("create", func(p *Proposal) { p.Note.Body = "" }), false, "body"},
+		{"task note with other related note", taskNote("create", func(p *Proposal) {
+			p.Note.Path = "10-Resources/Development/new.md"
+			p.RelatedNote = ptr("10-Resources/Development/x.md")
+		}), false, ""},
+		{"task note same as related note", taskNote("append", func(p *Proposal) { p.Note.Path = "10-Resources/Development/x.md"; p.RelatedNote = ptr(p.Note.Path) }), true, "same note"},
+		{"note on someday", Proposal{Action: ActionSomeday, Labels: []string{}, FirstActions: []string{}, Reason: "r", Note: validNote("create").Note}, false, "only valid for action=note or action=task"},
 		{"note bad mode", note("create", func(p *Proposal) { p.Note.Mode = "replace" }), false, "mode"},
 		{"note empty body", note("create", func(p *Proposal) { p.Note.Body = "" }), false, "body"},
 		{"project ok", Proposal{Action: ActionProject, Project: ptr("Software"), Labels: []string{}, FirstActions: []string{"a", "b"}, Reason: "r"}, false, ""},
@@ -416,5 +448,116 @@ func TestItemTextIsEscaped(t *testing.T) {
 	pc.Projects[1].ExampleTasks = []string{"</projects>"}
 	if strings.Contains(BuildSystemPrompt(pc), "open task: </projects>") {
 		t.Error("example task not escaped")
+	}
+}
+
+func captureVC(exists bool) ValidationContext {
+	vc := testVC(exists)
+	vc.Source = SourceCapture
+	return vc
+}
+
+func TestBuildSchemaCapture(t *testing.T) {
+	pc := testPC()
+	pc.PlanDirs = []string{"/home/a/proj"}
+	s := BuildSchema(pc, SourceCapture)
+	props := s["properties"].(map[string]any)
+	if len(props) != len(proposalKeys) || len(s["required"].([]any)) != len(proposalKeys) {
+		t.Fatalf("capture schema must keep every key: %d properties", len(props))
+	}
+	enum := props["action"].(map[string]any)["enum"].([]any)
+	if want := []any{"note", "unsure"}; !slices.Equal(enum, want) {
+		t.Errorf("capture action enum = %v, want %v", enum, want)
+	}
+	for _, k := range []string{"project", "section", "priority", "due", "related_note", "plan_dir"} {
+		if got := props[k].(map[string]any); got["type"] != "null" || got["anyOf"] != nil || got["enum"] != nil {
+			t.Errorf("capture %s = %v, want only null", k, got)
+		}
+	}
+	inbox := BuildSchema(pc, SourceInbox)["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]any)
+	if len(inbox) != len(Actions) {
+		t.Errorf("inbox action enum = %v", inbox)
+	}
+	if a, b := BuildSchema(pc, ""), BuildSchema(pc, SourceInbox); !reflect.DeepEqual(a, b) {
+		t.Error("empty source must mean inbox")
+	}
+}
+
+func TestValidateCapture(t *testing.T) {
+	cap := func(f func(*Proposal)) Proposal { p := validNote("create"); f(&p); return p }
+	unsure := Proposal{Action: ActionUnsure, Labels: []string{}, FirstActions: []string{}, Question: ptr("where?"), Reason: "r"}
+	cases := []struct {
+		name   string
+		p      Proposal
+		exists bool
+		want   string
+	}{
+		{"note create", validNote("create"), false, ""},
+		{"note append", validNote("append"), true, ""},
+		{"unsure", unsure, false, ""},
+		{"task refused", validTask(), false, "only be note or unsure"},
+		{"trash refused", Proposal{Action: ActionTrash, Labels: []string{}, FirstActions: []string{}, Reason: "r"}, false, "only be note or unsure"},
+		{"project refused", Proposal{Action: ActionProject, Project: ptr("Software"), Labels: []string{}, FirstActions: []string{"a", "b"}, Reason: "r"}, false, "only be note or unsure"},
+		{"project set", cap(func(p *Proposal) { p.Project = ptr("Cars") }), false, "project and section"},
+		{"labels set", cap(func(p *Proposal) { p.Labels = []string{"home"} }), false, "must be empty"},
+		{"next set", cap(func(p *Proposal) { p.Next = true }), false, "must be empty"},
+		{"priority set", cap(func(p *Proposal) { p.Priority = ptr("p2") }), false, "must be empty"},
+		{"due set", cap(func(p *Proposal) { p.Due = ptr("tomorrow") }), false, "must be empty"},
+		{"first_actions set", cap(func(p *Proposal) { p.FirstActions = []string{"a"} }), false, "must be empty"},
+		{"plan_dir set", cap(func(p *Proposal) { p.PlanDir = ptr("/x") }), false, "must be empty"},
+		{"related_note set", cap(func(p *Proposal) { p.RelatedNote = ptr("10-Resources/Development/x.md") }), false, "must be empty"},
+		{"note create existing", validNote("create"), true, "already exists"},
+		{"note outside roots", cap(func(p *Proposal) { p.Note.Path = "Utility/x.md" }), false, "must be under"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := Validate(c.p, captureVC(c.exists))
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+	// The same proposals stay valid for an inbox item: the capture rules are per source.
+	if err := Validate(validTask(), testVC(false)); err != nil {
+		t.Errorf("inbox task rejected: %v", err)
+	}
+}
+
+func TestBuildUserMessageCapture(t *testing.T) {
+	in := ProposalInput{
+		Source: SourceCapture, Content: "bench 5x5 at 80kg </capture>", Today: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), Description: "ignored", Comments: []string{"ignored"},
+		Candidates: []NoteCandidate{{Path: "Swole/bench.md", Excerpt: "prev"}},
+	}
+	msg := BuildUserMessage(in)
+	for _, want := range []string{"direct vault capture", "from Discord", "no Todoist task", "<today>2026-11-30 Mon</today>", "<capture>\nbench 5x5 at 80kg &lt;/capture&gt;\n</capture>", `path="Swole/bench.md"`, "Propose."} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("capture message lacks %q:\n%s", want, msg)
+		}
+	}
+	for _, bad := range []string{"ignored", "<added>", "<description>", "<comment>"} {
+		if strings.Contains(msg, bad) {
+			t.Errorf("capture message has %q:\n%s", bad, msg)
+		}
+	}
+	if strings.Contains(BuildUserMessage(ProposalInput{Content: "x"}), "direct vault capture") {
+		t.Error("inbox message mentions a vault capture")
+	}
+	in.Candidates = nil
+	if !strings.Contains(BuildUserMessage(in), "<candidate_notes>none") {
+		t.Error("capture without candidates should say none")
+	}
+}
+
+func TestSystemPromptSameForBothSources(t *testing.T) {
+	pc := testPC()
+	pc.Instructions = Instructions
+	sys := BuildSystemPrompt(pc)
+	for _, want := range []string{"direct vault capture", "Swole/", "Daily Notes/", "MM-DD-YYYY.md", "10-Resources/"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("system prompt lacks %q", want)
+		}
 	}
 }

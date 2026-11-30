@@ -540,3 +540,89 @@ func TestRecordApplyStepConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func mustCapture(t *testing.T, s *store.Store, msg string) store.Proposal {
+	t.Helper()
+	p, err := s.InsertProposal(context.Background(), store.Proposal{
+		Kind: store.ProposalCapture, RawContent: "bench 5x5", Proposal: json.RawMessage(`{"action":"note"}`), DiscordMessageID: msg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestCaptureLifecycle(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p := mustCapture(t, s, "m9")
+	if p.ReviewID != 0 || p.Kind != "capture" || p.TodoistTaskID != "" || p.Fingerprint != "" || p.Status != "proposed" {
+		t.Fatalf("capture row = %+v", p)
+	}
+	got, err := s.ProposalByMessage(ctx, "m9")
+	if err != nil || got.ID != p.ID || got.ReviewID != 0 {
+		t.Fatalf("ProposalByMessage = %+v, %v", got, err)
+	}
+	// A capture outlives reviews: opening and closing one leaves it alone.
+	r := mustReview(t, s, "daily")
+	if closed, err := s.CloseReview(ctx, r.ID, "done"); err != nil || len(closed) != 0 {
+		t.Fatalf("CloseReview touched captures: %v %v", closed, err)
+	}
+	if err := s.AddTurn(ctx, p.ID, "user", "put it in Swole"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateProposal(ctx, p.ID, json.RawMessage(`{"action":"unsure"}`), "p"); err != nil {
+		t.Fatal(err)
+	}
+	caps, err := s.OpenCaptures(ctx)
+	if err != nil || len(caps) != 1 || caps[0].ID != p.ID {
+		t.Fatalf("OpenCaptures = %+v, %v", caps, err)
+	}
+	claimed, ok, err := s.ClaimForApply(ctx, p.ID)
+	if err != nil || !ok || claimed.ReviewID != 0 {
+		t.Fatalf("claim = %+v ok %v err %v", claimed, ok, err)
+	}
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); ok {
+		t.Error("double claim won")
+	}
+	if _, err := s.RecordApplyStep(ctx, store.ApplyStep{ProposalID: p.ID, Step: "write_note", Status: "ok", Detail: "create Swole/x.md"}); err != nil {
+		t.Fatal(err)
+	}
+	// A failure on a capture stays failed (no review can close under it) so Retry works.
+	if err := s.FinishApply(ctx, p.ID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetProposal(ctx, p.ID); got.Status != "failed" {
+		t.Errorf("failed capture status = %q", got.Status)
+	}
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); !ok {
+		t.Fatal("retry claim lost")
+	}
+	if err := s.FinishApply(ctx, p.ID, "applied", "noted"); err != nil {
+		t.Fatal(err)
+	}
+	if caps, _ := s.OpenCaptures(ctx); len(caps) != 0 {
+		t.Errorf("applied capture still open: %+v", caps)
+	}
+	if turns, _ := s.Turns(ctx, p.ID); len(turns) != 1 {
+		t.Errorf("turns = %v", turns)
+	}
+	d := mustCapture(t, s, "m10")
+	if _, ok, _ := s.ClaimForApply(ctx, d.ID); !ok {
+		t.Fatal("claim")
+	}
+	if err := s.FinishApply(ctx, d.ID, "applied", store.OutcomeDiscarded); err != nil {
+		t.Fatalf("discarded outcome: %v", err)
+	}
+}
+
+func TestCaptureConstraints(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if _, err := s.InsertProposal(ctx, store.Proposal{Kind: "inbox", TodoistTaskID: "t1", RawContent: "x"}); err == nil {
+		t.Error("inbox proposal without a review accepted")
+	}
+	if _, err := s.InsertProposal(ctx, store.Proposal{Kind: "capture", TodoistTaskID: "t1", RawContent: "x"}); err == nil {
+		t.Error("capture with a task accepted")
+	}
+}

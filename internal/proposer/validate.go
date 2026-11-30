@@ -2,8 +2,11 @@ package proposer
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/mononendev/gtd-review/internal/vault"
 )
 
 // ValidationContext is the live data a proposal is checked against.
@@ -12,6 +15,7 @@ type ValidationContext struct {
 	Labels     []string        // live Todoist labels; see ProposalLabels
 	PlanDirs   []string        // allowed plan_dir values; empty means plan_dir must be null
 	Candidates []NoteCandidate // this item's candidate notes
+	Source     string          // SourceInbox (default) or SourceCapture
 	// NoteExists reports whether a vault-relative path exists (create needs it absent, append present).
 	NoteExists func(path string) bool
 }
@@ -69,6 +73,11 @@ func Validate(p Proposal, vc ValidationContext) error {
 	if !slices.Contains(Actions, p.Action) {
 		return fmt.Errorf("unknown action %q", p.Action)
 	}
+	if vc.Source == SourceCapture {
+		if err := validateCapture(p); err != nil {
+			return err
+		}
+	}
 	if strings.TrimSpace(p.Reason) == "" {
 		return fmt.Errorf("reason is empty")
 	}
@@ -104,6 +113,12 @@ func Validate(p Proposal, vc ValidationContext) error {
 		if !slices.ContainsFunc(vc.Candidates, func(c NoteCandidate) bool { return c.Path == *p.RelatedNote }) {
 			return fmt.Errorf("related_note %q is not one of the candidate notes", *p.RelatedNote)
 		}
+		if p.Note != nil && p.Note.Path == *p.RelatedNote {
+			return fmt.Errorf("related_note and note.path are the same note; drop related_note")
+		}
+	}
+	if p.Note != nil && p.Action != ActionNote && p.Action != ActionTask {
+		return fmt.Errorf("note is only valid for action=note or action=task")
 	}
 	if p.PlanDir != nil && !slices.Contains(vc.PlanDirs, *p.PlanDir) {
 		return fmt.Errorf("plan_dir %q is not an allowed directory", *p.PlanDir)
@@ -122,6 +137,9 @@ func Validate(p Proposal, vc ValidationContext) error {
 		}
 		if *p.Project == PrintProject && blank(p.Section) {
 			return fmt.Errorf("%s needs a section", PrintProject)
+		}
+		if p.Note != nil {
+			return validateNote(p.Note, vc)
 		}
 	case ActionNote:
 		return validateNote(p.Note, vc)
@@ -147,6 +165,22 @@ func Validate(p Proposal, vc ValidationContext) error {
 	return nil
 }
 
+// validateCapture checks the capture-only rules: note or unsure, and nothing that belongs to a Todoist task.
+func validateCapture(p Proposal) error {
+	if !slices.Contains(CaptureActions, p.Action) {
+		return fmt.Errorf("a vault capture can only be note or unsure, not %q", p.Action)
+	}
+	switch {
+	case p.Project != nil, p.Section != nil:
+		return fmt.Errorf("project and section must be null for a vault capture")
+	case len(p.Labels) > 0, p.Next, p.Priority != nil, p.Due != nil:
+		return fmt.Errorf("labels, next, priority and due must be empty for a vault capture")
+	case len(p.FirstActions) > 0, p.PlanDir != nil, p.RelatedNote != nil:
+		return fmt.Errorf("first_actions, plan_dir and related_note must be empty for a vault capture")
+	}
+	return nil
+}
+
 func validateProjectSection(p Proposal, vc ValidationContext) error {
 	if p.Project == nil {
 		if p.Section != nil {
@@ -164,17 +198,23 @@ func validateProjectSection(p Proposal, vc ValidationContext) error {
 	return nil
 }
 
+var dailyNoteName = regexp.MustCompile(`^\d{2}-\d{2}-\d{4}\.md$`)
+
 func validateNote(n *NoteProposal, vc ValidationContext) error {
 	if n == nil {
 		return fmt.Errorf("note needs a note object")
 	}
 	switch {
-	case !strings.HasPrefix(n.Path, NotePathPrefix):
-		return fmt.Errorf("note.path %q must be under %s", n.Path, NotePathPrefix)
+	case !slices.ContainsFunc(vault.WriteRoots, func(r string) bool { return strings.HasPrefix(n.Path, r+"/") }):
+		return fmt.Errorf("note.path %q must be under one of %s", n.Path, strings.Join(vault.WriteRoots, "/, ")+"/")
 	case !strings.HasSuffix(n.Path, ".md"):
 		return fmt.Errorf("note.path %q must end in .md", n.Path)
-	case strings.Contains(n.Path, ".."), strings.Contains(n.Path, `\`), strings.Contains(n.Path, "\x00"):
-		return fmt.Errorf("note.path %q is not a plain vault path", n.Path)
+	}
+	if err := vault.CheckPath(n.Path); err != nil {
+		return fmt.Errorf("note.path %q: %v", n.Path, err)
+	}
+	if rest, ok := strings.CutPrefix(n.Path, "Daily Notes/"); ok && !dailyNoteName.MatchString(rest) {
+		return fmt.Errorf("note.path %q: a Daily Notes file is named MM-DD-YYYY.md with real digits", n.Path)
 	}
 	if strings.TrimSpace(n.Title) == "" || strings.TrimSpace(n.Body) == "" {
 		return fmt.Errorf("note needs a title and a body")

@@ -865,3 +865,262 @@ func TestNoteRendersAttachments(t *testing.T) {
 		t.Errorf("body = %s", body)
 	}
 }
+
+func TestTaskWithNoteCreateOrderAndLinks(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.Description = "old desc"
+	e.td.comments["t1"] = []todoist.Comment{{Content: "c1", PostedAt: now}}
+	p := e.add(task, prop("task", func(p *proposer.Proposal) {
+		p.Project, p.Priority = new("Software"), new("p3")
+		p.RelatedNote = new("10-Resources/Dev/Other.md")
+		p.Note = &proposer.NoteProposal{Path: "Swole/Bench & Squat.md", Mode: "create", Title: "Lifts", Body: "5x5 at 80kg"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "write_note:ok,move:ok,update:ok")
+	eq(t, "outcome", res.Outcome, "filed")
+	eq(t, "writes", e.td.writes, []string{
+		"move t1 project=pSoft section=",
+		`update t1 labels=[] prio=true content=false desc="old desc\n\nobsidian://open?vault=My%20Vault&file=10-Resources%2FDev%2FOther\n\nobsidian://open?vault=My%20Vault&file=Swole%2FBench%20%26%20Squat" due=false clear=false`,
+	})
+	if len(e.v.calls) != 1 || e.v.calls[0].Path != "Swole/Bench & Squat.md" || e.v.calls[0].Mode != "create" {
+		t.Fatalf("vault calls = %+v", e.v.calls)
+	}
+	body := e.v.notes["Swole/Bench & Squat.md"]
+	for _, want := range []string{"# Lifts", "5x5 at 80kg", "old desc", ": c1", "raw capture"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("note lacks %q:\n%s", want, body)
+		}
+	}
+	// The task stays in Todoist.
+	if _, ok := e.td.tasks["t1"]; !ok {
+		t.Error("task was deleted")
+	}
+}
+
+func TestTaskWithNoteAppendOnly(t *testing.T) {
+	e := newEnv(t)
+	e.v.notes["Daily Notes/11-30-2026.md"] = "old"
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) {
+		p.Project, p.Priority = new("Software"), new("p3")
+		p.Note = &proposer.NoteProposal{Path: "Daily Notes/11-30-2026.md", Mode: "append", Title: "Idea", Body: "text"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "steps", stepNames(res), "write_note:ok,move:ok,update:ok")
+	if c := e.v.calls[0]; c.Mode != "append" || c.Title != "Idea" {
+		t.Errorf("request = %+v", c)
+	}
+	if d := e.td.tasks["t1"].Description; d != "obsidian://open?vault=My%20Vault&file=Daily%20Notes%2F11-30-2026" {
+		t.Errorf("description = %q", d)
+	}
+}
+
+func TestTaskNoteFailureStopsBeforeTodoistWrites(t *testing.T) {
+	e := newEnv(t)
+	e.v.errs = []error{errors.New("disk full")}
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) {
+		p.Project, p.Priority = new("Software"), new("p3")
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/Dev/x.md", Mode: "create", Title: "x", Body: "b"}
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusFailed)
+	eq(t, "steps", stepNames(res), "write_note:failed")
+	eq(t, "todoist writes", len(e.td.writes), 0)
+	eq(t, "db status", e.status(p.ID), "failed")
+	// Retry writes the note and files the task.
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry steps", stepNames(res), "write_note:ok,move:ok,update:ok")
+}
+
+func TestTaskNoteNotRepeatedWhenTodoistFails(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) {
+		p.Project, p.Priority = new("Software"), new("p3")
+		p.Note = &proposer.NoteProposal{Path: "10-Resources/Dev/x.md", Mode: "create", Title: "x", Body: "b"}
+	}))
+	e.td.failOn["move"] = errors.New("HTTP 503")
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "first", stepNames(res), "write_note:ok,move:failed")
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry", stepNames(res), "write_note:ok,move:ok,update:ok")
+	eq(t, "WriteNote calls", len(e.v.calls), 1)
+}
+
+func TestTaskNoteRefusals(t *testing.T) {
+	for name, n := range map[string]*proposer.NoteProposal{
+		"outside roots":   {Path: "00-System/x.md", Mode: "create", Title: "x", Body: "b"},
+		"bad mode":        {Path: "Swole/x.md", Mode: "replace", Title: "x", Body: "b"},
+		"same as related": {Path: "10-Resources/Dev/Other.md", Mode: "append", Title: "x", Body: "b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) {
+				p.Project, p.Priority = new("Software"), new("p3")
+				p.RelatedNote = new("10-Resources/Dev/Other.md")
+				p.Note = n
+			}))
+			res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+			eq(t, "status", res.Status, apply.StatusRefused)
+			eq(t, "writes", len(e.td.writes)+len(e.v.calls), 0)
+		})
+	}
+}
+
+func TestTaskNoteDryRun(t *testing.T) {
+	e := newEnv(t)
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) {
+		p.Project, p.Priority = new("Software"), new("p3")
+		p.Note = &proposer.NoteProposal{Path: "Swole/x.md", Mode: "create", Title: "x", Body: "b"}
+	}))
+	res := e.apply(config.WriteDryRun, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "steps", stepNames(res), "write_note:dry_run,move:dry_run,update:dry_run")
+	eq(t, "writes", len(e.td.writes)+len(e.v.calls), 0)
+}
+
+// noTodoist panics on every call: a capture must never reach Todoist.
+type noTodoist struct{ todoist.API }
+
+func (e *env) addCapture(prop *proposer.Proposal) store.Proposal {
+	e.t.Helper()
+	p := store.Proposal{Kind: store.ProposalCapture, RawContent: "bench 5x5 at 80kg", DiscordMessageID: "m1"}
+	if prop != nil {
+		b, err := json.Marshal(prop)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		p.Proposal = b
+	}
+	got, err := e.st.InsertProposal(context.Background(), p)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+func (e *env) applyCapture(mode config.WriteMode, r apply.Request) apply.Result {
+	e.t.Helper()
+	ny, _ := time.LoadLocation("America/New_York")
+	res, err := apply.New(apply.Deps{Store: e.st, Todoist: noTodoist{}, Vault: e.v, Mode: mode, ObsidianVaultName: "My Vault",
+		Now: func() time.Time { return now }, Location: ny}).Apply(context.Background(), r)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res
+}
+
+func captureNote(path, mode string) *proposer.Proposal {
+	return prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: path, Mode: mode, Title: "Lifts", Body: "Bench 5x5 at 80 kg."}
+	})
+}
+
+func TestCaptureCreate(t *testing.T) {
+	e := newEnv(t)
+	p := e.addCapture(captureNote("Swole/bench.md", "create"))
+	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "write_note:ok")
+	eq(t, "outcome", res.Outcome, "noted")
+	body := e.v.notes["Swole/bench.md"]
+	for _, want := range []string{"# Lifts", "Bench 5x5 at 80 kg.", "**Created:** 2026-11-30", "**Source:** Discord — bench 5x5 at 80kg", "**Original capture:** bench 5x5 at 80kg"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("note lacks %q:\n%s", want, body)
+		}
+	}
+	got, _ := e.st.GetProposal(context.Background(), p.ID)
+	eq(t, "db", got.Status+"/"+got.Outcome, "applied/noted")
+	if steps, _ := e.st.ApplySteps(context.Background(), p.ID); len(steps) != 1 || steps[0].TaskFingerprintAfter != "" || steps[0].Detail != "create Swole/bench.md" {
+		t.Errorf("steps = %+v", steps)
+	}
+}
+
+func TestCaptureAppendKeepsRawOnlyWhenItAdds(t *testing.T) {
+	e := newEnv(t)
+	e.v.notes["Daily Notes/11-30-2026.md"] = "old"
+	p := e.addCapture(prop("note", func(p *proposer.Proposal) {
+		p.Note = &proposer.NoteProposal{Path: "Daily Notes/11-30-2026.md", Mode: "append", Title: "", Body: "bench 5x5 at 80kg"}
+	}))
+	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	if c := e.v.calls[0]; c.Mode != "append" || c.Body != "bench 5x5 at 80kg\n" {
+		t.Errorf("request = %+v", c)
+	}
+}
+
+func TestCaptureWriteFailureRetries(t *testing.T) {
+	e := newEnv(t)
+	e.v.errs = []error{errors.New("disk full")}
+	p := e.addCapture(captureNote("Swole/bench.md", "create"))
+	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusFailed)
+	eq(t, "db", e.status(p.ID), "failed")
+	res = e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry", res.Status, apply.StatusApplied)
+	eq(t, "calls", len(e.v.calls), 2)
+}
+
+func TestCaptureAppendNotRepeatedOnRetry(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.v.notes["Swole/bench.md"] = "old"
+	p := e.addCapture(captureNote("Swole/bench.md", "append"))
+	// The state after a crash between the vault write and the finish: step ok recorded, row failed.
+	if _, ok, err := e.st.ClaimForApply(ctx, p.ID); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := e.st.RecordApplyStep(ctx, store.ApplyStep{ProposalID: p.ID, Step: "write_note", Status: "ok", Detail: "append Swole/bench.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.FinishApply(ctx, p.ID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	eq(t, "retry", stepNames(res), "write_note:ok")
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "WriteNote calls", len(e.v.calls), 0)
+}
+
+func TestCaptureDryRunWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	p := e.addCapture(captureNote("Swole/bench.md", "create"))
+	res := e.applyCapture(config.WriteDryRun, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "write_note:dry_run")
+	if !res.DryRun || len(e.v.calls) != 0 || len(e.v.notes) != 0 {
+		t.Errorf("dry run wrote: %+v %v", e.v.calls, e.v.notes)
+	}
+}
+
+func TestCaptureDiscard(t *testing.T) {
+	for _, mode := range []config.WriteMode{config.WriteLive, config.WriteDryRun} {
+		e := newEnv(t)
+		p := e.addCapture(captureNote("Swole/bench.md", "create"))
+		res := e.applyCapture(mode, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash})
+		eq(t, "status", res.Status, apply.StatusApplied)
+		eq(t, "outcome", res.Outcome, "discarded")
+		eq(t, "steps", len(res.Steps), 0)
+		got, _ := e.st.GetProposal(context.Background(), p.ID)
+		eq(t, "db", got.Status+"/"+got.Outcome, "applied/discarded")
+		eq(t, "vault calls", len(e.v.calls), 0)
+	}
+}
+
+func TestCaptureRefusals(t *testing.T) {
+	e := newEnv(t)
+	unsure := e.addCapture(prop("unsure", func(p *proposer.Proposal) { p.Question = new("where?") }))
+	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: unsure.ID, Kind: apply.KindApply})
+	eq(t, "unsure", res.Status, apply.StatusRefused)
+	noProp := e.addCapture(nil)
+	res = e.applyCapture(config.WriteLive, apply.Request{ProposalID: noProp.ID, Kind: apply.KindApply})
+	eq(t, "no proposal", res.Status, apply.StatusRefused)
+	bad := e.addCapture(captureNote("00-System/x.md", "create"))
+	res = e.applyCapture(config.WriteLive, apply.Request{ProposalID: bad.ID, Kind: apply.KindApply})
+	eq(t, "bad root", res.Status, apply.StatusRefused)
+	for _, k := range []apply.Kind{apply.KindSomeday, apply.KindKeepToday, apply.KindReschedule, apply.KindSetNext} {
+		p := e.addCapture(captureNote("Swole/bench.md", "create"))
+		res = e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: k, DueDate: "2026-12-01", NextTaskID: "x"})
+		eq(t, string(k), res.Status, apply.StatusRefused)
+	}
+	eq(t, "vault calls", len(e.v.calls), 0)
+}

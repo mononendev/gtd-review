@@ -10,7 +10,18 @@ import (
 	"time"
 )
 
-const notesRoot = "10-Resources"
+// WriteRoots are the only vault folders a note may be written into.
+var WriteRoots = []string{"10-Resources", "Daily Notes", "Swole"}
+
+// writeRoot returns the write root that contains p (a vault-relative path), or "".
+func writeRoot(p string) string {
+	for _, r := range WriteRoots {
+		if strings.HasPrefix(p, r+"/") {
+			return r
+		}
+	}
+	return ""
+}
 
 // Note modes.
 const (
@@ -29,7 +40,7 @@ type NoteRequest struct {
 	Body  string
 }
 
-// CheckPath reports whether p is a path the writer accepts: relative and clean, under 10-Resources/, no "..", no
+// CheckPath reports whether p is a path the writer accepts: relative and clean, under one of WriteRoots, no "..", no
 // hidden (dot-prefixed) file or directory such as .obsidian, ending in .md.
 func CheckPath(p string) error {
 	switch {
@@ -41,8 +52,8 @@ func CheckPath(p string) error {
 		return errors.New("path contains ..")
 	case path.IsAbs(p) || path.Clean(p) != p:
 		return errors.New("path must be relative and clean")
-	case !strings.HasPrefix(p, notesRoot+"/"):
-		return errors.New("path must be under " + notesRoot + "/")
+	case writeRoot(p) == "":
+		return errors.New("path must be under " + strings.Join(WriteRoots, "/, ") + "/")
 	case !strings.HasSuffix(p, ".md") || path.Base(p) == ".md":
 		return errors.New("path must end in .md")
 	}
@@ -83,7 +94,7 @@ func (v *Vault) WriteNote(req NoteRequest) error {
 	}
 	target := filepath.Join(v.root, filepath.FromSlash(req.Path))
 	dir := filepath.Dir(target)
-	if err := v.checkInside(dir); err != nil {
+	if err := v.checkInside(dir, writeRoot(req.Path)); err != nil {
 		return fmt.Errorf("vault: write note: %w", err)
 	}
 
@@ -123,7 +134,7 @@ func (v *Vault) WriteNote(req NoteRequest) error {
 		return fmt.Errorf("vault: mkdir %s: %w", path.Dir(req.Path), err)
 	}
 	// Re-check after MkdirAll: a symlinked directory must not lead out of the notes tree.
-	if err := v.checkInside(dir); err != nil {
+	if err := v.checkInside(dir, writeRoot(req.Path)); err != nil {
 		return fmt.Errorf("vault: write note: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
@@ -196,9 +207,9 @@ func syncDir(dir string) error {
 	return d.Close()
 }
 
-// checkInside fails when dir, after resolving symlinks in its existing prefix, is not under <root>/10-Resources.
-func (v *Vault) checkInside(dir string) error {
-	root, err := filepath.EvalSymlinks(filepath.Join(v.root, notesRoot))
+// checkInside fails when dir, after resolving symlinks in its existing prefix, is not under <vault>/<notesRoot>.
+func (v *Vault) checkInside(dir, notesRoot string) error {
+	root, err := filepath.EvalSymlinks(filepath.Join(v.root, filepath.FromSlash(notesRoot)))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil // nothing to follow yet; MkdirAll creates real directories
@@ -232,9 +243,11 @@ func (v *Vault) checkInside(dir string) error {
 type NoteFields struct {
 	Title   string
 	Created time.Time
-	Source  string // original Todoist task text
-	Project string // Todoist project name
-	Notes   string // task description, comments and review context
+	Source  string // original task or capture text
+	// SourceName replaces "Todoist" on the template's Source line (for example "Discord"); empty keeps the template.
+	SourceName string
+	Project    string // Todoist project name
+	Notes      string // task description, comments and review context
 }
 
 // RenderNote fills the first fenced block of obsidian-note-template.md: the "# [Descriptive Title]" heading, the
@@ -273,6 +286,9 @@ func RenderNote(template string, f NoteFields) (string, error) {
 			if strings.Contains(line, repl[j].placeholder) {
 				repl[j].seen = true
 			}
+		}
+		if f.SourceName != "" && strings.Contains(line, "[original task text]") {
+			line = strings.Replace(line, "Todoist", oneLine(f.SourceName), 1)
 		}
 		lines[i] = replacer.Replace(line)
 	}

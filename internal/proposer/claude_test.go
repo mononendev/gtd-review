@@ -94,7 +94,7 @@ func TestClaudeProposeRequestAndResponse(t *testing.T) {
 		t.Errorf("format type = %v", format["type"])
 	}
 	schema, _ := json.Marshal(format["schema"])
-	want, _ := json.Marshal(BuildSchema(pc))
+	want, _ := json.Marshal(BuildSchema(pc, SourceInbox))
 	if string(schema) != string(want) {
 		t.Errorf("schema differs from BuildSchema:\n got %s\nwant %s", schema, want)
 	}
@@ -185,5 +185,35 @@ func TestClaudeReviseSendsHistory(t *testing.T) {
 	}
 	if _, err := c.Revise(ctxWith(testPC()), ProposalInput{}, []Turn{{Role: "system", Content: "x"}}, "y"); err == nil {
 		t.Error("want error for unknown role")
+	}
+}
+
+func TestClaudeCaptureRequest(t *testing.T) {
+	c, bodies := fakeAPI(t, func(w http.ResponseWriter, _ int) { io.WriteString(w, messageBody(unsureJSON, "end_turn")) })
+	pc := testPC()
+	pc.Instructions = Instructions
+	ctx := ctxWith(pc)
+	if _, err := c.Propose(ctx, ProposalInput{TaskID: "42", Content: "print thing"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Propose(ctx, ProposalInput{Source: SourceCapture, Content: "squat 100kg"}); err != nil {
+		t.Fatal(err)
+	}
+	a, b := (*bodies)[0], (*bodies)[1]
+	sysText := func(body map[string]any) any { return body["system"].([]any)[0].(map[string]any)["text"] }
+	if sysText(a) != sysText(b) {
+		t.Error("system prompt differs between inbox and capture")
+	}
+	schema := func(body map[string]any) string {
+		raw, _ := json.Marshal(body["output_config"].(map[string]any)["format"].(map[string]any)["schema"])
+		return string(raw)
+	}
+	wantCapture, _ := json.Marshal(BuildSchema(pc, SourceCapture))
+	if schema(b) != string(wantCapture) || schema(a) == schema(b) {
+		t.Errorf("capture request schema = %s", schema(b))
+	}
+	text := b["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, "direct vault capture") || !strings.Contains(text, "squat 100kg") {
+		t.Errorf("capture user message = %q", text)
 	}
 }
