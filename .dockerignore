@@ -1,0 +1,8 @@
+# Keep the build context small: the image only COPIES the Go module (go.mod, go.sum, cmd/, internal/) and docker/.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!docker/
+**/*_test.go

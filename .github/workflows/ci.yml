@@ -1,0 +1,89 @@
+name: CI/CD
+
+on:
+  push:
+    branches: ["**"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_name != 'master' }}
+
+env:
+  REGISTRY: registry.example.com
+
+jobs:
+  test-go:
+    runs-on: [homelab]
+    env:
+      # A throwaway Postgres inside the job; each test gets its own schema. CI never touches the production Postgres cluster.
+      GTD_REVIEW_TEST_PG: postgres://postgres:postgres@localhost:5432/gtd_review?sslmode=disable
+      GTD_REVIEW_REQUIRE_PG: "1"
+    steps:
+      - uses: actions/checkout@v7
+      # The homelab runners are pods without a Docker daemon for `services:`, so Postgres comes from apt.
+      - name: Start Postgres
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 >/dev/null
+          sudo pg_ctlcluster 16 main status >/dev/null || sudo pg_ctlcluster 16 main start
+          sudo -u postgres psql -q -c "ALTER USER postgres PASSWORD 'postgres'" -c "CREATE DATABASE gtd_review"
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        # The race detector needs cgo, and so a C compiler; the homelab runners don't all have one.
+        run: |
+          if command -v gcc >/dev/null; then CGO_ENABLED=1 go test -race ./...; else go test ./...; fi
+
+  version:
+    runs-on: [homelab]
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: echo "version=${REF_NAME//[^a-zA-Z0-9_.-]/-}-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [version, test-go]
+    runs-on: [homelab]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install buildctl
+        run: |
+          command -v buildctl && exit 0
+          BUILDKIT_VERSION=$(curl -s https://api.github.com/repos/moby/buildkit/releases/latest | grep '"tag_name"' | cut -d'"' -f4)
+          curl -fsSL "https://github.com/moby/buildkit/releases/download/${BUILDKIT_VERSION}/buildkit-${BUILDKIT_VERSION}.linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local bin/buildctl
+      - name: Build and push image
+        run: |
+          buildctl \
+            --tlscacert "$BUILDKIT_CLIENT_CA" --tlscert "$BUILDKIT_CLIENT_CERT" --tlskey "$BUILDKIT_CLIENT_KEY" \
+            --tlsservername buildkit.example.com \
+          build \
+            --frontend dockerfile.v0 \
+            --local context=. --local dockerfile=docker \
+            --opt filename=gtd-review.Dockerfile --opt target=production \
+            --opt build-arg:VERSION=${{ needs.version.outputs.version }} \
+            --opt build-arg:GIT_SHA=${{ github.sha }} \
+            --opt build-arg:BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+            --import-cache type=registry,ref=${{ env.REGISTRY }}/projects/gtd-review:buildcache \
+            --export-cache type=registry,ref=${{ env.REGISTRY }}/projects/gtd-review:buildcache,mode=max \
+            --output type=image,name=${{ env.REGISTRY }}/projects/gtd-review:${{ needs.version.outputs.version }},push=true
+
+  deploy:
+    needs: [version, build]
+    if: github.ref_name == 'master' || github.ref_name == 'main'
+    runs-on: [homelab]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Helm
+        run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+      - name: Deploy with Helm
+        run: |
+          helm repo add mononen-charts https://mononen.github.io/charts/
+          helm repo update
+          helm dependency update .ci/chart
+          helm upgrade --install gtd-review .ci/chart \
+            --namespace production \
+            --set mononen-library-chart.global.imageDefaults.tag=${{ needs.version.outputs.version }}

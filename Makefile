@@ -1,0 +1,42 @@
+REGISTRY  := registry.example.com/projects
+PLATFORM  := linux/amd64
+BUILDER   ?= remote-builder
+IMAGES    := gtd-review
+
+GIT_SHA    := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+VERSION_ARGS = --build-arg VERSION=$(VERSION) --build-arg GIT_SHA=$(GIT_SHA) --build-arg BUILD_TIME=$(BUILD_TIME)
+# Same registry cache CI reads and writes, so local and CI builds reuse each other's layers
+CACHE_ARGS = --cache-from type=registry,ref=$(1):buildcache --cache-to type=registry,ref=$(1):buildcache,mode=max
+
+GTD_REVIEW_DB ?= postgres://postgres:postgres@localhost:5434/gtd_review?sslmode=disable
+
+.PHONY: db dev test bin $(addprefix build-,$(IMAGES)) push deploy
+
+db:                ## a local Postgres on :5434 (skipped when the container exists)
+	@docker inspect gtd-review-pg >/dev/null 2>&1 || \
+		docker run -d --name gtd-review-pg -p 5434:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=gtd_review postgres:16-alpine
+
+dev:               ## the bot and scheduler against $(GTD_REVIEW_DB)
+	GTD_REVIEW_DB=$(GTD_REVIEW_DB) go run ./cmd/gtd-review serve
+
+test:              ## set GTD_REVIEW_TEST_PG to run the database tests (make db first)
+	go vet ./... && go test -race ./...
+
+bin:               ## bin/gtd-review
+	CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION)" -o bin/gtd-review ./cmd/gtd-review
+
+build-%:
+	docker buildx build --builder $(BUILDER) --platform $(PLATFORM) --file docker/$*.Dockerfile --target production \
+		$(VERSION_ARGS) $(call CACHE_ARGS,$(REGISTRY)/$*) \
+		--tag $(REGISTRY)/$*:$(VERSION) --tag $(REGISTRY)/$*:latest --push .
+
+push: $(addprefix build-,$(IMAGES))
+
+deploy:            ## helm upgrade into production with the current VERSION tag
+	helm repo add mononen-charts https://mononen.github.io/charts/ >/dev/null 2>&1 || true
+	helm repo update mononen-charts >/dev/null
+	helm dependency update .ci/chart
+	helm upgrade --install gtd-review .ci/chart --namespace production \
+		--set mononen-library-chart.global.imageDefaults.tag=$(VERSION)

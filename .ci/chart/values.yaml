@@ -1,0 +1,122 @@
+mononen-library-chart:
+  global:
+    namespace: production
+    env: prd
+    domain: example.com
+    security:
+      enabled: false
+    imageDefaults:
+      pullSecrets:
+        - name: gtd-review-registry-pull   # robot pull secret, from the homelab repo (the cluster config repo)
+
+  components:
+    gtd-review:
+      # Step 9 enables it, after the Discord and Anthropic keys exist.
+      enabled: false
+      primaryComponent: true
+      replicaCount: 1
+      # One Discord gateway session: the old pod must stop before the new one starts.
+      strategy:
+        type: Recreate
+      security:
+        enabled: true
+        podSecurityContext:
+          runAsUser: 568
+          runAsGroup: 568
+          fsGroup: 568
+      generate:
+        deployment: true
+        service: false
+        ingress: false
+        hpa: false
+        pdb: false
+        serviceaccount: false
+      persistentVolumeClaims:
+        - name: gtd-review-vault
+          storageClassName: ceph-rbd
+          accessModes: [ReadWriteOnce]
+          size: 1Gi
+      volumes:
+        - name: vault
+          persistentVolumeClaim:
+            claimName: gtd-review-vault
+      containers:
+        - name: gtd-review
+          image:
+            repository: registry.example.com/projects/gtd-review
+          env:
+            # The homelab repo owns Secrets gtd-review-db (key password, rotated there) and gtd-review-app; Kubernetes
+            # expands $(DB_PASSWORD) because it is defined earlier in this list.
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gtd-review-db
+                  key: password
+            - name: GTD_REVIEW_DB
+              value: "postgres://gtd_review:$(DB_PASSWORD)@postgres.example.svc.cluster.local:5432/gtd_review"
+            - name: GTD_REVIEW_TODOIST_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gtd-review-app
+                  key: todoist-token
+            - name: GTD_REVIEW_ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gtd-review-app
+                  key: anthropic-api-key
+            - name: GTD_REVIEW_DISCORD_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gtd-review-app
+                  key: discord-token
+            - name: GTD_REVIEW_MODEL
+              value: claude-sonnet-5-5
+            - name: GTD_REVIEW_DISCORD_USER_ID
+              value: ""   # step 9 fills it
+            - name: GTD_REVIEW_DISCORD_CHANNEL_ID
+              value: ""   # step 9 fills it
+            - name: GTD_REVIEW_VAULT_PATH
+              value: /vault
+            - name: TZ
+              value: America/New_York
+            - name: GTD_REVIEW_WRITE_MODE
+              value: dry-run
+            - name: GTD_REVIEW_OBSIDIAN_VAULT_NAME
+              value: Vault
+          volumeMounts:
+            - name: vault
+              mountPath: /vault
+              subPath: vault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+        - name: vault-sync
+          image:
+            repository: registry.example.com/projects/gtd-review
+          command: ["vault-sync"]
+          env:
+            - name: OBSIDIAN_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gtd-review-app
+                  key: obsidian-auth-token
+            - name: XDG_CONFIG_HOME
+              value: /data/config
+            - name: HOME
+              value: /data/home
+            - name: GTD_REVIEW_OBSIDIAN_VAULT_NAME
+              value: Vault
+          volumeMounts:
+            - name: vault
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 10m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
