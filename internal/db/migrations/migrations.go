@@ -3,7 +3,5 @@ package migrations
 
 import "embed"
 
-// The pattern is `*` (not `*.sql`) so the package still builds while no migration exists; db.Migrate globs `*.sql`.
-//
-//go:embed *
+//go:embed *.sql
 var FS embed.FS

@@ -1,0 +1,542 @@
+package store_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mononendev/gtd-review/internal/db/dbtest"
+	"github.com/mononendev/gtd-review/internal/store"
+)
+
+func newStore(t *testing.T) *store.Store {
+	t.Helper()
+	return store.New(dbtest.New(t))
+}
+
+func mustReview(t *testing.T, s *store.Store, kind string) store.Review {
+	t.Helper()
+	r, err := s.StartReview(context.Background(), kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func mustProposal(t *testing.T, s *store.Store, reviewID int64, fp string) store.Proposal {
+	t.Helper()
+	p, err := s.InsertProposal(context.Background(), store.Proposal{
+		ReviewID: reviewID, Kind: "inbox", TodoistTaskID: "t1", RawContent: "buy milk", Fingerprint: fp,
+		Proposal: json.RawMessage(`{"action":"task","title":null}`), DiscordMessageID: "m1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestOneOpenReview(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if _, ok, err := s.OpenReview(ctx); err != nil || ok {
+		t.Fatalf("OpenReview on empty = ok %v err %v", ok, err)
+	}
+	r := mustReview(t, s, "daily")
+	if _, err := s.StartReview(ctx, "manual"); !errors.Is(err, store.ErrReviewOpen) {
+		t.Fatalf("second StartReview err = %v, want ErrReviewOpen", err)
+	}
+	got, ok, err := s.OpenReview(ctx)
+	if err != nil || !ok || got.ID != r.ID || got.Phase != 1 {
+		t.Fatalf("OpenReview = %+v ok %v err %v", got, ok, err)
+	}
+	if _, err := s.CloseReview(ctx, r.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartReview(ctx, "manual"); err != nil {
+		t.Fatalf("StartReview after close: %v", err)
+	}
+}
+
+func TestCloseReviewSupersedes(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	proposed := mustProposal(t, s, r.ID, "a")
+	failed := mustProposal(t, s, r.ID, "b")
+	applied := mustProposal(t, s, r.ID, "c")
+	for _, id := range []int64{failed.ID, applied.ID} {
+		if _, ok, err := s.ClaimForApply(ctx, id); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	if err := s.FinishApply(ctx, failed.ID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishApply(ctx, applied.ID, "applied", "filed"); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := s.CloseReview(ctx, r.ID, "superseded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(closed) != 2 || closed[0].ID != proposed.ID || closed[1].ID != failed.ID {
+		t.Fatalf("superseded = %+v", closed)
+	}
+	for id, want := range map[int64]string{proposed.ID: "superseded", failed.ID: "superseded", applied.ID: "applied"} {
+		p, err := s.GetProposal(ctx, id)
+		if err != nil || p.Status != want {
+			t.Errorf("proposal %d status = %q err %v, want %q", id, p.Status, err, want)
+		}
+	}
+	rv, err := s.GetReview(ctx, r.ID)
+	if err != nil || rv.EndedAt == nil || rv.EndReason != "superseded" {
+		t.Fatalf("review = %+v err %v", rv, err)
+	}
+	if _, err := s.CloseReview(ctx, r.ID, "done"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("closing a closed review err = %v, want ErrNotFound", err)
+	}
+	if n, _ := s.OpenItemCount(ctx, r.ID); n != 0 {
+		t.Errorf("open items = %d, want 0", n)
+	}
+}
+
+func TestClaimForApplyDoubleTap(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "a")
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, ok, err := s.ClaimForApply(ctx, p.ID)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if ok {
+				wins.Add(1)
+				if got.Status != "applying" {
+					t.Errorf("claimed status = %q", got.Status)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("winners = %d, want 1", wins.Load())
+	}
+	// failed rows can be claimed again (Retry); applied rows cannot.
+	if err := s.FinishApply(ctx, p.ID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); !ok {
+		t.Error("retry claim after failed lost")
+	}
+	if err := s.FinishApply(ctx, p.ID, "applied", "noted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); ok {
+		t.Error("claim after applied won")
+	}
+	if err := s.FinishApply(ctx, p.ID, "applied", "noted"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("FinishApply on non-applying err = %v", err)
+	}
+}
+
+func TestMarkStale(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "old")
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); !ok {
+		t.Fatal("claim")
+	}
+	if err := s.SetDiscussProposal(ctx, r.ID, &p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTurn(ctx, p.ID, "user", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	np, err := s.MarkStale(ctx, p.ID, "new", json.RawMessage(`{"action":"note"}`), "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if np.ID == p.ID || np.Status != "proposed" || np.Fingerprint != "new" || np.DiscordMessageID != "m1" ||
+		np.Problem != "why" || np.TodoistTaskID != "t1" || np.ReviewID != r.ID || np.RawContent != "buy milk" {
+		t.Fatalf("new row = %+v", np)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(np.Proposal, &m); err != nil || m["action"] != "note" {
+		t.Errorf("new proposal json = %s err %v", np.Proposal, err)
+	}
+	if rv, _ := s.GetReview(ctx, r.ID); rv.DiscussProposalID == nil || *rv.DiscussProposalID != np.ID {
+		t.Errorf("discuss pointer = %v, want %d", rv.DiscussProposalID, np.ID)
+	}
+	if ts, _ := s.Turns(ctx, np.ID); len(ts) != 1 || ts[0].Content != "hello" {
+		t.Errorf("turns on new row = %+v", ts)
+	}
+	if ts, _ := s.Turns(ctx, p.ID); len(ts) != 0 {
+		t.Errorf("turns left on old row = %+v", ts)
+	}
+	if got, err := s.ProposalByMessage(ctx, "m1"); err != nil || got.ID != np.ID {
+		t.Errorf("ProposalByMessage = %+v err %v, want %d", got, err, np.ID)
+	}
+	old, _ := s.GetProposal(ctx, p.ID)
+	if old.Status != "stale" {
+		t.Errorf("old status = %q", old.Status)
+	}
+	if n, _ := s.OpenItemCount(ctx, r.ID); n != 1 {
+		t.Errorf("open items = %d, want 1", n)
+	}
+	if _, err := s.MarkStale(ctx, p.ID, "x", nil, ""); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("MarkStale on stale err = %v", err)
+	}
+	if err := s.MarkGone(ctx, np.ID); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.GetProposal(ctx, np.ID); g.Status != "gone" {
+		t.Errorf("status = %q, want gone", g.Status)
+	}
+}
+
+func TestLastFingerprint(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "orig")
+	rec := func(step, status, fp string) {
+		t.Helper()
+		if _, err := s.RecordApplyStep(ctx, store.ApplyStep{ProposalID: p.ID, Step: step, Status: status, TaskFingerprintAfter: fp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		got, err := s.LastFingerprint(ctx, p.ID)
+		if err != nil || got != want {
+			t.Errorf("LastFingerprint = %q err %v, want %q", got, err, want)
+		}
+	}
+	check("orig")
+	rec("move", "ok", "afterMove")
+	check("afterMove")
+	rec("update", "failed", "")
+	check("afterMove")
+	rec("update", "dry_run", "ignored")
+	check("afterMove")
+	rec("update", "ok", "afterUpdate")
+	check("afterUpdate")
+	steps, err := s.ApplySteps(ctx, p.ID)
+	if err != nil || len(steps) != 4 {
+		t.Fatalf("steps = %+v err %v", steps, err)
+	}
+	for i, st := range steps {
+		if st.Seq != i+1 {
+			t.Errorf("step %d seq = %d", i, st.Seq)
+		}
+	}
+	if steps[1].Status != "failed" || steps[1].TaskFingerprintAfter != "" {
+		t.Errorf("failed step = %+v", steps[1])
+	}
+}
+
+func TestReviewFieldsAndTurns(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "a")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.SetReviewThread(ctx, r.ID, "th"))
+	must(s.SetReviewHeaderMessage(ctx, r.ID, "hm"))
+	must(s.SetReviewPhase(ctx, r.ID, 2))
+	must(s.SetDiscussProposal(ctx, r.ID, &p.ID))
+	must(s.SetReviewNudged(ctx, r.ID))
+	must(s.SetProposalMessage(ctx, p.ID, "m9"))
+	must(s.UpdateProposal(ctx, p.ID, json.RawMessage(`{"action":"trash"}`), "bad"))
+	got, _ := s.GetReview(ctx, r.ID)
+	if got.DiscordThreadID != "th" || got.HeaderMessageID != "hm" || got.Phase != 2 ||
+		got.DiscussProposalID == nil || *got.DiscussProposalID != p.ID || got.NudgedAt == nil {
+		t.Errorf("review = %+v", got)
+	}
+	must(s.SetDiscussProposal(ctx, r.ID, nil))
+	if got, _ = s.GetReview(ctx, r.ID); got.DiscussProposalID != nil {
+		t.Error("discuss proposal not cleared")
+	}
+	gp, _ := s.GetProposal(ctx, p.ID)
+	if gp.DiscordMessageID != "m9" || gp.Problem != "bad" || string(gp.Proposal) != `{"action": "trash"}` {
+		t.Errorf("proposal = %+v (%s)", gp, gp.Proposal)
+	}
+	must(s.AddTurn(ctx, p.ID, "user", "make it a note"))
+	must(s.AddTurn(ctx, p.ID, "assistant", "ok"))
+	turns, err := s.Turns(ctx, p.ID)
+	if err != nil || len(turns) != 2 || turns[0].Role != "user" || turns[1].Content != "ok" {
+		t.Errorf("turns = %+v err %v", turns, err)
+	}
+	if err := s.SetReviewPhase(ctx, 9999, 2); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("missing review err = %v", err)
+	}
+	if _, err := s.GetProposal(ctx, 9999); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("missing proposal err = %v", err)
+	}
+}
+
+func TestOpenItems(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	if _, ok, err := s.OldestOpenItem(ctx, r.ID); err != nil || ok {
+		t.Fatalf("empty OldestOpenItem ok %v err %v", ok, err)
+	}
+	a := mustProposal(t, s, r.ID, "a")
+	b := mustProposal(t, s, r.ID, "b")
+	if _, ok, _ := s.ClaimForApply(ctx, a.ID); !ok {
+		t.Fatal("claim")
+	}
+	if err := s.FinishApply(ctx, a.ID, "applied", "noted"); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.OldestOpenItem(ctx, r.ID)
+	if err != nil || !ok || got.ID != b.ID {
+		t.Fatalf("oldest = %+v ok %v err %v", got, ok, err)
+	}
+	if n, _ := s.OpenItemCount(ctx, r.ID); n != 1 {
+		t.Errorf("open = %d", n)
+	}
+}
+
+func TestOutcomeCounts(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	for _, o := range []string{"noted", "noted", "filed", "deleted"} {
+		p := mustProposal(t, s, r.ID, "x")
+		if _, ok, _ := s.ClaimForApply(ctx, p.ID); !ok {
+			t.Fatal("claim")
+		}
+		if err := s.FinishApply(ctx, p.ID, "applied", o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustProposal(t, s, r.ID, "open")
+	stray, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "inbox", Status: "failed", Outcome: "filed"})
+	if err != nil || stray.ID == 0 {
+		t.Fatal(err)
+	}
+	got, err := s.OutcomeCounts(ctx, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got["noted"] != 2 || got["filed"] != 1 || got["deleted"] != 1 {
+		t.Errorf("counts = %v", got)
+	}
+}
+
+func TestLaunches(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "a")
+	l, err := s.InsertLaunch(ctx, store.Launch{ProposalID: &p.ID, ReviewID: &r.ID, Request: "plan it", Dir: "/home/x/a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Status != "pending" || l.Dir != "/home/x/a" || l.ProposalID == nil || *l.ProposalID != p.ID {
+		t.Fatalf("launch = %+v", l)
+	}
+	if err := s.SetLaunchDir(ctx, l.ID, "/home/x/b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLaunchMessage(ctx, l.ID, "msg"); err != nil {
+		t.Fatal(err)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, ok, err := s.ClaimLaunch(ctx, l.ID)
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				wins.Add(1)
+				if got.Dir != "/home/x/b" || got.Status != "launching" {
+					t.Errorf("claimed = %+v", got)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("winners = %d, want 1", wins.Load())
+	}
+	if err := s.SetLaunchDir(ctx, l.ID, "/x"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SetLaunchDir while launching err = %v", err)
+	}
+	if err := s.FinishLaunch(ctx, l.ID, "failed", "ssh: refused", "", 0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetLaunch(ctx, l.ID)
+	if got.Status != "failed" || got.Error != "ssh: refused" || got.LaunchedAt != nil {
+		t.Fatalf("failed launch = %+v", got)
+	}
+	if _, ok, _ := s.ClaimLaunch(ctx, l.ID); !ok {
+		t.Fatal("retry claim lost")
+	}
+	if err := s.FinishLaunch(ctx, l.ID, "launched", "", "gtd-review", 3); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetLaunch(ctx, l.ID)
+	if got.Status != "launched" || got.Error != "" || got.TernSession != "gtd-review" || got.TernTabNumber != 3 ||
+		got.LaunchedAt == nil || got.DiscordMessageID != "msg" {
+		t.Fatalf("launched = %+v", got)
+	}
+	if _, ok, _ := s.ClaimLaunch(ctx, l.ID); ok {
+		t.Error("claim after launched won")
+	}
+	// /plan launch without an item.
+	free, err := s.InsertLaunch(ctx, store.Launch{Request: "free text", Dir: "/d"})
+	if err != nil || free.ProposalID != nil || free.ReviewID != nil {
+		t.Fatalf("free launch = %+v err %v", free, err)
+	}
+	if _, err := s.GetLaunch(ctx, 9999); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("missing launch err = %v", err)
+	}
+}
+
+func TestUpdateProposalGuard(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "a")
+	if err := s.UpdateProposal(ctx, p.ID, json.RawMessage(`{"a":1}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); !ok {
+		t.Fatal("claim")
+	}
+	if err := s.UpdateProposal(ctx, p.ID, json.RawMessage(`{"a":2}`), ""); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("update while applying err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestTakeDiscussProposal(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "a")
+	if _, ok, err := s.TakeDiscussProposal(ctx, r.ID); err != nil || ok {
+		t.Fatalf("empty take ok %v err %v", ok, err)
+	}
+	if err := s.SetDiscussProposal(ctx, r.ID, &p.ID); err != nil {
+		t.Fatal(err)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, ok, err := s.TakeDiscussProposal(ctx, r.ID)
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				wins.Add(1)
+				if id != p.ID {
+					t.Errorf("took %d, want %d", id, p.ID)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("winners = %d, want 1", wins.Load())
+	}
+}
+
+func TestFinishApplyAfterClose(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	failing := mustProposal(t, s, r.ID, "a")
+	succeeding := mustProposal(t, s, r.ID, "b")
+	for _, id := range []int64{failing.ID, succeeding.ID} {
+		if _, ok, _ := s.ClaimForApply(ctx, id); !ok {
+			t.Fatal("claim")
+		}
+	}
+	closed, err := s.CloseReview(ctx, r.ID, "superseded")
+	if err != nil || len(closed) != 0 {
+		t.Fatalf("applying rows must stay: %+v err %v", closed, err)
+	}
+	if err := s.FinishApply(ctx, failing.ID, "failed", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishApply(ctx, succeeding.ID, "applied", "filed"); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.GetProposal(ctx, failing.ID); g.Status != "superseded" {
+		t.Errorf("failed after close = %q, want superseded", g.Status)
+	}
+	if g, _ := s.GetProposal(ctx, succeeding.ID); g.Status != "applied" {
+		t.Errorf("applied after close = %q, want applied", g.Status)
+	}
+}
+
+func TestOldestOpenItemUsesTaskAge(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	newer := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	older := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	for _, ts := range []*time.Time{&newer, &older} {
+		if _, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "inbox", RawContent: ts.String(), TaskAddedAt: ts}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, ok, err := s.OldestOpenItem(ctx, r.ID)
+	if err != nil || !ok || got.TaskAddedAt == nil || !got.TaskAddedAt.Equal(older) {
+		t.Fatalf("oldest = %+v ok %v err %v", got, ok, err)
+	}
+}
+
+func TestRecordApplyStepConcurrent(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "a")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.RecordApplyStep(ctx, store.ApplyStep{ProposalID: p.ID, Step: "update", Status: "ok"}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	steps, err := s.ApplySteps(ctx, p.ID)
+	if err != nil || len(steps) != 8 {
+		t.Fatalf("steps = %d err %v", len(steps), err)
+	}
+	for i, st := range steps {
+		if st.Seq != i+1 {
+			t.Errorf("step %d seq = %d", i, st.Seq)
+		}
+	}
+}
