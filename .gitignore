@@ -1,0 +1,7 @@
+.tickets/
+bin/
+.ci/chart/charts/
+.ci/chart/Chart.lock
+CLAUDE.md
+.claude/
+.scratch/
