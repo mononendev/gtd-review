@@ -28,28 +28,41 @@ func (b *Bot) lookupFailed(i *discordgo.Interaction, what string, err error) {
 // open reports whether an item still takes taps and corrections.
 func open(status string) bool { return status == store.StatusProposed || status == store.StatusFailed }
 
-// onApply handles ✅, 💤, 🗑 and Retry for one item.
+// onApply handles ✅, 💤, 🗑 and Keep today for one item.
 func (b *Bot) onApply(ctx context.Context, i *discordgo.Interaction, proposalID int64, kind apply.Kind, retry bool) {
-	p, err := b.st.GetProposal(ctx, proposalID)
+	b.onApplyReq(ctx, i, apply.Request{ProposalID: proposalID, Kind: kind, Retry: retry})
+}
+
+// onApplyReq applies one item, then lets the review move on when that was its last open item.
+func (b *Bot) onApplyReq(ctx context.Context, i *discordgo.Interaction, req apply.Request) {
+	if reviewID, ok := b.applyTap(ctx, i, req); ok {
+		b.advance(ctx, reviewID)
+	}
+}
+
+// applyTap runs the apply under the review lock and refreshes the header. ok is false when nothing changed.
+func (b *Bot) applyTap(ctx context.Context, i *discordgo.Interaction, req apply.Request) (reviewID int64, ok bool) {
+	p, err := b.st.GetProposal(ctx, req.ProposalID)
 	if err != nil {
 		b.lookupFailed(i, "item", err)
-		return
+		return 0, false
 	}
 	defer b.lockReview(p.ReviewID)()
-	res, err := b.applyLocked(ctx, apply.Request{ProposalID: proposalID, Kind: kind, Retry: retry})
+	res, err := b.applyLocked(ctx, req)
 	if err != nil {
-		b.log.Error("bot: apply", "proposal_id", proposalID, "kind", kind, "err", err)
+		b.log.Error("bot: apply", "proposal_id", req.ProposalID, "kind", req.Kind, "err", err)
 		b.followup(i, "Internal error while applying: "+err.Error())
 	}
 	if res.Status == apply.StatusDuplicate {
-		return
+		return 0, false
 	}
 	rev, err := b.st.GetReview(ctx, p.ReviewID)
 	if err != nil {
 		b.log.Error("bot: get review", "review_id", p.ReviewID, "err", err)
-		return
+		return 0, false
 	}
 	b.refreshHeader(ctx, rev)
+	return p.ReviewID, true
 }
 
 // applyLocked runs one apply and shows the result on the item's message. The caller holds the review lock and
@@ -83,7 +96,7 @@ func (b *Bot) applyLocked(ctx context.Context, req apply.Request) (apply.Result,
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
 	case apply.StatusFailed:
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
-			itemButtons(p, buttonOpts{Retry: true, RetryKind: req.Kind}))
+			itemButtons(p, buttonOpts{Retry: true, RetryKind: req.Kind, RetryDate: req.DueDate}))
 	case apply.StatusRefused:
 		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
 			itemButtons(p, buttonOpts{NoApply: true}))
@@ -101,6 +114,9 @@ func (b *Bot) applyLocked(ctx context.Context, req apply.Request) (apply.Result,
 func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 	if res.Task == nil {
 		return errors.New("apply reported a stale item without the fresh task")
+	}
+	if old.Kind != store.ProposalInbox {
+		return b.restalePhase2(ctx, rev, old, res)
 	}
 	fp := todoist.Fingerprint(*res.Task)
 	raw, problem := b.reproposal(ctx, *res.Task)
@@ -162,6 +178,10 @@ func (b *Bot) onDiscuss(ctx context.Context, i *discordgo.Interaction, proposalI
 		b.lookupFailed(i, "item", err)
 		return
 	}
+	if p.Kind != store.ProposalInbox {
+		b.followup(i, onlyInboxText)
+		return
+	}
 	if !open(p.Status) {
 		b.followup(i, "That item is already "+p.Status+".")
 		return
@@ -176,21 +196,28 @@ func (b *Bot) onDiscuss(ctx context.Context, i *discordgo.Interaction, proposalI
 
 // onApplyAll applies every eligible item of the review, one after the other. A failure does not stop the rest.
 func (b *Bot) onApplyAll(ctx context.Context, i *discordgo.Interaction, reviewID int64) {
+	if b.applyAll(ctx, i, reviewID) {
+		b.advance(ctx, reviewID)
+	}
+}
+
+// applyAll applies the eligible items under the review lock. It reports whether it ran.
+func (b *Bot) applyAll(ctx context.Context, i *discordgo.Interaction, reviewID int64) bool {
 	defer b.lockReview(reviewID)()
 	rev, err := b.st.GetReview(ctx, reviewID)
 	if err != nil {
 		b.lookupFailed(i, "review", err)
-		return
+		return false
 	}
 	if rev.EndedAt != nil {
 		b.followup(i, "That review is closed.")
-		return
+		return false
 	}
 	props, err := b.st.ProposalsByReview(ctx, reviewID)
 	if err != nil {
 		b.log.Error("bot: list proposals", "err", err)
 		b.followup(i, "Could not list the items: "+err.Error())
-		return
+		return false
 	}
 	counts := map[apply.Status]int{}
 	faults := 0
@@ -217,9 +244,11 @@ func (b *Bot) onApplyAll(ctx context.Context, i *discordgo.Interaction, reviewID
 		msg += fmt.Sprintf(", %d internal errors (see the log)", faults)
 	}
 	b.followup(i, msg)
+	return true
 }
 
-// onDone closes the review. Open items lose their buttons and say "left in Inbox".
+// onDone closes the review. Open items lose their buttons and say what happened to them. A review in phase 2 gets
+// its wrap-up.
 func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int64) {
 	defer b.lockReview(reviewID)()
 	left, err := b.st.CloseReview(ctx, reviewID, store.EndDone)
@@ -238,9 +267,12 @@ func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int
 		return
 	}
 	for _, p := range left {
-		b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), "_left in Inbox_"), nil)
+		b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), leftNote(p)), nil)
 	}
 	b.refreshHeader(ctx, rev)
+	if rev.Phase == 2 {
+		b.wrapUp(ctx, rev, len(left))
+	}
 }
 
 // revise sends a correction for one item to the proposer and edits the item's message in place. The caller holds the
@@ -249,6 +281,9 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
 		return err
+	}
+	if p.Kind != store.ProposalInbox {
+		return errors.New(onlyInboxText)
 	}
 	if !open(p.Status) {
 		return fmt.Errorf("the item is already %s", p.Status)

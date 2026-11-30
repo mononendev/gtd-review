@@ -134,12 +134,12 @@ func TestStartReviewLayout(t *testing.T) {
 	contains(t, e.dc.msg(ps[5].DiscordMessageID).Content, "❓ project Software already has next: X")
 	contains(t, e.dc.msg(ps[6].DiscordMessageID).Content, "→ Note · create 10-Resources/Dev/x.md")
 
-	// header: counts, apply-all over task|note|someday without problem (items 1 and 7), Done, no Next phase
+	// header: counts, apply-all over task|note|someday without problem (items 1 and 7), Next phase, Done
 	h := e.dc.msg(r.HeaderMessageID)
-	if got := labels(h.Comps); !slices.Equal(got, []string{"✅ Apply all confident (2)", "Done"}) {
+	if got := labels(h.Comps); !slices.Equal(got, []string{"✅ Apply all confident (2)", "Next phase", "Done"}) {
 		t.Fatalf("header buttons = %v", got)
 	}
-	if got := customIDs(h.Comps); got[0] != customID("applyall", r.ID) || got[1] != customID("done", r.ID) {
+	if got := customIDs(h.Comps); got[0] != customID("applyall", r.ID) || got[1] != customID("nextphase", r.ID) || got[2] != customID("done", r.ID) {
 		t.Fatalf("header ids = %v", got)
 	}
 	contains(t, h.Content, "7 items")
@@ -456,7 +456,7 @@ func TestApplyAllConfidentContinuesAfterFailure(t *testing.T) {
 	contains(t, e.dc.msg(ps[6].DiscordMessageID).Content, "✅ applied")
 	contains(t, e.dc.lastFollowup(), "2 applied", "1 failed")
 	// header count is live: nothing proposed is eligible any more
-	if got := labels(e.dc.msg(r.HeaderMessageID).Comps); !slices.Equal(got, []string{"Done"}) {
+	if got := labels(e.dc.msg(r.HeaderMessageID).Comps); !slices.Equal(got, []string{"Next phase", "Done"}) {
 		t.Fatalf("header buttons = %v", got)
 	}
 	contains(t, e.dc.msg(r.HeaderMessageID).Content, "2 applied")
@@ -522,7 +522,7 @@ func TestReviewStatusWithoutReview(t *testing.T) {
 	e := newEnv(t)
 	e.command(testUser, cmdReviewStatus)
 	e.bot.Wait()
-	if e.dc.lastFollowup() != "No open review" {
+	if e.dc.lastFollowup() != "No open review. No review yet." {
 		t.Fatalf("followup = %q", e.dc.lastFollowup())
 	}
 }
@@ -582,7 +582,7 @@ func TestStoppedRunStaysClosable(t *testing.T) {
 	if r.EndedAt != nil {
 		t.Fatal("review with a thread was closed")
 	}
-	if got := labels(e.dc.msg(r.HeaderMessageID).Comps); !slices.Equal(got, []string{"Done"}) {
+	if got := labels(e.dc.msg(r.HeaderMessageID).Comps); !slices.Equal(got, []string{"Next phase", "Done"}) {
 		t.Fatalf("header buttons = %v", got)
 	}
 	last := e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1])

@@ -229,7 +229,11 @@ func (r *fakeReviewer) ReviseItem(_ context.Context, _ *review.Context, it revie
 
 type fakeTodo struct {
 	tasks   map[string]todoist.Task
-	overdue int
+	overdue int // count of blank overdue tasks, when overdueTasks is nil
+	// overdueTasks is what the overdue filter returns; projects and open feed phase 2.
+	overdueTasks []todoist.Task
+	projects     []todoist.Project
+	open         []todoist.Task
 }
 
 func (f *fakeTodo) GetTask(_ context.Context, id string) (todoist.Task, error) {
@@ -244,7 +248,19 @@ func (f *fakeTodo) ListTasksByFilter(_ context.Context, q string) ([]todoist.Tas
 	if q != "overdue" {
 		return nil, fmt.Errorf("unexpected filter %q", q)
 	}
+	if f.overdueTasks != nil {
+		return f.overdueTasks, nil
+	}
 	return make([]todoist.Task, f.overdue), nil
+}
+
+func (f *fakeTodo) ListProjects(context.Context) ([]todoist.Project, error) { return f.projects, nil }
+
+func (f *fakeTodo) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.Task, error) {
+	if q != (todoist.TaskQuery{}) {
+		return nil, fmt.Errorf("unexpected task query %+v", q)
+	}
+	return f.open, nil
 }
 
 // ---- fake applier ----

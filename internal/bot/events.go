@@ -14,6 +14,8 @@ import (
 
 const discussPrompt = "Send your correction as your next message in this thread."
 
+const onlyInboxText = "Only Inbox items take corrections; use the buttons."
+
 const freeTextHint = "Reply to an item message (or tap ✏️ Discuss first) so I know which item you mean."
 
 func interactionUser(i *discordgo.Interaction) string {
@@ -42,11 +44,18 @@ func (b *Bot) HandleInteraction(e *discordgo.InteractionCreate) {
 		}
 		b.spawn(func(ctx context.Context) { b.onCommand(ctx, i, name) })
 	case discordgo.InteractionMessageComponent:
-		id := i.MessageComponentData().CustomID
+		data := i.MessageComponentData()
+		if verb, id, _, err := parseID(data.CustomID); err == nil && verb == verbResched {
+			b.openReschedModal(i, id) // the modal is the first response; there is no separate acknowledgement
+			return
+		}
+		id := data.CustomID
 		if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate, 0) {
 			return
 		}
 		b.spawn(func(ctx context.Context) { b.onComponent(ctx, i, id) })
+	case discordgo.InteractionModalSubmit:
+		b.onModalSubmit(i)
 	default:
 		b.log.Warn("bot: unsupported interaction type", "type", i.Type.String())
 	}
@@ -96,7 +105,7 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 		case err != nil:
 			b.followup(i, "Could not read the review: "+err.Error())
 		case !ok:
-			b.followup(i, "No open review")
+			b.followup(i, b.noOpenReviewText(ctx))
 		default:
 			n, err := b.st.OpenItemCount(ctx, r.ID)
 			if err != nil {
@@ -125,16 +134,22 @@ func (b *Bot) onComponent(ctx context.Context, i *discordgo.Interaction, customI
 		b.onApply(ctx, i, id, apply.KindSomeday, false)
 	case verbTrash:
 		b.onApply(ctx, i, id, apply.KindTrash, false)
+	case verbKeep:
+		b.onApply(ctx, i, id, apply.KindKeepToday, false)
 	case verbRetry:
-		kind := apply.KindApply
-		if extra != "" {
-			kind = apply.Kind(extra)
+		kind, date, _ := strings.Cut(extra, ":")
+		if kind == "" {
+			kind = string(apply.KindApply)
 		}
-		b.onApply(ctx, i, id, kind, true)
+		b.onApplyReq(ctx, i, apply.Request{ProposalID: id, Kind: apply.Kind(kind), DueDate: date, Retry: true})
+	case verbNextPick:
+		b.onNextPick(ctx, i, id)
 	case verbDiscuss:
 		b.onDiscuss(ctx, i, id)
 	case verbApplyAll:
 		b.onApplyAll(ctx, i, id)
+	case verbNextPhase:
+		b.onNextPhase(ctx, i, id)
 	case verbDone:
 		b.onDone(ctx, i, id)
 	default:
@@ -200,6 +215,10 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 			return
 		}
 		viaDiscuss = true
+	}
+	if p.Kind != store.ProposalInbox {
+		b.reply(m, onlyInboxText)
+		return
 	}
 	unlock := b.lockReview(p.ReviewID)
 	defer unlock()

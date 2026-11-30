@@ -120,6 +120,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		}
 	}
 	b.refreshHeaderLocked(ctx, rev)
+	b.advance(ctx, rev.ID) // an empty Inbox batch goes straight to phase 2
 	return rev, nil
 }
 
@@ -129,23 +130,29 @@ func (b *Bot) refreshHeaderLocked(ctx context.Context, rev store.Review) {
 	b.refreshHeader(ctx, rev)
 }
 
-// postItem stores one proposal and posts its message. closed is true when the review ended meanwhile (nothing posted).
+// postItem stores one Inbox proposal and posts its message. closed is true when the review ended meanwhile.
 func (b *Bot) postItem(ctx context.Context, reviewID int64, threadID string, it review.Item, raw json.RawMessage, problem string) (closed bool, err error) {
-	defer b.lockReview(reviewID)()
-	rev, err := b.st.GetReview(ctx, reviewID)
+	added := it.Task.AddedAt
+	row := store.Proposal{
+		ReviewID: reviewID, Kind: store.ProposalInbox, TodoistTaskID: it.Task.ID, TodoistProjectID: it.Task.ProjectID,
+		RawContent: it.Capture, Fingerprint: it.Fingerprint, Proposal: raw, Problem: problem,
+	}
+	if !added.IsZero() {
+		row.TaskAddedAt = &added
+	}
+	return b.insertAndPost(ctx, threadID, row)
+}
+
+// insertAndPost stores a proposal row and posts its message in the thread. closed is true when the review ended
+// meanwhile (nothing stored or posted).
+func (b *Bot) insertAndPost(ctx context.Context, threadID string, row store.Proposal) (closed bool, err error) {
+	defer b.lockReview(row.ReviewID)()
+	rev, err := b.st.GetReview(ctx, row.ReviewID)
 	if err != nil {
 		return false, err
 	}
 	if rev.EndedAt != nil {
 		return true, nil
-	}
-	added := it.Task.AddedAt
-	row := store.Proposal{
-		ReviewID: reviewID, Kind: "inbox", TodoistTaskID: it.Task.ID, TodoistProjectID: it.Task.ProjectID,
-		RawContent: it.Capture, Fingerprint: it.Fingerprint, Proposal: raw, Problem: problem,
-	}
-	if !added.IsZero() {
-		row.TaskAddedAt = &added
 	}
 	p, err := b.st.InsertProposal(ctx, row)
 	if err != nil {
@@ -172,6 +179,9 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 	}
 	var total, applied, gone, left, eligible int
 	for _, p := range props {
+		if p.Kind != store.ProposalInbox {
+			continue // the header counts the Inbox batch; phase 2 items have their own messages
+		}
 		switch p.Status {
 		case store.StatusStale:
 			continue
@@ -195,7 +205,11 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 		text += fmt.Sprintf(" · %d gone", gone)
 	}
 	if rev.EndedAt != nil {
-		text += fmt.Sprintf(" · %d left in Inbox\nReview done.", left)
+		if rev.EndReason == store.EndSuperseded {
+			text += fmt.Sprintf(" · %d left in Inbox\n%s", left, supersededText)
+		} else {
+			text += fmt.Sprintf(" · %d left in Inbox\nReview done.", left)
+		}
 		b.edit(rev.DiscordThreadID, rev.HeaderMessageID, text, nil)
 		return
 	}
@@ -203,7 +217,9 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 	if eligible > 0 {
 		btns = append(btns, btn(fmt.Sprintf("✅ Apply all confident (%d)", eligible), customID(verbApplyAll, rev.ID), discordgo.SuccessButton))
 	}
-	// Step 8 adds [Next phase] here.
+	if rev.Phase == 1 {
+		btns = append(btns, btn("Next phase", customID(verbNextPhase, rev.ID), discordgo.PrimaryButton))
+	}
 	btns = append(btns, btn("Done", customID(verbDone, rev.ID), discordgo.SecondaryButton))
 	b.edit(rev.DiscordThreadID, rev.HeaderMessageID, text, []discordgo.MessageComponent{row(btns...)})
 }

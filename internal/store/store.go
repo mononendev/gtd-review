@@ -30,6 +30,10 @@ const (
 	KindDaily  = "daily"
 	KindManual = "manual"
 
+	ProposalInbox        = "inbox"
+	ProposalOverdue      = "overdue"
+	ProposalNextCoverage = "next_coverage"
+
 	EndDone       = "done"
 	EndSuperseded = "superseded"
 
@@ -250,6 +254,15 @@ func (s *Store) TakeDiscussProposal(ctx context.Context, reviewID int64) (id int
 		return 0, false, nil
 	}
 	return id, err == nil, err
+}
+
+// MarkWrapped records that the wrap-up was posted. ok is false when it was already recorded.
+func (s *Store) MarkWrapped(ctx context.Context, id int64) (ok bool, err error) {
+	tag, err := s.pool.Exec(ctx, `update reviews set wrapped_at = now() where id = $1 and wrapped_at is null`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // SetReviewNudged records that the reminder was posted.

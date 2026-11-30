@@ -34,9 +34,10 @@ func truncate(s string, n int) string {
 // oneLine collapses whitespace runs, so a multi-line capture stays on the bold first line.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// parseProposal decodes the stored proposal; nil when the row has none (the proposer failed) or it is unreadable.
+// parseProposal decodes the stored proposal of an Inbox item; nil when the row has none (the proposer failed), it is
+// unreadable, or it is a phase 2 row (their JSON is display data, not a proposal).
 func parseProposal(p store.Proposal) *proposer.Proposal {
-	if len(p.Proposal) == 0 {
+	if len(p.Proposal) == 0 || (p.Kind != store.ProposalInbox && p.Kind != "") {
 		return nil
 	}
 	var out proposer.Proposal
@@ -126,6 +127,12 @@ func proposalLine(prop proposer.Proposal) string {
 
 // itemText renders lines 1-3 of an item message: the capture, the proposal (or the question or problem), the reason.
 func (b *Bot) itemText(p store.Proposal) string {
+	switch p.Kind {
+	case store.ProposalOverdue:
+		return b.overdueText(p)
+	case store.ProposalNextCoverage:
+		return coverageText(p)
+	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "**%s**", truncate(oneLine(p.RawContent), maxCapture))
 	if p.TaskAddedAt != nil {
@@ -176,15 +183,22 @@ type buttonOpts struct {
 	Retry     bool       // the last apply failed: a Retry button leads
 	RetryKind apply.Kind // what Retry repeats
 	NoApply   bool       // the apply was refused: no ✅ button
+	RetryDate string     // the date a retried reschedule repeats
 }
 
 // itemButtons returns the item's buttons.
 func itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
+	switch p.Kind {
+	case store.ProposalOverdue:
+		return overdueButtons(p, o)
+	case store.ProposalNextCoverage:
+		return coverageButtons(p)
+	}
 	var cs []discordgo.MessageComponent
 	prop := parseProposal(p)
 	switch {
 	case o.Retry:
-		cs = append(cs, btn("🔁 Retry", retryID(p.ID, o.RetryKind), discordgo.PrimaryButton))
+		cs = append(cs, btn("🔁 Retry", retryID(p.ID, o.RetryKind, o.RetryDate), discordgo.PrimaryButton))
 	case !o.NoApply && oneTap(p, prop):
 		label := "✅ Apply"
 		if prop.Action == proposer.ActionDoNow {
@@ -226,6 +240,12 @@ func kindLabel(k apply.Kind) string {
 		return "💤 Someday"
 	case apply.KindTrash:
 		return "🗑 Trash"
+	case apply.KindKeepToday:
+		return "📅 Keep today"
+	case apply.KindReschedule:
+		return "📅 Reschedule"
+	case apply.KindSetNext:
+		return "🎯 Next set"
 	}
 	return ""
 }

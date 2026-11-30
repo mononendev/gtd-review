@@ -25,14 +25,18 @@ var _ Discord = (*discordgo.Session)(nil)
 
 // Custom ID verbs. A custom ID is "<verb>:<id>" where id is a proposal ID, or a review ID for the review-level verbs.
 const (
-	verbApply     = "apply"
-	verbDiscuss   = "discuss"
-	verbSomeday   = "someday"
-	verbTrash     = "trash"
-	verbRetry     = "retry"
-	verbApplyAll  = "applyall"
-	verbNextPhase = "nextphase" // step 8
-	verbDone      = "done"
+	verbApply        = "apply"
+	verbDiscuss      = "discuss"
+	verbSomeday      = "someday"
+	verbTrash        = "trash"
+	verbRetry        = "retry"
+	verbApplyAll     = "applyall"
+	verbNextPhase    = "nextphase"
+	verbDone         = "done"
+	verbKeep         = "keep"
+	verbResched      = "resched"
+	verbReschedModal = "reschedmodal"
+	verbNextPick     = "nextpick"
 )
 
 // customID builds "<verb>:<id>" plus optional ":<extra>" segments.
@@ -57,10 +61,13 @@ func parseID(s string) (verb string, id int64, extra string, err error) {
 }
 
 // retryID encodes the kind of the failed apply so a Retry repeats it (a failed 💤 retries as 💤, not as the
-// proposal's own action). KindApply is the default and is left out.
-func retryID(proposalID int64, kind apply.Kind) string {
-	if kind == apply.KindApply || kind == "" {
+// proposal's own action). KindApply is the default and is left out. A reschedule carries its date.
+func retryID(proposalID int64, kind apply.Kind, date string) string {
+	switch {
+	case kind == apply.KindApply || kind == "":
 		return customID(verbRetry, proposalID)
+	case kind == apply.KindReschedule && date != "":
+		return customID(verbRetry, proposalID, string(kind)+":"+date)
 	}
 	return customID(verbRetry, proposalID, string(kind))
 }

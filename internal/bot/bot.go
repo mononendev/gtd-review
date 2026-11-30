@@ -33,7 +33,9 @@ var _ Reviewer = (*review.Runner)(nil)
 // Todo is the part of the Todoist client the bot reads.
 type Todo interface {
 	GetTask(ctx context.Context, id string) (todoist.Task, error)
+	ListTasks(ctx context.Context, q todoist.TaskQuery) ([]todoist.Task, error)
 	ListTasksByFilter(ctx context.Context, query string) ([]todoist.Task, error)
+	ListProjects(ctx context.Context) ([]todoist.Project, error)
 }
 
 var _ Todo = todoist.API(nil)
@@ -60,6 +62,8 @@ type Bot struct {
 	wg    sync.WaitGroup
 	mu    sync.Mutex
 	locks map[int64]*sync.Mutex
+	// posting marks reviews whose phase 2 is still posting.
+	posting map[int64]bool
 
 	guildID string
 	appID   string
@@ -77,7 +81,7 @@ func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap app
 		cfg.Location = time.UTC
 	}
 	return &Bot{cfg: cfg, dc: dc, st: st, rv: rv, todo: todo, ap: ap, log: cfg.Logger,
-		ctx: context.Background(), locks: map[int64]*sync.Mutex{}}
+		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, posting: map[int64]bool{}}
 }
 
 // Setup reads the guild from the review channel and registers the guild commands.
@@ -163,6 +167,8 @@ type Deps struct {
 	Reviewer Reviewer
 	Todo     Todo
 	Applier  apply.Applier
+	// Ready, when set, is called with the bot once the gateway session is open and the commands are registered.
+	Ready func(*Bot)
 }
 
 // Run connects to Discord and serves until ctx is cancelled, then closes the session.
@@ -198,6 +204,9 @@ func Run(ctx context.Context, d Deps) error {
 		return err
 	}
 	b.log.Info("bot: ready", "guild_id", b.guildID)
+	if d.Ready != nil {
+		d.Ready(b)
+	}
 	<-ctx.Done()
 	closeErr := closeSession() // no new events after this, so Wait cannot race an Add
 	done := make(chan struct{})

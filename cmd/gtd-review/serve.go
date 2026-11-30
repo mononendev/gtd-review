@@ -12,6 +12,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/db"
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
+	"github.com/mononendev/gtd-review/internal/scheduler"
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/todoist"
 	"github.com/mononendev/gtd-review/internal/vault"
@@ -52,7 +53,14 @@ func serveCmd() *cobra.Command {
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
 				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc,
 			})
-			// Step 8 adds the scheduler next to the bot.
+			// A bad schedule fails here, before the Discord session opens.
+			sched, err := scheduler.New(scheduler.Config{
+				Schedule: cfg.Schedule, NudgeSchedule: cfg.NudgeSchedule, Location: loc,
+			}, st)
+			if err != nil {
+				return err
+			}
+			defer sched.Stop()
 			return bot.Run(ctx, bot.Deps{
 				Config:   bot.Config{UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, Location: loc},
 				Token:    cfg.DiscordToken,
@@ -60,6 +68,7 @@ func serveCmd() *cobra.Command {
 				Reviewer: runner,
 				Todo:     todo,
 				Applier:  applier,
+				Ready:    func(b *bot.Bot) { sched.Start(ctx, b) },
 			})
 		},
 	}
