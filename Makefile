@@ -12,7 +12,7 @@ CACHE_ARGS = --cache-from type=registry,ref=$(1):buildcache --cache-to type=regi
 
 GTD_REVIEW_DB ?= postgres://postgres:postgres@localhost:5434/gtd_review?sslmode=disable
 
-.PHONY: db dev test bin $(addprefix build-,$(IMAGES)) push deploy
+.PHONY: db dev test bin install-launcher $(addprefix build-,$(IMAGES)) push deploy
 
 db:                ## a local Postgres on :5434 (skipped when the container exists)
 	@docker inspect gtd-review-pg >/dev/null 2>&1 || \
@@ -26,6 +26,9 @@ test:              ## set GTD_REVIEW_TEST_PG to run the database tests (make db 
 
 bin:               ## bin/gtd-review
 	CGO_ENABLED=0 go build -ldflags "-X main.version=$(VERSION)" -o bin/gtd-review ./cmd/gtd-review
+
+install-launcher:  ## the plan-session launcher on the agents VM: ~/.local/bin/gtd-review
+	CGO_ENABLED=0 go build -o ~/.local/bin/gtd-review ./cmd/gtd-review
 
 build-%:
 	docker buildx build --builder $(BUILDER) --platform $(PLATFORM) --file docker/$*.Dockerfile --target production \
