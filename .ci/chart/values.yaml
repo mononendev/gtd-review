@@ -11,8 +11,8 @@ mononen-library-chart:
 
   components:
     gtd-review:
-      # Step 9 enables it, after the Discord and Anthropic keys exist.
-      enabled: false
+      # Enabled in step 9 in dry-run (GTD_REVIEW_WRITE_MODE below); step 10 switches to live.
+      enabled: true
       primaryComponent: true
       replicaCount: 1
       # One Discord gateway session: the old pod must stop before the new one starts.
@@ -124,11 +124,11 @@ mononen-library-chart:
             - name: GTD_REVIEW_MODEL
               value: claude-sonnet-5-5
             - name: GTD_REVIEW_DISCORD_USER_ID
-              value: ""   # step 9 fills it
+              value: "000000000000000000"   # the user
             - name: GTD_REVIEW_DISCORD_MODE
               value: thread   # thread | dm; see docs/DEPLOY.md "Discord mode"
             - name: GTD_REVIEW_DISCORD_CHANNEL_ID
-              value: ""   # step 9 fills it; used in thread mode only
+              value: "000000000000000000"   # #gtd; used in thread mode only
             - name: GTD_REVIEW_VAULT_PATH
               value: /vault
             - name: TZ
