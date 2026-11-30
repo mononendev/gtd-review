@@ -65,22 +65,32 @@ func TestBuildSchema(t *testing.T) {
 		}
 	}
 
-	enum := func(key string) []any { return props[key].(map[string]any)["enum"].([]any) }
-	wantProjects := []any{"Software", "3D Printing", "Someday/Maybe", "Cars", nil}
-	if got := enum("project"); !slices.Equal(got, wantProjects) {
-		t.Errorf("project enum = %v, want %v (Inbox excluded, null allowed)", got, wantProjects)
+	// Nullable enums are anyOf [string enum, null]: the Claude schema validator rejects an enum on a type array.
+	enum := func(key string) []any {
+		branches := props[key].(map[string]any)["anyOf"].([]any)
+		if null := branches[1].(map[string]any); null["type"] != "null" {
+			t.Fatalf("%s second anyOf branch = %v, want null", key, null)
+		}
+		return branches[0].(map[string]any)["enum"].([]any)
 	}
-	if got, want := enum("section"), []any{"Queue", "Designs", nil}; !slices.Equal(got, want) {
+	wantProjects := []any{"Software", "3D Printing", "Someday/Maybe", "Cars"}
+	if got := enum("project"); !slices.Equal(got, wantProjects) {
+		t.Errorf("project enum = %v, want %v (Inbox excluded)", got, wantProjects)
+	}
+	if got, want := enum("section"), []any{"Queue", "Designs"}; !slices.Equal(got, want) {
 		t.Errorf("section enum = %v, want %v", got, want)
 	}
-	if got, want := enum("plan_dir"), []any{"/home/a/proj", nil}; !slices.Equal(got, want) {
+	if got, want := enum("plan_dir"), []any{"/home/a/proj"}; !slices.Equal(got, want) {
 		t.Errorf("plan_dir enum = %v, want %v", got, want)
+	}
+	if got, want := enum("priority"), []any{"p1", "p2", "p3", "p4"}; !slices.Equal(got, want) {
+		t.Errorf("priority enum = %v, want %v", got, want)
 	}
 	items := props["labels"].(map[string]any)["items"].(map[string]any)["enum"].([]any)
 	if want := []any{"waiting_for", "calls", "email", "home"}; !slices.Equal(items, want) {
 		t.Errorf("label enum = %v, want %v (no next/en/@next)", items, want)
 	}
-	for _, k := range []string{"title", "due", "question", "related_note", "project", "section", "priority", "plan_dir"} {
+	for _, k := range []string{"title", "due", "question", "related_note"} {
 		ty, _ := props[k].(map[string]any)["type"].([]any)
 		if !slices.Contains(ty, any("null")) {
 			t.Errorf("%s is not nullable: %v", k, props[k])

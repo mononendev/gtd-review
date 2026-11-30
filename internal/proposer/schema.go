@@ -48,17 +48,21 @@ func proposalSections(projects []ProjectInfo) []string {
 	return out
 }
 
-// nullableEnum is a string-or-null schema restricted to values; with no values only null is allowed.
+// nullableEnum is a string-or-null schema restricted to values; with no values only null is allowed. The Claude
+// structured-output validator rejects an enum on a type array ("Enum value 'p1' does not match declared type
+// '['string', 'null']'"), so the string enum and null are separate anyOf branches.
 func nullableEnum(values []string) map[string]any {
 	if len(values) == 0 {
 		return map[string]any{"type": "null"}
 	}
-	enum := make([]any, 0, len(values)+1)
+	enum := make([]any, 0, len(values))
 	for _, v := range values {
 		enum = append(enum, v)
 	}
-	enum = append(enum, nil)
-	return map[string]any{"type": []any{"string", "null"}, "enum": enum}
+	return map[string]any{"anyOf": []any{
+		map[string]any{"type": "string", "enum": enum},
+		map[string]any{"type": "null"},
+	}}
 }
 
 func nullableString() map[string]any { return map[string]any{"type": []any{"string", "null"}} }
