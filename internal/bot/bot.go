@@ -44,10 +44,12 @@ var _ Todo = todoist.API(nil)
 // Config holds the bot's settings.
 type Config struct {
 	UserID    string // the only user the bot listens to
-	ChannelID string // the channel that holds the review threads
-	Location  *time.Location
-	Logger    *slog.Logger
-	Now       func() time.Time
+	ChannelID string // the channel that holds the review threads (thread mode)
+	// DM runs the reviews in the DM with UserID instead of in threads of ChannelID.
+	DM       bool
+	Location *time.Location
+	Logger   *slog.Logger
+	Now      func() time.Time
 	// Planner turns plan sessions on; nil leaves out the Plan button and /plan.
 	Planner        Planner
 	PlanPromptPath string // the prompt template, read on every launch
@@ -74,6 +76,7 @@ type Bot struct {
 
 	guildID string
 	appID   string
+	dmID    string // the DM channel with UserID (DM mode)
 }
 
 // New returns a Bot. Call Setup before events arrive.
@@ -91,21 +94,54 @@ func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap app
 		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, posting: map[int64]bool{}}
 }
 
-// Setup reads the guild from the review channel, registers the guild commands and reads the plan directories.
+// Setup reads the guild from the review channel and registers the guild commands (thread mode), or opens the DM and
+// registers global DM commands (DM mode), then reads the plan directories.
 func (b *Bot) Setup(ctx context.Context, appID string) error {
-	ch, err := b.dc.Channel(b.cfg.ChannelID)
-	if err != nil {
-		return fmt.Errorf("bot: get channel %s: %w", b.cfg.ChannelID, err)
+	b.appID = appID
+	if b.cfg.DM {
+		dm, err := b.dc.UserChannelCreate(b.cfg.UserID)
+		if err != nil {
+			return fmt.Errorf("bot: open DM with user %s: %w", b.cfg.UserID, err)
+		}
+		b.dmID = dm.ID // global commands: no guild
+	} else {
+		ch, err := b.dc.Channel(b.cfg.ChannelID)
+		if err != nil {
+			return fmt.Errorf("bot: get channel %s: %w", b.cfg.ChannelID, err)
+		}
+		if ch.GuildID == "" {
+			return fmt.Errorf("bot: channel %s is not in a guild", b.cfg.ChannelID)
+		}
+		b.guildID = ch.GuildID
 	}
-	if ch.GuildID == "" {
-		return fmt.Errorf("bot: channel %s is not in a guild", b.cfg.ChannelID)
-	}
-	b.guildID, b.appID = ch.GuildID, appID
 	if _, err := b.dc.ApplicationCommandBulkOverwrite(appID, b.guildID, b.commands()); err != nil {
 		return fmt.Errorf("bot: register commands: %w", err)
 	}
+	b.clearOtherScope(ctx)
 	b.refreshPlanDirs(ctx)
 	return nil
+}
+
+// clearOtherScope removes the commands the other mode registered earlier, so a switch does not leave them behind.
+// Thread mode clears the global commands. DM mode clears the commands of the guild of GTD_REVIEW_DISCORD_CHANNEL_ID
+// when it is still set; without it, see "Discord mode" in docs/DEPLOY.md. Failures are logged: the commands of the
+// current mode are already registered.
+func (b *Bot) clearOtherScope(ctx context.Context) {
+	guild := ""
+	if b.cfg.DM {
+		if b.cfg.ChannelID == "" {
+			return
+		}
+		ch, err := b.dc.Channel(b.cfg.ChannelID)
+		if err != nil || ch.GuildID == "" {
+			b.log.Warn("bot: find the old thread-mode guild; its commands stay", "channel_id", b.cfg.ChannelID, "err", err)
+			return
+		}
+		guild = ch.GuildID
+	}
+	if _, err := b.dc.ApplicationCommandBulkOverwrite(b.appID, guild, []*discordgo.ApplicationCommand{}); err != nil {
+		b.log.Warn("bot: clear the other mode's commands", "guild_id", guild, "err", err)
+	}
 }
 
 // Wait blocks until every goroutine started by an event handler has finished.
@@ -167,6 +203,15 @@ func (b *Bot) post(channelID, content string, comps []discordgo.MessageComponent
 	return m.ID, nil
 }
 
+// intents are the gateway intents: guild messages in thread mode, DMs in DM mode. Thread mode needs the privileged
+// message content intent (enable it in the developer portal); a DM message carries its content without it.
+func intents(dm bool) discordgo.Intent {
+	if dm {
+		return discordgo.IntentsGuilds | discordgo.IntentsDirectMessages
+	}
+	return discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentMessageContent
+}
+
 // Deps is what Run needs.
 type Deps struct {
 	Config   Config
@@ -185,7 +230,7 @@ func Run(ctx context.Context, d Deps) error {
 	if err != nil {
 		return err
 	}
-	s.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentMessageContent
+	s.Identify.Intents = intents(d.Config.DM)
 	b := New(d.Config, s, d.Store, d.Reviewer, d.Todo, d.Applier)
 	// Handlers outlive ctx: on shutdown the gateway closes first, running handlers get time to finish, then they are cancelled.
 	hctx, cancelHandlers := context.WithCancel(context.WithoutCancel(ctx))
@@ -211,7 +256,7 @@ func Run(ctx context.Context, d Deps) error {
 	if err := b.Setup(ctx, s.State.User.ID); err != nil {
 		return err
 	}
-	b.log.Info("bot: ready", "guild_id", b.guildID)
+	b.log.Info("bot: ready", "guild_id", b.guildID, "dm", b.cfg.DM)
 	if d.Ready != nil {
 		d.Ready(b)
 	}

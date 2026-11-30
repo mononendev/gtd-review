@@ -74,7 +74,7 @@ func serveCmd() *cobra.Command {
 			defer sched.Stop()
 			return bot.Run(ctx, bot.Deps{
 				Config: bot.Config{
-					UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, Location: loc,
+					UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, DM: cfg.DiscordMode == config.DiscordDM, Location: loc,
 					Planner:        planner,
 					PlanPromptPath: cfg.PlanPromptPath, TernWebURL: cfg.TernWebURL,
 				},

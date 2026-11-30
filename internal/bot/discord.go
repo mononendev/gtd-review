@@ -8,6 +8,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/store"
 )
 
 // Discord is every discordgo call the bot makes. *discordgo.Session implements it; tests use a fake.
@@ -18,6 +19,7 @@ type Discord interface {
 	InteractionRespond(interaction *discordgo.Interaction, resp *discordgo.InteractionResponse, options ...discordgo.RequestOption) error
 	FollowupMessageCreate(interaction *discordgo.Interaction, wait bool, data *discordgo.WebhookParams, options ...discordgo.RequestOption) (*discordgo.Message, error)
 	Channel(channelID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
+	UserChannelCreate(recipientID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
 	ApplicationCommandBulkOverwrite(appID string, guildID string, commands []*discordgo.ApplicationCommand, options ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
 }
 
@@ -86,7 +88,21 @@ const (
 	optDir    = "dir"
 )
 
+// commands returns the slash commands. In DM mode they are global commands that work in the DM with the bot, for a
+// guild-installed or user-installed app.
 func (b *Bot) commands() []*discordgo.ApplicationCommand {
+	cmds := b.baseCommands()
+	if b.cfg.DM {
+		for _, c := range cmds {
+			c.Contexts = &[]discordgo.InteractionContextType{discordgo.InteractionContextBotDM}
+			c.IntegrationTypes = &[]discordgo.ApplicationIntegrationType{
+				discordgo.ApplicationIntegrationGuildInstall, discordgo.ApplicationIntegrationUserInstall}
+		}
+	}
+	return cmds
+}
+
+func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
 	cmds := []*discordgo.ApplicationCommand{
 		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
 		{Name: cmdReviewStatus, Description: "Show the open review"},
@@ -103,6 +119,10 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 	return cmds
 }
 
-func threadLink(guildID, threadID string) string {
-	return fmt.Sprintf("https://discord.com/channels/%s/%s", guildID, threadID)
+// reviewLink points to a review: its thread, or in DM mode its header message in the DM.
+func (b *Bot) reviewLink(r store.Review) string {
+	if b.cfg.DM {
+		return fmt.Sprintf("https://discord.com/channels/@me/%s/%s", r.DiscordThreadID, r.HeaderMessageID)
+	}
+	return fmt.Sprintf("https://discord.com/channels/%s/%s", b.guildID, r.DiscordThreadID)
 }

@@ -3,7 +3,9 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -70,27 +72,33 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		overdue = fmt.Sprint(len(tasks))
 	}
 
-	title := "Review"
-	if kind == store.KindDaily {
-		title = "Daily review"
+	name := truncate(fmt.Sprintf("%s · Inbox %d · Overdue %s", b.reviewTitle(kind, b.cfg.Now()), len(items), overdue), maxThreadName)
+	// The review lives in a thread, or in the DM (whose channel ID is stored where the thread ID would be).
+	channelID, headerText := b.dmID, name+fmt.Sprintf("\nProposing %d items…", len(items))
+	if !b.cfg.DM {
+		thread, terr := b.dc.ThreadStartComplex(b.cfg.ChannelID, &discordgo.ThreadStart{
+			Name: name, AutoArchiveDuration: 10080, Type: discordgo.ChannelTypeGuildPublicThread,
+		})
+		if terr != nil {
+			return rev, fmt.Errorf("create thread: %w", terr)
+		}
+		channelID, headerText = thread.ID, fmt.Sprintf("Proposing %d items…", len(items))
+		threadMade = true // the thread exists and shows how far the review got
 	}
-	name := truncate(fmt.Sprintf("📥 %s — %s · Inbox %d · Overdue %s",
-		title, b.cfg.Now().In(b.cfg.Location).Format("Mon 2 Jan"), len(items), overdue), maxThreadName)
-	thread, err := b.dc.ThreadStartComplex(b.cfg.ChannelID, &discordgo.ThreadStart{
-		Name: name, AutoArchiveDuration: 10080, Type: discordgo.ChannelTypeGuildPublicThread,
-	})
-	if err != nil {
-		return rev, fmt.Errorf("create thread: %w", err)
-	}
-	threadMade = true
-	if err = b.st.SetReviewThread(ctx, rev.ID, thread.ID); err != nil {
+	if err = b.st.SetReviewThread(ctx, rev.ID, channelID); err != nil {
 		return rev, err
 	}
-	rev.DiscordThreadID = thread.ID
-	headerID, err := b.post(thread.ID, fmt.Sprintf("Proposing %d items…", len(items)), nil, nil)
+	rev.DiscordThreadID = channelID
+	headerID, err := b.post(channelID, headerText, nil, nil)
 	if err != nil {
+		if b.cfg.DM && cannotDM(err) {
+			err = fmt.Errorf("bot cannot DM user %s: share a server with the bot (guild install) and allow DMs from server members: %w", b.cfg.UserID, err)
+		}
+		// A failed header in the DM shows nothing: threadMade stays false, so the empty review is closed as
+		// superseded (like a review whose thread could not be created) and the next /review can start.
 		return rev, fmt.Errorf("post header: %w", err)
 	}
+	threadMade = true
 	if err = b.st.SetReviewHeaderMessage(ctx, rev.ID, headerID); err != nil {
 		return rev, err
 	}
@@ -113,7 +121,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 			return rev, err
 		}
 		var closed bool
-		if closed, err = b.postItem(ctx, rev.ID, thread.ID, it, raw, problem); err != nil {
+		if closed, err = b.postItem(ctx, rev.ID, channelID, it, raw, problem); err != nil {
 			return rev, err
 		}
 		if closed {
@@ -123,6 +131,24 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 	b.refreshHeaderLocked(ctx, rev)
 	b.advance(ctx, rev.ID) // an empty Inbox batch goes straight to phase 2
 	return rev, nil
+}
+
+// cannotDM reports Discord's "cannot send messages to this user" (50007) and "missing access" (50001) errors.
+func cannotDM(err error) bool {
+	var re *discordgo.RESTError
+	if !errors.As(err, &re) || re.Message == nil {
+		return false
+	}
+	return re.Message.Code == discordgo.ErrCodeCannotSendMessagesToThisUser || re.Message.Code == discordgo.ErrCodeMissingAccess
+}
+
+// reviewTitle is the start of a thread name and the first line of a DM header: "📥 Daily review — Mon 30 Nov".
+func (b *Bot) reviewTitle(kind string, at time.Time) string {
+	title := "Review"
+	if kind == store.KindDaily {
+		title = "Daily review"
+	}
+	return fmt.Sprintf("📥 %s — %s", title, at.In(b.cfg.Location).Format("Mon 2 Jan"))
 }
 
 // refreshHeaderLocked is refreshHeader for callers that do not hold the review lock.
@@ -199,6 +225,10 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 		}
 	}
 	text := fmt.Sprintf("**Inbox review** · %d items", total)
+	if b.cfg.DM {
+		// The DM has no thread name: the header's first line carries the title (without the start-time counts).
+		text = b.reviewTitle(rev.Kind, rev.StartedAt) + "\n" + text
+	}
 	if applied > 0 {
 		text += fmt.Sprintf(" · %d applied", applied)
 	}

@@ -92,12 +92,12 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 	switch name {
 	case cmdReview:
 		_, err := b.startReview(ctx, store.KindManual, func(r store.Review) {
-			b.followup(i, "Review started: "+threadLink(b.guildID, r.DiscordThreadID))
+			b.followup(i, "Review started: "+b.reviewLink(r))
 		})
 		switch {
 		case errors.Is(err, store.ErrReviewOpen):
 			if r, ok, oerr := b.st.OpenReview(ctx); oerr == nil && ok {
-				b.followup(i, "A review is already open: "+threadLink(b.guildID, r.DiscordThreadID))
+				b.followup(i, "A review is already open: "+b.reviewLink(r))
 				return
 			}
 			b.followup(i, "A review is already open.")
@@ -119,7 +119,7 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 				b.followup(i, "Could not count the open items: "+err.Error())
 				return
 			}
-			b.followup(i, fmt.Sprintf("Open review: %s · %d open items", threadLink(b.guildID, r.DiscordThreadID), n))
+			b.followup(i, fmt.Sprintf("Open review: %s · %d open items", b.reviewLink(r), n))
 		}
 	case cmdPlan:
 		b.onPlanCommand(ctx, i)

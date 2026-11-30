@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ const (
 	EnvDiscordToken      = "GTD_REVIEW_DISCORD_TOKEN"
 	EnvDiscordUserID     = "GTD_REVIEW_DISCORD_USER_ID"
 	EnvDiscordChannelID  = "GTD_REVIEW_DISCORD_CHANNEL_ID"
+	EnvDiscordMode       = "GTD_REVIEW_DISCORD_MODE"
 	EnvVaultPath         = "GTD_REVIEW_VAULT_PATH"
 	EnvObsidianVaultName = "GTD_REVIEW_OBSIDIAN_VAULT_NAME"
 	EnvSchedule          = "GTD_REVIEW_SCHEDULE"
@@ -35,8 +37,9 @@ const (
 
 // Per-command required variables. An empty value counts as missing.
 var (
-	// ServeRequired: every secret, both Discord IDs and the database.
-	ServeRequired = []string{EnvDB, EnvTodoistToken, EnvAnthropicAPIKey, EnvDiscordToken, EnvDiscordUserID, EnvDiscordChannelID, EnvVaultPath}
+	// ServeRequired: every secret, the Discord user ID and the database. In thread mode (the default) the channel ID
+	// is required too: load adds it for any command that requires the Discord user ID.
+	ServeRequired = []string{EnvDB, EnvTodoistToken, EnvAnthropicAPIKey, EnvDiscordToken, EnvDiscordUserID, EnvVaultPath}
 	// ReviewRequired: what `review --dry-run --stdout` reads (no Discord, no database).
 	ReviewRequired = []string{EnvTodoistToken, EnvAnthropicAPIKey, EnvVaultPath}
 	// MigrateRequired: the database only.
@@ -51,6 +54,14 @@ const (
 	WriteLive   WriteMode = "live"
 )
 
+// DiscordMode says where reviews run: one thread per review in a server channel, or the DM with the bot.
+type DiscordMode string
+
+const (
+	DiscordThread DiscordMode = "thread"
+	DiscordDM     DiscordMode = "dm"
+)
+
 // Config holds every setting. Secrets are plain strings: never log a Config.
 type Config struct {
 	DB                string
@@ -60,6 +71,7 @@ type Config struct {
 	DiscordToken      string
 	DiscordUserID     string
 	DiscordChannelID  string
+	DiscordMode       DiscordMode
 	VaultPath         string
 	ObsidianVaultName string
 	Schedule          string
@@ -96,6 +108,7 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		DiscordToken:      getenv(EnvDiscordToken),
 		DiscordUserID:     getenv(EnvDiscordUserID),
 		DiscordChannelID:  getenv(EnvDiscordChannelID),
+		DiscordMode:       DiscordMode(get(EnvDiscordMode, string(DiscordThread))),
 		VaultPath:         get(EnvVaultPath, "/vault"),
 		ObsidianVaultName: get(EnvObsidianVaultName, "Vault"),
 		Schedule:          get(EnvSchedule, "30 7 * * 1-5"),
@@ -112,7 +125,7 @@ func load(getenv func(string) string, required []string) (Config, error) {
 
 	values := map[string]string{
 		EnvDB: c.DB, EnvTodoistToken: c.TodoistToken, EnvAnthropicAPIKey: c.AnthropicAPIKey,
-		EnvDiscordToken: c.DiscordToken, EnvDiscordUserID: c.DiscordUserID, EnvDiscordChannelID: c.DiscordChannelID,
+		EnvDiscordMode: string(c.DiscordMode), EnvDiscordToken: c.DiscordToken, EnvDiscordUserID: c.DiscordUserID, EnvDiscordChannelID: c.DiscordChannelID,
 		EnvVaultPath: c.VaultPath, EnvModel: c.Model, EnvObsidianVaultName: c.ObsidianVaultName,
 		EnvSchedule: c.Schedule, EnvNudgeSchedule: c.NudgeSchedule, EnvTZ: c.TZ, EnvWriteMode: string(c.WriteMode),
 		EnvAgentsSSHAddr: c.AgentsSSHAddr, EnvAgentsSSHUser: c.AgentsSSHUser, EnvAgentsSSHKeyPath: c.AgentsSSHKeyPath,
@@ -124,6 +137,9 @@ func load(getenv func(string) string, required []string) (Config, error) {
 			missing = append(missing, name)
 		}
 	}
+	if c.DiscordMode == DiscordThread && slices.Contains(required, EnvDiscordUserID) && c.DiscordChannelID == "" {
+		missing = append(missing, EnvDiscordChannelID)
+	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
 		return Config{}, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))
@@ -133,6 +149,11 @@ func load(getenv func(string) string, required []string) (Config, error) {
 	case WriteDryRun, WriteLive:
 	default:
 		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvWriteMode, WriteDryRun, WriteLive, c.WriteMode)
+	}
+	switch c.DiscordMode {
+	case DiscordThread, DiscordDM:
+	default:
+		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvDiscordMode, DiscordThread, DiscordDM, c.DiscordMode)
 	}
 	if _, err := c.Location(); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", EnvTZ, err)

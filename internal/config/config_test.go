@@ -102,3 +102,47 @@ func TestLoadBadTZ(t *testing.T) {
 		t.Error("want error for unknown TZ")
 	}
 }
+
+func TestDiscordModeDecidesWhetherTheChannelIsRequired(t *testing.T) {
+	base := map[string]string{EnvDB: "d", EnvTodoistToken: "t", EnvAnthropicAPIKey: "a", EnvDiscordToken: "x", EnvDiscordUserID: "u"}
+	with := func(kv ...string) map[string]string {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+	// default is thread: the channel is required
+	c, err := load(env(base), ServeRequired)
+	if err == nil || !strings.Contains(err.Error(), EnvDiscordChannelID) {
+		t.Fatalf("default mode without channel: %v", err)
+	}
+	if _, err = load(env(with(EnvDiscordMode, "thread")), ServeRequired); err == nil || !strings.Contains(err.Error(), EnvDiscordChannelID) {
+		t.Fatalf("thread without channel: %v", err)
+	}
+	if c, err = load(env(with(EnvDiscordChannelID, "c1")), ServeRequired); err != nil || c.DiscordMode != DiscordThread {
+		t.Fatalf("default with channel: %+v, %v", c, err)
+	}
+	// dm: only the user ID
+	if c, err = load(env(with(EnvDiscordMode, "dm")), ServeRequired); err != nil || c.DiscordMode != DiscordDM {
+		t.Fatalf("dm without channel: %+v, %v", c, err)
+	}
+	if _, err = load(env(with(EnvDiscordMode, "dm", EnvDiscordUserID, "")), ServeRequired); err == nil || !strings.Contains(err.Error(), EnvDiscordUserID) {
+		t.Fatalf("dm without user: %v", err)
+	}
+	if _, err = load(env(with(EnvDiscordMode, "dm", EnvDiscordChannelID, "c1")), ServeRequired); err != nil {
+		t.Fatalf("dm with a channel set: %v", err)
+	}
+	// anything else is an error that names the variable and the allowed values
+	_, err = load(env(with(EnvDiscordMode, "guild", EnvDiscordChannelID, "c1")), ServeRequired)
+	if err == nil || !strings.Contains(err.Error(), EnvDiscordMode) || !strings.Contains(err.Error(), `"dm"`) {
+		t.Fatalf("bad mode: %v", err)
+	}
+	// commands without Discord do not need the channel
+	if _, err = load(env(map[string]string{EnvTodoistToken: "t", EnvAnthropicAPIKey: "a"}), ReviewRequired); err != nil {
+		t.Fatalf("review: %v", err)
+	}
+}

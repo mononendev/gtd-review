@@ -30,6 +30,30 @@ All live in the homelab repo (`the cluster config repo/app/`), not here.
 CI needs no secrets of its own beyond what the `homelab` runners carry. The `test-go` job installs `postgresql-16`
 from apt and runs the tests against that throwaway server.
 
+## Discord mode
+
+`GTD_REVIEW_DISCORD_MODE` (chart env, default `thread`) says where reviews run. Change it in `.ci/chart/values.yaml` and
+merge; CI deploys it, and the pod restarts with the new mode. At start the bot removes the other mode's commands:
+thread mode clears the global commands; dm mode clears the commands of the guild of `GTD_REVIEW_DISCORD_CHANNEL_ID`,
+so leave that variable set for one deploy after switching to `dm`. Without it, delete the old guild commands once by
+hand (`PUT /applications/<APP_ID>/guilds/<GUILD_ID>/commands` with body `[]` and the bot token). A review that is open during the switch keeps its old
+channel ID (a thread ID or the DM ID) and cannot be continued from the other mode: close it first with `Done`.
+
+| | `thread` | `dm` |
+|---|---|---|
+| Where | one thread per review in the channel `GTD_REVIEW_DISCORD_CHANNEL_ID` | the DM with the bot |
+| Required variables | `GTD_REVIEW_DISCORD_USER_ID`, `GTD_REVIEW_DISCORD_CHANNEL_ID` | `GTD_REVIEW_DISCORD_USER_ID` |
+| Slash commands | guild commands of the channel's server | global commands, usable in the bot's DM only |
+| Install link | guild install: `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands&permissions=<read, send, create public threads, send in threads, manage messages>` | the same guild install link into a private server you share with the bot (the supported route: Discord lets a bot DM a user it shares a server with, and DMs from server members must be allowed). A user-install-only link, `https://discord.com/oauth2/authorize?client_id=<APP_ID>&integration_type=1&scope=applications.commands`, is **unverified**: whether the bot may open the DM that way is checked at step 9 |
+| Intents | `GUILDS`, `GUILD_MESSAGES`, `MESSAGE_CONTENT` | `GUILDS`, `DIRECT_MESSAGES` (the bot sets them itself) |
+
+`thread` mode needs the **Message Content** intent switched on in the Developer Portal (Bot, Privileged Gateway
+Intents); without it the bot sees no reply text in the thread. `dm` mode does not need it. In `dm` mode the install must also allow both install types
+(Installation, Install Contexts: Guild Install and User Install), or Discord rejects the global commands. Global
+commands can take a while to appear after the first start. A bot that cannot DM you (error 50007 or 50001)
+fails the review with "bot cannot DM user <id>: share a server with the bot (guild install) and allow DMs from server
+members" and closes it as `superseded`. The user-install-only route is checked at the step 9 manual check. `reviews.discord_thread_id` holds the DM channel ID in `dm` mode.
+
 ## Write mode
 
 `GTD_REVIEW_WRITE_MODE` is `dry-run` (the default: every apply logs what it would do, no Todoist or vault writes) or

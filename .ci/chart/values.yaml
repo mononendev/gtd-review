@@ -125,8 +125,10 @@ mononen-library-chart:
               value: claude-sonnet-5-5
             - name: GTD_REVIEW_DISCORD_USER_ID
               value: ""   # step 9 fills it
+            - name: GTD_REVIEW_DISCORD_MODE
+              value: thread   # thread | dm; see docs/DEPLOY.md "Discord mode"
             - name: GTD_REVIEW_DISCORD_CHANNEL_ID
-              value: ""   # step 9 fills it
+              value: ""   # step 9 fills it; used in thread mode only
             - name: GTD_REVIEW_VAULT_PATH
               value: /vault
             - name: TZ

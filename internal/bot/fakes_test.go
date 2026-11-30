@@ -23,6 +23,7 @@ const (
 	testUser    = "user-1"
 	testChannel = "chan-1"
 	testGuild   = "guild-1"
+	testDM      = "dm-1"
 )
 
 // ---- fake Discord ----
@@ -44,9 +45,16 @@ type fakeDiscord struct {
 	acks      []*discordgo.InteractionResponse
 	followups []string
 	cmds      []*discordgo.ApplicationCommand
-	public    []string // IDs of the public interaction responses
-	appID     string
-	guild     string
+	public    []string          // IDs of the public interaction responses
+	dmFor     []string          // recipients of UserChannelCreate
+	posted    map[string]string // the text each message had when it was sent
+	// channelCalls counts GET channel calls: guild discovery runs in thread mode only.
+	channelCalls int
+	overwrites   []string // the scope ("app/guild", guild empty = global) of every bulk overwrite, in order
+	cleared      []string // the scopes overwritten with no commands
+	sendErr      error    // when set, every send fails with it
+	appID        string
+	guild        string
 }
 
 func newFakeDiscord() *fakeDiscord {
@@ -58,9 +66,16 @@ func (d *fakeDiscord) next(prefix string) string { d.n++; return fmt.Sprintf("%s
 func (d *fakeDiscord) ChannelMessageSendComplex(ch string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.sendErr != nil {
+		return nil, d.sendErr
+	}
 	id := d.next("msg")
 	d.msgs[id] = &shownMsg{Channel: ch, Content: data.Content, Comps: data.Components, Ref: data.Reference}
 	d.sentOrder = append(d.sentOrder, id)
+	if d.posted == nil {
+		d.posted = map[string]string{}
+	}
+	d.posted[id] = data.Content
 	d.events = append(d.events, "send")
 	return &discordgo.Message{ID: id, ChannelID: ch}, nil
 }
@@ -117,13 +132,28 @@ func (d *fakeDiscord) FollowupMessageCreate(i *discordgo.Interaction, _ bool, da
 	return &discordgo.Message{ID: d.next("fu")}, nil
 }
 
+func (d *fakeDiscord) UserChannelCreate(userID string, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.dmFor = append(d.dmFor, userID)
+	return &discordgo.Channel{ID: testDM, Type: discordgo.ChannelTypeDM}, nil
+}
+
 func (d *fakeDiscord) Channel(id string, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	d.mu.Lock()
+	d.channelCalls++
+	d.mu.Unlock()
 	return &discordgo.Channel{ID: id, GuildID: d.guild}, nil
 }
 
 func (d *fakeDiscord) ApplicationCommandBulkOverwrite(appID, guildID string, cmds []*discordgo.ApplicationCommand, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.overwrites = append(d.overwrites, appID+"/"+guildID)
+	if len(cmds) == 0 {
+		d.cleared = append(d.cleared, appID+"/"+guildID)
+		return cmds, nil
+	}
 	d.appID, d.cmds = appID+"/"+guildID, cmds
 	return cmds, nil
 }
@@ -518,6 +548,9 @@ func (e *env) command(user, name string) {
 func (e *env) say(user, channel, content, replyTo string) {
 	m := &discordgo.Message{ID: "u-" + content, ChannelID: channel, GuildID: testGuild, Content: content,
 		Author: &discordgo.User{ID: user}, Type: discordgo.MessageTypeDefault}
+	if channel == testDM {
+		m.GuildID = "" // a DM has no guild
+	}
 	if replyTo != "" {
 		m.Type = discordgo.MessageTypeReply
 		m.MessageReference = &discordgo.MessageReference{MessageID: replyTo, ChannelID: channel}
