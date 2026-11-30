@@ -1,0 +1,271 @@
+package bot
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
+	"github.com/mononendev/gtd-review/internal/store"
+)
+
+const (
+	maxMessage = 2000
+	maxCapture = 300
+	maxReason  = 600
+	maxStepErr = 160
+	maxSteps   = 400
+	// maxItemText leaves room under Discord's limit for the result lines that compose appends.
+	maxItemText = 1500
+)
+
+// truncate cuts s to n runes, ending with an ellipsis when it cut.
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// oneLine collapses whitespace runs, so a multi-line capture stays on the bold first line.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// parseProposal decodes the stored proposal; nil when the row has none (the proposer failed) or it is unreadable.
+func parseProposal(p store.Proposal) *proposer.Proposal {
+	if len(p.Proposal) == 0 {
+		return nil
+	}
+	var out proposer.Proposal
+	if err := json.Unmarshal(p.Proposal, &out); err != nil {
+		return nil
+	}
+	return &out
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// oneTap reports whether the row gets a one-tap apply button: a proposal that passed validation and the bot-side
+// rules, whose action is not unsure or project.
+func oneTap(p store.Proposal, prop *proposer.Proposal) bool {
+	if prop == nil || p.Problem != "" {
+		return false
+	}
+	switch prop.Action {
+	case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote, proposer.ActionTrash, proposer.ActionDoNow:
+		return true
+	}
+	return false
+}
+
+// eligibleForApplyAll: task, note or someday, no problem, still proposed. trash and do_now always need their own tap.
+func eligibleForApplyAll(p store.Proposal, prop *proposer.Proposal) bool {
+	if p.Status != store.StatusProposed || !oneTap(p, prop) {
+		return false
+	}
+	switch prop.Action {
+	case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote:
+		return true
+	}
+	return false
+}
+
+func actionLabel(a string) string {
+	switch a {
+	case proposer.ActionDoNow:
+		return "Do now"
+	case "":
+		return ""
+	}
+	return strings.ToUpper(a[:1]) + a[1:]
+}
+
+// proposalLine is line 2 of an item message.
+func proposalLine(prop proposer.Proposal) string {
+	parts := []string{actionLabel(prop.Action)}
+	if prop.Title != nil && *prop.Title != "" {
+		parts = append(parts, fmt.Sprintf("%q", truncate(oneLine(*prop.Title), 200)))
+	}
+	if prop.Action == proposer.ActionNote && prop.Note != nil {
+		parts = append(parts, prop.Note.Mode+" "+truncate(prop.Note.Path, 200))
+		return "→ " + strings.Join(parts, " · ")
+	}
+	if prop.Project != nil && *prop.Project != "" {
+		proj := *prop.Project
+		if prop.Section != nil && *prop.Section != "" {
+			proj += " / " + *prop.Section
+		}
+		parts = append(parts, proj)
+	}
+	if len(prop.Labels) > 0 {
+		ls := make([]string, len(prop.Labels))
+		for i, l := range prop.Labels {
+			ls[i] = "@" + l
+		}
+		parts = append(parts, strings.Join(ls, " "))
+	}
+	if prop.Next {
+		parts = append(parts, "next")
+	}
+	if prop.Priority != nil && *prop.Priority != "" {
+		parts = append(parts, *prop.Priority)
+	}
+	if prop.Due != nil && *prop.Due != "" {
+		parts = append(parts, "due "+*prop.Due)
+	}
+	return "→ " + strings.Join(parts, " · ")
+}
+
+// itemText renders lines 1-3 of an item message: the capture, the proposal (or the question or problem), the reason.
+func (b *Bot) itemText(p store.Proposal) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "**%s**", truncate(oneLine(p.RawContent), maxCapture))
+	if p.TaskAddedAt != nil {
+		fmt.Fprintf(&sb, "  ·  added %s", p.TaskAddedAt.In(b.cfg.Location).Format("2006-01-02"))
+	}
+	prop := parseProposal(p)
+	switch {
+	case prop == nil:
+		if p.Problem != "" {
+			fmt.Fprintf(&sb, "\n❓ %s", truncate(p.Problem, maxReason))
+		}
+	case prop.Action == proposer.ActionUnsure:
+		q := deref(prop.Question)
+		if q == "" {
+			q = "What is this?"
+		}
+		fmt.Fprintf(&sb, "\n❓ %s", truncate(q, maxReason))
+		if p.Problem != "" {
+			fmt.Fprintf(&sb, "\n❓ %s", truncate(p.Problem, maxReason))
+		}
+	default:
+		if p.Problem != "" {
+			fmt.Fprintf(&sb, "\n❓ %s", truncate(p.Problem, maxReason))
+		}
+		fmt.Fprintf(&sb, "\n%s", proposalLine(*prop))
+		if prop.Action == proposer.ActionProject {
+			for _, a := range prop.FirstActions {
+				fmt.Fprintf(&sb, "\n• %s", truncate(oneLine(a), 200))
+			}
+		}
+	}
+	if prop != nil && prop.Reason != "" {
+		fmt.Fprintf(&sb, "\n_%s_", truncate(oneLine(prop.Reason), maxReason))
+	}
+	return truncate(sb.String(), maxItemText)
+}
+
+func btn(label, id string, style discordgo.ButtonStyle) discordgo.Button {
+	return discordgo.Button{Label: label, CustomID: id, Style: style}
+}
+
+func row(cs ...discordgo.MessageComponent) discordgo.MessageComponent {
+	return discordgo.ActionsRow{Components: cs}
+}
+
+// buttonOpts picks the button set of an item message.
+type buttonOpts struct {
+	Retry     bool       // the last apply failed: a Retry button leads
+	RetryKind apply.Kind // what Retry repeats
+	NoApply   bool       // the apply was refused: no ✅ button
+}
+
+// itemButtons returns the item's buttons.
+func itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
+	var cs []discordgo.MessageComponent
+	prop := parseProposal(p)
+	switch {
+	case o.Retry:
+		cs = append(cs, btn("🔁 Retry", retryID(p.ID, o.RetryKind), discordgo.PrimaryButton))
+	case !o.NoApply && oneTap(p, prop):
+		label := "✅ Apply"
+		if prop.Action == proposer.ActionDoNow {
+			label = "✅ Done it"
+		}
+		cs = append(cs, btn(label, customID(verbApply, p.ID), discordgo.SuccessButton))
+	}
+	cs = append(cs,
+		btn("✏️ Discuss", customID(verbDiscuss, p.ID), discordgo.SecondaryButton),
+		btn("💤 Someday", customID(verbSomeday, p.ID), discordgo.SecondaryButton),
+		btn("🗑 Trash", customID(verbTrash, p.ID), discordgo.DangerButton),
+	)
+	return []discordgo.MessageComponent{row(cs...)}
+}
+
+// stepsLine renders per-step status: "move ✅, update ❌ (HTTP 503)".
+func stepsLine(steps []apply.StepResult) string {
+	parts := make([]string, 0, len(steps))
+	for _, s := range steps {
+		switch s.Status {
+		case store.StepOK:
+			parts = append(parts, s.Step+" ✅")
+		case store.StepDryRun:
+			parts = append(parts, s.Step+" 🧪")
+		default:
+			e := ""
+			if s.Error != "" {
+				e = " (" + truncate(oneLine(s.Error), maxStepErr) + ")"
+			}
+			parts = append(parts, s.Step+" ❌"+e)
+		}
+	}
+	return truncate(strings.Join(parts, ", "), maxSteps)
+}
+
+func kindLabel(k apply.Kind) string {
+	switch k {
+	case apply.KindSomeday:
+		return "💤 Someday"
+	case apply.KindTrash:
+		return "🗑 Trash"
+	}
+	return ""
+}
+
+// resultLines renders what an apply did, below the item text. ok is false for results that edit nothing.
+func resultLines(res apply.Result, kind apply.Kind) string {
+	var lines []string
+	if len(res.Steps) > 0 {
+		lines = append(lines, stepsLine(res.Steps))
+	}
+	switch res.Status {
+	case apply.StatusApplied:
+		if res.DryRun {
+			names := make([]string, len(res.Steps))
+			for i, s := range res.Steps {
+				names[i] = s.Step
+			}
+			lines = append(lines, "🧪 dry-run: would "+strings.Join(names, ", "))
+		} else if k := kindLabel(kind); k != "" {
+			lines = append(lines, "✅ applied · "+k)
+		} else {
+			lines = append(lines, "✅ applied")
+		}
+	case apply.StatusFailed:
+		lines = append(lines, "❌ failed — tap Retry")
+	case apply.StatusRefused:
+		lines = append(lines, "❓ "+truncate(res.Problem, maxReason))
+	case apply.StatusGone:
+		lines = append(lines, "🫥 gone — completed or deleted in Todoist")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// compose joins text blocks and cuts the result to Discord's message limit.
+func compose(blocks ...string) string {
+	var keep []string
+	for _, b := range blocks {
+		if b != "" {
+			keep = append(keep, b)
+		}
+	}
+	return truncate(strings.Join(keep, "\n"), maxMessage)
+}

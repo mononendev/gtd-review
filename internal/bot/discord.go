@@ -1,0 +1,83 @@
+package bot
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+)
+
+// Discord is every discordgo call the bot makes. *discordgo.Session implements it; tests use a fake.
+type Discord interface {
+	ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	ChannelMessageEditComplex(m *discordgo.MessageEdit, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	ThreadStartComplex(channelID string, data *discordgo.ThreadStart, options ...discordgo.RequestOption) (*discordgo.Channel, error)
+	InteractionRespond(interaction *discordgo.Interaction, resp *discordgo.InteractionResponse, options ...discordgo.RequestOption) error
+	FollowupMessageCreate(interaction *discordgo.Interaction, wait bool, data *discordgo.WebhookParams, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	Channel(channelID string, options ...discordgo.RequestOption) (*discordgo.Channel, error)
+	ApplicationCommandBulkOverwrite(appID string, guildID string, commands []*discordgo.ApplicationCommand, options ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error)
+}
+
+var _ Discord = (*discordgo.Session)(nil)
+
+// Custom ID verbs. A custom ID is "<verb>:<id>" where id is a proposal ID, or a review ID for the review-level verbs.
+const (
+	verbApply     = "apply"
+	verbDiscuss   = "discuss"
+	verbSomeday   = "someday"
+	verbTrash     = "trash"
+	verbRetry     = "retry"
+	verbApplyAll  = "applyall"
+	verbNextPhase = "nextphase" // step 8
+	verbDone      = "done"
+)
+
+// customID builds "<verb>:<id>" plus optional ":<extra>" segments.
+func customID(verb string, id int64, extra ...string) string {
+	return strings.Join(append([]string{verb, strconv.FormatInt(id, 10)}, extra...), ":")
+}
+
+// parseID splits a custom ID. extra is everything after the second colon.
+func parseID(s string) (verb string, id int64, extra string, err error) {
+	parts := strings.SplitN(s, ":", 3)
+	if len(parts) < 2 {
+		return "", 0, "", fmt.Errorf("malformed custom id %q", s)
+	}
+	id, err = strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return "", 0, "", fmt.Errorf("malformed custom id %q", s)
+	}
+	if len(parts) == 3 {
+		extra = parts[2]
+	}
+	return parts[0], id, extra, nil
+}
+
+// retryID encodes the kind of the failed apply so a Retry repeats it (a failed 💤 retries as 💤, not as the
+// proposal's own action). KindApply is the default and is left out.
+func retryID(proposalID int64, kind apply.Kind) string {
+	if kind == apply.KindApply || kind == "" {
+		return customID(verbRetry, proposalID)
+	}
+	return customID(verbRetry, proposalID, string(kind))
+}
+
+// Slash commands registered in the guild.
+const (
+	cmdReview       = "review"
+	cmdReviewStatus = "review-status"
+)
+
+func commands() []*discordgo.ApplicationCommand {
+	return []*discordgo.ApplicationCommand{
+		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
+		{Name: cmdReviewStatus, Description: "Show the open review"},
+	}
+}
+
+func threadLink(guildID, threadID string) string {
+	return fmt.Sprintf("https://discord.com/channels/%s/%s", guildID, threadID)
+}

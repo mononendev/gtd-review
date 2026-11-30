@@ -1,0 +1,321 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
+	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
+)
+
+// lookupFailed answers a failed lookup behind a button: ErrNotFound is a button for a row that is gone, anything
+// else is a fault, which is logged and shown.
+func (b *Bot) lookupFailed(i *discordgo.Interaction, what string, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		b.followup(i, "I do not know that "+what+" any more.")
+		return
+	}
+	b.log.Error("bot: look up "+what, "err", err)
+	b.followup(i, "Internal error: "+err.Error())
+}
+
+// open reports whether an item still takes taps and corrections.
+func open(status string) bool { return status == store.StatusProposed || status == store.StatusFailed }
+
+// onApply handles ✅, 💤, 🗑 and Retry for one item.
+func (b *Bot) onApply(ctx context.Context, i *discordgo.Interaction, proposalID int64, kind apply.Kind, retry bool) {
+	p, err := b.st.GetProposal(ctx, proposalID)
+	if err != nil {
+		b.lookupFailed(i, "item", err)
+		return
+	}
+	defer b.lockReview(p.ReviewID)()
+	res, err := b.applyLocked(ctx, apply.Request{ProposalID: proposalID, Kind: kind, Retry: retry})
+	if err != nil {
+		b.log.Error("bot: apply", "proposal_id", proposalID, "kind", kind, "err", err)
+		b.followup(i, "Internal error while applying: "+err.Error())
+	}
+	if res.Status == apply.StatusDuplicate {
+		return
+	}
+	rev, err := b.st.GetReview(ctx, p.ReviewID)
+	if err != nil {
+		b.log.Error("bot: get review", "review_id", p.ReviewID, "err", err)
+		return
+	}
+	b.refreshHeader(ctx, rev)
+}
+
+// applyLocked runs one apply and shows the result on the item's message. The caller holds the review lock and
+// refreshes the header. The error is an infrastructure fault.
+func (b *Bot) applyLocked(ctx context.Context, req apply.Request) (apply.Result, error) {
+	res, err := b.ap.Apply(ctx, req)
+	if err != nil {
+		return res, err
+	}
+	if res.Status == apply.StatusDuplicate {
+		return res, nil
+	}
+	p, err := b.st.GetProposal(ctx, req.ProposalID)
+	if err != nil {
+		return res, err
+	}
+	rev, err := b.st.GetReview(ctx, p.ReviewID)
+	if err != nil {
+		return res, err
+	}
+	thread := rev.DiscordThreadID
+	if (res.Status == apply.StatusApplied || res.Status == apply.StatusGone) &&
+		rev.DiscussProposalID != nil && *rev.DiscussProposalID == p.ID {
+		// The item is finished: a pending Discuss must not swallow the next message.
+		if err := b.st.SetDiscussProposal(ctx, rev.ID, nil); err != nil {
+			b.log.Warn("bot: clear discuss", "err", err)
+		}
+	}
+	switch res.Status {
+	case apply.StatusApplied:
+		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
+	case apply.StatusFailed:
+		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
+			itemButtons(p, buttonOpts{Retry: true, RetryKind: req.Kind}))
+	case apply.StatusRefused:
+		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
+			itemButtons(p, buttonOpts{NoApply: true}))
+	case apply.StatusGone:
+		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
+	case apply.StatusStale:
+		return res, b.restale(ctx, rev, p, res)
+	default:
+		return res, fmt.Errorf("apply returned unknown status %q", res.Status)
+	}
+	return res, nil
+}
+
+// restale proposes again for a task that changed in Todoist and replaces the item's message.
+func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
+	if res.Task == nil {
+		return errors.New("apply reported a stale item without the fresh task")
+	}
+	fp := todoist.Fingerprint(*res.Task)
+	raw, problem := b.reproposal(ctx, *res.Task)
+	// The write must complete even when the bot is shutting down, or the row stays applying.
+	bg := context.WithoutCancel(ctx)
+	np, err := b.st.MarkStale(bg, old.ID, fp, raw, problem)
+	if err != nil {
+		// Leave the item retryable instead of stuck in applying.
+		if ferr := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); ferr != nil {
+			b.log.Error("bot: release stale item", "proposal_id", old.ID, "err", ferr)
+		}
+		return fmt.Errorf("mark stale: %w", err)
+	}
+	if turns, terr := b.st.Turns(bg, np.ID); terr != nil {
+		b.log.Warn("bot: read turns", "proposal_id", np.ID, "err", terr)
+	} else if len(turns) > 0 && len(raw) > 0 {
+		// The conversation must end with the proposal now on screen.
+		if err := b.st.AddTurn(bg, np.ID, "assistant", string(raw)); err != nil {
+			b.log.Warn("bot: add turn", "proposal_id", np.ID, "err", err)
+		}
+	}
+	b.edit(rev.DiscordThreadID, np.DiscordMessageID, compose("🔄 changed in Todoist, re-proposed", b.itemText(np)),
+		itemButtons(np, buttonOpts{}))
+	return nil
+}
+
+// reproposal asks the proposer about a changed task. A failure becomes a problem on a proposal-less row, so the
+// stale row is still replaced and Alex can discuss or trash it.
+func (b *Bot) reproposal(ctx context.Context, t todoist.Task) (json.RawMessage, string) {
+	it, err := b.rv.Item(ctx, t)
+	if err != nil {
+		return nil, "could not re-propose: " + err.Error()
+	}
+	rc, err := b.rv.LoadContext(ctx)
+	if err != nil {
+		return nil, "could not re-propose: " + err.Error()
+	}
+	prop, problem, err := b.rv.ProposeItem(ctx, rc, it, rc.NewRuleState())
+	if err != nil {
+		return nil, "proposer error: " + err.Error()
+	}
+	raw, err := json.Marshal(prop)
+	if err != nil {
+		return nil, "could not re-propose: " + err.Error()
+	}
+	return raw, problem
+}
+
+// onDiscuss arms the review so that the next non-reply message revises this item.
+func (b *Bot) onDiscuss(ctx context.Context, i *discordgo.Interaction, proposalID int64) {
+	p, err := b.st.GetProposal(ctx, proposalID)
+	if err != nil {
+		b.lookupFailed(i, "item", err)
+		return
+	}
+	defer b.lockReview(p.ReviewID)()
+	p, err = b.st.GetProposal(ctx, proposalID)
+	if err != nil {
+		b.lookupFailed(i, "item", err)
+		return
+	}
+	if !open(p.Status) {
+		b.followup(i, "That item is already "+p.Status+".")
+		return
+	}
+	if err := b.st.SetDiscussProposal(ctx, p.ReviewID, &p.ID); err != nil {
+		b.log.Error("bot: set discuss proposal", "err", err)
+		b.followup(i, "Could not start the discussion: "+err.Error())
+		return
+	}
+	b.followup(i, discussPrompt)
+}
+
+// onApplyAll applies every eligible item of the review, one after the other. A failure does not stop the rest.
+func (b *Bot) onApplyAll(ctx context.Context, i *discordgo.Interaction, reviewID int64) {
+	defer b.lockReview(reviewID)()
+	rev, err := b.st.GetReview(ctx, reviewID)
+	if err != nil {
+		b.lookupFailed(i, "review", err)
+		return
+	}
+	if rev.EndedAt != nil {
+		b.followup(i, "That review is closed.")
+		return
+	}
+	props, err := b.st.ProposalsByReview(ctx, reviewID)
+	if err != nil {
+		b.log.Error("bot: list proposals", "err", err)
+		b.followup(i, "Could not list the items: "+err.Error())
+		return
+	}
+	counts := map[apply.Status]int{}
+	faults := 0
+	for _, p := range props {
+		if !eligibleForApplyAll(p, parseProposal(p)) {
+			continue
+		}
+		res, err := b.applyLocked(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+		if err != nil {
+			b.log.Error("bot: apply all", "proposal_id", p.ID, "err", err)
+			faults++
+			continue
+		}
+		counts[res.Status]++
+	}
+	b.refreshHeader(ctx, rev)
+	msg := fmt.Sprintf("Apply all: %d applied", counts[apply.StatusApplied])
+	for _, s := range []apply.Status{apply.StatusFailed, apply.StatusStale, apply.StatusGone, apply.StatusRefused} {
+		if counts[s] > 0 {
+			msg += fmt.Sprintf(", %d %s", counts[s], s)
+		}
+	}
+	if faults > 0 {
+		msg += fmt.Sprintf(", %d internal errors (see the log)", faults)
+	}
+	b.followup(i, msg)
+}
+
+// onDone closes the review. Open items lose their buttons and say "left in Inbox".
+func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int64) {
+	defer b.lockReview(reviewID)()
+	left, err := b.st.CloseReview(ctx, reviewID, store.EndDone)
+	if errors.Is(err, store.ErrNotFound) {
+		b.followup(i, "That review is already closed.")
+		return
+	}
+	if err != nil {
+		b.log.Error("bot: close review", "err", err)
+		b.followup(i, "Could not close the review: "+err.Error())
+		return
+	}
+	rev, err := b.st.GetReview(ctx, reviewID)
+	if err != nil {
+		b.log.Error("bot: get review", "err", err)
+		return
+	}
+	for _, p := range left {
+		b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), "_left in Inbox_"), nil)
+	}
+	b.refreshHeader(ctx, rev)
+}
+
+// revise sends a correction for one item to the proposer and edits the item's message in place. The caller holds the
+// review lock. Both turns are stored only after the proposer answered, so a failed call leaves no half conversation.
+func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
+	p, err := b.st.GetProposal(ctx, proposalID)
+	if err != nil {
+		return err
+	}
+	if !open(p.Status) {
+		return fmt.Errorf("the item is already %s", p.Status)
+	}
+	task, err := b.todo.GetTask(ctx, p.TodoistTaskID)
+	if err != nil {
+		return fmt.Errorf("fetch the task: %w", err)
+	}
+	it, err := b.rv.Item(ctx, task)
+	if err != nil {
+		return err
+	}
+	rc, err := b.rv.LoadContext(ctx)
+	if err != nil {
+		return err
+	}
+	turns, err := b.st.Turns(ctx, proposalID)
+	if err != nil {
+		return err
+	}
+	var history []proposer.Turn
+	var seed *proposer.Turn
+	if len(turns) == 0 {
+		// The conversation starts with the proposal on screen, as the assistant's turn.
+		if cur := parseProposal(p); cur != nil {
+			t, err := proposer.AssistantTurn(*cur)
+			if err != nil {
+				return err
+			}
+			seed = &t
+			history = append(history, t)
+		}
+	}
+	for _, t := range turns {
+		history = append(history, proposer.Turn{Role: t.Role, Content: t.Content})
+	}
+	prop, problem, err := b.rv.ReviseItem(ctx, rc, it, history, text, rc.NewRuleState())
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(prop)
+	if err != nil {
+		return err
+	}
+	if err := b.st.UpdateProposal(ctx, proposalID, raw, problem); err != nil {
+		return err
+	}
+	if seed != nil {
+		if err := b.st.AddTurn(ctx, proposalID, seed.Role, seed.Content); err != nil {
+			return err
+		}
+	}
+	if err := b.st.AddTurn(ctx, proposalID, "user", text); err != nil {
+		return err
+	}
+	if err := b.st.AddTurn(ctx, proposalID, "assistant", string(raw)); err != nil {
+		return err
+	}
+	p, err = b.st.GetProposal(ctx, proposalID)
+	if err != nil {
+		return err
+	}
+	rev, err := b.st.GetReview(ctx, p.ReviewID)
+	if err != nil {
+		return err
+	}
+	b.edit(rev.DiscordThreadID, p.DiscordMessageID, b.itemText(p), itemButtons(p, buttonOpts{}))
+	b.refreshHeader(ctx, rev)
+	return nil
+}

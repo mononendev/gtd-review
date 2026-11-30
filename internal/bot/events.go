@@ -1,0 +1,229 @@
+package bot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/store"
+)
+
+const discussPrompt = "Send your correction as your next message in this thread."
+
+const freeTextHint = "Reply to an item message (or tap ✏️ Discuss first) so I know which item you mean."
+
+func interactionUser(i *discordgo.Interaction) string {
+	switch {
+	case i.Member != nil && i.Member.User != nil:
+		return i.Member.User.ID
+	case i.User != nil:
+		return i.User.ID
+	}
+	return ""
+}
+
+// HandleInteraction acknowledges the interaction within Discord's 3-second window, then does the work in a goroutine.
+// Interactions from any user other than the configured one get no response and a warning in the log.
+func (b *Bot) HandleInteraction(e *discordgo.InteractionCreate) {
+	i := e.Interaction
+	if uid := interactionUser(i); uid != b.cfg.UserID {
+		b.log.Warn("bot: ignoring interaction from another user", "user_id", uid, "type", i.Type.String())
+		return
+	}
+	switch i.Type {
+	case discordgo.InteractionApplicationCommand:
+		name := i.ApplicationCommandData().Name
+		if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, discordgo.MessageFlagsEphemeral) {
+			return
+		}
+		b.spawn(func(ctx context.Context) { b.onCommand(ctx, i, name) })
+	case discordgo.InteractionMessageComponent:
+		id := i.MessageComponentData().CustomID
+		if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate, 0) {
+			return
+		}
+		b.spawn(func(ctx context.Context) { b.onComponent(ctx, i, id) })
+	default:
+		b.log.Warn("bot: unsupported interaction type", "type", i.Type.String())
+	}
+}
+
+func (b *Bot) ack(i *discordgo.Interaction, t discordgo.InteractionResponseType, flags discordgo.MessageFlags) bool {
+	resp := &discordgo.InteractionResponse{Type: t}
+	if flags != 0 {
+		resp.Data = &discordgo.InteractionResponseData{Flags: flags}
+	}
+	if err := b.dc.InteractionRespond(i, resp); err != nil {
+		b.log.Error("bot: acknowledge interaction", "err", err)
+		return false
+	}
+	return true
+}
+
+// followup sends an ephemeral message that only the user sees.
+func (b *Bot) followup(i *discordgo.Interaction, content string) {
+	if _, err := b.dc.FollowupMessageCreate(i, true, &discordgo.WebhookParams{
+		Content: truncate(content, maxMessage), Flags: discordgo.MessageFlagsEphemeral,
+	}); err != nil {
+		b.log.Warn("bot: follow-up", "err", err)
+	}
+}
+
+func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name string) {
+	switch name {
+	case cmdReview:
+		_, err := b.startReview(ctx, store.KindManual, func(r store.Review) {
+			b.followup(i, "Review started: "+threadLink(b.guildID, r.DiscordThreadID))
+		})
+		switch {
+		case errors.Is(err, store.ErrReviewOpen):
+			if r, ok, oerr := b.st.OpenReview(ctx); oerr == nil && ok {
+				b.followup(i, "A review is already open: "+threadLink(b.guildID, r.DiscordThreadID))
+				return
+			}
+			b.followup(i, "A review is already open.")
+		case err != nil:
+			b.log.Error("bot: review run", "err", err)
+			b.followup(i, "Review failed: "+err.Error())
+		}
+	case cmdReviewStatus:
+		r, ok, err := b.st.OpenReview(ctx)
+		switch {
+		case err != nil:
+			b.followup(i, "Could not read the review: "+err.Error())
+		case !ok:
+			b.followup(i, "No open review")
+		default:
+			n, err := b.st.OpenItemCount(ctx, r.ID)
+			if err != nil {
+				b.log.Error("bot: count open items", "review_id", r.ID, "err", err)
+				b.followup(i, "Could not count the open items: "+err.Error())
+				return
+			}
+			b.followup(i, fmt.Sprintf("Open review: %s · %d open items", threadLink(b.guildID, r.DiscordThreadID), n))
+		}
+	default:
+		b.log.Warn("bot: unknown command", "name", name)
+		b.followup(i, "Unknown command.")
+	}
+}
+
+func (b *Bot) onComponent(ctx context.Context, i *discordgo.Interaction, customIDStr string) {
+	verb, id, extra, err := parseID(customIDStr)
+	if err != nil {
+		b.log.Warn("bot: unknown component", "custom_id", customIDStr)
+		return
+	}
+	switch verb {
+	case verbApply:
+		b.onApply(ctx, i, id, apply.KindApply, false)
+	case verbSomeday:
+		b.onApply(ctx, i, id, apply.KindSomeday, false)
+	case verbTrash:
+		b.onApply(ctx, i, id, apply.KindTrash, false)
+	case verbRetry:
+		kind := apply.KindApply
+		if extra != "" {
+			kind = apply.Kind(extra)
+		}
+		b.onApply(ctx, i, id, kind, true)
+	case verbDiscuss:
+		b.onDiscuss(ctx, i, id)
+	case verbApplyAll:
+		b.onApplyAll(ctx, i, id)
+	case verbDone:
+		b.onDone(ctx, i, id)
+	default:
+		b.log.Warn("bot: unknown component", "custom_id", customIDStr)
+	}
+}
+
+// HandleMessage routes a thread message: a reply to an item message, or the next message after ✏️ Discuss, revises
+// that item. Messages from any user other than the configured one are ignored and logged.
+func (b *Bot) HandleMessage(e *discordgo.MessageCreate) {
+	m := e.Message
+	if m.Author == nil || m.Author.Bot {
+		return
+	}
+	if m.Author.ID != b.cfg.UserID {
+		b.log.Warn("bot: ignoring message from another user", "user_id", m.Author.ID, "channel_id", m.ChannelID)
+		return
+	}
+	if m.Type != discordgo.MessageTypeDefault && m.Type != discordgo.MessageTypeReply {
+		return
+	}
+	if strings.TrimSpace(m.Content) == "" {
+		return
+	}
+	b.spawn(func(ctx context.Context) { b.onMessage(ctx, m) })
+}
+
+func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
+	var p store.Proposal
+	routed := false
+	if m.MessageReference != nil && m.MessageReference.MessageID != "" {
+		var err error
+		p, err = b.st.ProposalByMessage(ctx, m.MessageReference.MessageID)
+		switch {
+		case err == nil:
+			routed = true
+		case !errors.Is(err, store.ErrNotFound):
+			b.log.Error("bot: look up replied message", "err", err)
+			return
+		}
+	}
+	viaDiscuss := false
+	if !routed {
+		rev, ok, err := b.st.OpenReview(ctx)
+		if err != nil {
+			b.log.Error("bot: open review", "err", err)
+			return
+		}
+		if !ok || rev.DiscordThreadID != m.ChannelID {
+			return // not a message in a review thread
+		}
+		id, ok, err := b.st.TakeDiscussProposal(ctx, rev.ID)
+		if err != nil {
+			b.log.Error("bot: take discuss proposal", "err", err)
+			return
+		}
+		if !ok {
+			b.reply(m, freeTextHint)
+			return
+		}
+		if p, err = b.st.GetProposal(ctx, id); err != nil {
+			b.log.Error("bot: discuss proposal", "err", err)
+			return
+		}
+		viaDiscuss = true
+	}
+	unlock := b.lockReview(p.ReviewID)
+	defer unlock()
+	if err := b.revise(ctx, p.ID, m.Content); err != nil {
+		b.log.Error("bot: revise", "proposal_id", p.ID, "err", err)
+		b.reply(m, "Could not revise that item: "+err.Error())
+		if viaDiscuss { // keep Discuss armed so the next message is not lost, unless the item is no longer open
+			cur, gerr := b.st.GetProposal(ctx, p.ID)
+			if gerr == nil && open(cur.Status) {
+				if err := b.st.SetDiscussProposal(ctx, p.ReviewID, &p.ID); err != nil {
+					b.log.Warn("bot: re-arm discuss", "err", err)
+				}
+			} else if gerr != nil {
+				b.log.Warn("bot: re-arm discuss", "err", gerr)
+			}
+		}
+	}
+}
+
+// reply answers m in its own channel.
+func (b *Bot) reply(m *discordgo.Message, content string) {
+	if _, err := b.post(m.ChannelID, content, nil, &discordgo.MessageReference{
+		MessageID: m.ID, ChannelID: m.ChannelID, GuildID: m.GuildID,
+	}); err != nil {
+		b.log.Warn("bot: reply", "err", err)
+	}
+}

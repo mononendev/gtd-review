@@ -1,0 +1,213 @@
+// Package bot is the Discord front end of a review: it posts one message per Inbox item, routes taps and replies,
+// and shows what internal/apply did. It writes to Todoist and the vault only through apply.Applier.
+package bot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
+	"github.com/mononendev/gtd-review/internal/review"
+	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
+)
+
+// Reviewer is the part of *review.Runner the bot uses.
+type Reviewer interface {
+	LoadContext(ctx context.Context) (*review.Context, error)
+	Inbox(ctx context.Context) ([]review.Item, error)
+	Item(ctx context.Context, t todoist.Task) (review.Item, error)
+	ProposeItem(ctx context.Context, c *review.Context, it review.Item, state *proposer.RuleState) (proposer.Proposal, string, error)
+	ReviseItem(ctx context.Context, c *review.Context, it review.Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error)
+}
+
+var _ Reviewer = (*review.Runner)(nil)
+
+// Todo is the part of the Todoist client the bot reads.
+type Todo interface {
+	GetTask(ctx context.Context, id string) (todoist.Task, error)
+	ListTasksByFilter(ctx context.Context, query string) ([]todoist.Task, error)
+}
+
+var _ Todo = todoist.API(nil)
+
+// Config holds the bot's settings.
+type Config struct {
+	UserID    string // the only user the bot listens to
+	ChannelID string // the channel that holds the review threads
+	Location  *time.Location
+	Logger    *slog.Logger
+	Now       func() time.Time
+}
+
+// Bot handles Discord events for one guild and one user.
+type Bot struct {
+	cfg   Config
+	dc    Discord
+	st    *store.Store
+	rv    Reviewer
+	todo  Todo
+	ap    apply.Applier
+	log   *slog.Logger
+	ctx   context.Context
+	wg    sync.WaitGroup
+	mu    sync.Mutex
+	locks map[int64]*sync.Mutex
+
+	guildID string
+	appID   string
+}
+
+// New returns a Bot. Call Setup before events arrive.
+func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap apply.Applier) *Bot {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Location == nil {
+		cfg.Location = time.UTC
+	}
+	return &Bot{cfg: cfg, dc: dc, st: st, rv: rv, todo: todo, ap: ap, log: cfg.Logger,
+		ctx: context.Background(), locks: map[int64]*sync.Mutex{}}
+}
+
+// Setup reads the guild from the review channel and registers the guild commands.
+func (b *Bot) Setup(ctx context.Context, appID string) error {
+	ch, err := b.dc.Channel(b.cfg.ChannelID)
+	if err != nil {
+		return fmt.Errorf("bot: get channel %s: %w", b.cfg.ChannelID, err)
+	}
+	if ch.GuildID == "" {
+		return fmt.Errorf("bot: channel %s is not in a guild", b.cfg.ChannelID)
+	}
+	b.guildID, b.appID = ch.GuildID, appID
+	if _, err := b.dc.ApplicationCommandBulkOverwrite(appID, b.guildID, commands()); err != nil {
+		return fmt.Errorf("bot: register commands: %w", err)
+	}
+	return nil
+}
+
+// Wait blocks until every goroutine started by an event handler has finished.
+func (b *Bot) Wait() { b.wg.Wait() }
+
+// spawn runs fn after the handler has acknowledged the event.
+func (b *Bot) spawn(fn func(ctx context.Context)) {
+	b.wg.Add(1)
+	go func() {
+		defer b.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				b.log.Error("bot: handler panic", "panic", fmt.Sprint(r))
+			}
+		}()
+		fn(b.ctx)
+	}()
+}
+
+// lockReview serializes the work on one review's items.
+func (b *Bot) lockReview(id int64) (unlock func()) {
+	b.mu.Lock()
+	l := b.locks[id]
+	if l == nil {
+		l = &sync.Mutex{}
+		b.locks[id] = l
+	}
+	b.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// edit replaces a message's text and buttons. A nil comps removes the buttons. Failures are logged: the store is
+// already right, and the next edit fixes the message.
+func (b *Bot) edit(channelID, messageID, content string, comps []discordgo.MessageComponent) {
+	if channelID == "" || messageID == "" {
+		return
+	}
+	if comps == nil {
+		comps = []discordgo.MessageComponent{}
+	}
+	content = truncate(content, maxMessage)
+	if _, err := b.dc.ChannelMessageEditComplex(&discordgo.MessageEdit{
+		ID: messageID, Channel: channelID, Content: &content, Components: &comps,
+	}); err != nil {
+		b.log.Warn("bot: edit message", "message_id", messageID, "err", err)
+	}
+}
+
+// post sends a message and returns its ID.
+func (b *Bot) post(channelID, content string, comps []discordgo.MessageComponent, ref *discordgo.MessageReference) (string, error) {
+	m, err := b.dc.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+		Content: truncate(content, maxMessage), Components: comps, Reference: ref,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	})
+	if err != nil {
+		return "", err
+	}
+	return m.ID, nil
+}
+
+// Deps is what Run needs.
+type Deps struct {
+	Config   Config
+	Token    string
+	Store    *store.Store
+	Reviewer Reviewer
+	Todo     Todo
+	Applier  apply.Applier
+}
+
+// Run connects to Discord and serves until ctx is cancelled, then closes the session.
+func Run(ctx context.Context, d Deps) error {
+	s, err := discordgo.New("Bot " + d.Token)
+	if err != nil {
+		return err
+	}
+	s.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentMessageContent
+	b := New(d.Config, s, d.Store, d.Reviewer, d.Todo, d.Applier)
+	// Handlers outlive ctx: on shutdown the gateway closes first, running handlers get time to finish, then they are cancelled.
+	hctx, cancelHandlers := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelHandlers()
+	b.ctx = hctx
+	s.AddHandler(func(_ *discordgo.Session, e *discordgo.InteractionCreate) { b.HandleInteraction(e) })
+	s.AddHandler(func(_ *discordgo.Session, e *discordgo.MessageCreate) { b.HandleMessage(e) })
+	if err := s.Open(); err != nil {
+		return fmt.Errorf("bot: open gateway: %w", err)
+	}
+	closed := false
+	closeSession := func() error {
+		if closed {
+			return nil
+		}
+		closed = true
+		return s.Close()
+	}
+	defer closeSession() //nolint:errcheck
+	if s.State == nil || s.State.User == nil {
+		return errors.New("bot: gateway did not report the bot user")
+	}
+	if err := b.Setup(ctx, s.State.User.ID); err != nil {
+		return err
+	}
+	b.log.Info("bot: ready", "guild_id", b.guildID)
+	<-ctx.Done()
+	closeErr := closeSession() // no new events after this, so Wait cannot race an Add
+	done := make(chan struct{})
+	go func() { b.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		b.log.Warn("bot: handlers still running at shutdown")
+		cancelHandlers()
+		<-done
+	}
+	return closeErr
+}

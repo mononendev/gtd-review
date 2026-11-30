@@ -1,12 +1,20 @@
 package main
 
 import (
-	"errors"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/bot"
 	"github.com/mononendev/gtd-review/internal/config"
 	"github.com/mononendev/gtd-review/internal/db"
+	"github.com/mononendev/gtd-review/internal/proposer"
+	"github.com/mononendev/gtd-review/internal/review"
+	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
+	"github.com/mononendev/gtd-review/internal/vault"
 )
 
 func serveCmd() *cobra.Command {
@@ -19,16 +27,40 @@ func serveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pool, err := db.Open(cmd.Context(), cfg.DB)
+			loc, err := cfg.Location()
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			pool, err := db.Open(ctx, cfg.DB)
 			if err != nil {
 				return err
 			}
 			defer pool.Close()
-			if err := db.Migrate(cmd.Context(), pool); err != nil {
+			if err := db.Migrate(ctx, pool); err != nil {
 				return err
 			}
-			// Step 7 replaces this with the bot and the scheduler.
-			return errors.New("serve: bot not built yet (step 7)")
+			v, err := vault.Open(cfg.VaultPath)
+			if err != nil {
+				return err
+			}
+			st := store.New(pool)
+			todo := todoist.New(cfg.TodoistToken)
+			runner := review.New(todo, v, proposer.NewClaude(cfg.AnthropicAPIKey, cfg.Model), review.Options{})
+			applier := apply.New(apply.Deps{
+				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
+				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc,
+			})
+			// Step 8 adds the scheduler next to the bot.
+			return bot.Run(ctx, bot.Deps{
+				Config:   bot.Config{UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, Location: loc},
+				Token:    cfg.DiscordToken,
+				Store:    st,
+				Reviewer: runner,
+				Todo:     todo,
+				Applier:  applier,
+			})
 		},
 	}
 }
