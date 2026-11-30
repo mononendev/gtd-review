@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -36,9 +37,10 @@ func TestReviewValidatesConfig(t *testing.T) {
 	}
 	t.Setenv("GTD_REVIEW_TODOIST_TOKEN", "t")
 	t.Setenv("GTD_REVIEW_ANTHROPIC_API_KEY", "a")
+	t.Setenv("GTD_REVIEW_VAULT_PATH", filepath.Join(t.TempDir(), "missing"))
 	err = run(t, "review", "--dry-run", "--stdout")
-	if err == nil || err.Error() != "review: proposer not built yet (step 5)" {
-		t.Errorf("got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "vault: open") {
+		t.Errorf("want vault error after config passes, got %v", err)
 	}
 }
 

@@ -1,0 +1,180 @@
+// Package proposer asks an LLM for one proposal per Inbox item and checks what comes back.
+//
+// The model only produces a Proposal. Validate and CheckRules decide whether the bot may show it as appliable;
+// nothing here writes to Todoist or the vault.
+package proposer
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+)
+
+// Action values, mapped to the daily-review skill's branches (note = A/B, someday = C, trash = D, do_now = E,
+// task = F, project = G).
+const (
+	ActionTask    = "task"
+	ActionSomeday = "someday"
+	ActionNote    = "note"
+	ActionTrash   = "trash"
+	ActionDoNow   = "do_now"
+	ActionProject = "project"
+	ActionUnsure  = "unsure"
+)
+
+// Actions lists every action in schema order.
+var Actions = []string{ActionTask, ActionSomeday, ActionNote, ActionTrash, ActionDoNow, ActionProject, ActionUnsure}
+
+// Priorities in Todoist text form (p1 is the most urgent).
+var Priorities = []string{"p1", "p2", "p3", "p4"}
+
+// Note modes.
+const (
+	NoteCreate = "create"
+	NoteAppend = "append"
+)
+
+// Project and label names the rules depend on.
+const (
+	InboxProject   = "Inbox"
+	SomedayProject = "Someday/Maybe"
+	PrintProject   = "3D Printing"
+
+	LabelNext       = "next"
+	LabelWaitingFor = "waiting_for"
+	LabelEn         = "en"
+)
+
+// NotePathPrefix is the only vault folder a proposal may write into.
+const NotePathPrefix = "10-Resources/"
+
+// NoteProposal is a vault note to create or append to.
+type NoteProposal struct {
+	Path  string `json:"path"`
+	Mode  string `json:"mode"`
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
+// Proposal is the only thing the LLM produces. Every key is required in the JSON; null means "not set".
+type Proposal struct {
+	Action       string        `json:"action"`
+	Title        *string       `json:"title"`
+	Project      *string       `json:"project"`
+	Section      *string       `json:"section"`
+	Labels       []string      `json:"labels"`
+	Next         bool          `json:"next"`
+	Priority     *string       `json:"priority"`
+	Due          *string       `json:"due"`
+	Note         *NoteProposal `json:"note"`
+	FirstActions []string      `json:"first_actions"`
+	Question     *string       `json:"question"`
+	Reason       string        `json:"reason"`
+	RelatedNote  *string       `json:"related_note"`
+	PlanDir      *string       `json:"plan_dir"`
+}
+
+// proposalKeys are the JSON keys a response must carry, in schema order.
+var proposalKeys = []string{
+	"action", "title", "project", "section", "labels", "next", "priority", "due", "note",
+	"first_actions", "question", "reason", "related_note", "plan_dir",
+}
+
+// ParseProposal decodes one model response. It rejects unknown keys, missing keys, wrong types and trailing
+// data, and never repairs anything.
+func ParseProposal(raw []byte) (Proposal, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return Proposal{}, fmt.Errorf("proposal is not a JSON object: %w", err)
+	}
+	for _, k := range proposalKeys {
+		if _, ok := keys[k]; !ok {
+			return Proposal{}, fmt.Errorf("proposal is missing key %q", k)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var p Proposal
+	if err := dec.Decode(&p); err != nil {
+		return Proposal{}, fmt.Errorf("proposal does not match the schema: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Proposal{}, fmt.Errorf("proposal has data after the JSON object")
+	}
+	if p.Labels == nil || p.FirstActions == nil {
+		return Proposal{}, fmt.Errorf("proposal labels and first_actions must be arrays")
+	}
+	if p.Note != nil {
+		var note map[string]json.RawMessage
+		if err := json.Unmarshal(keys["note"], &note); err != nil {
+			return Proposal{}, fmt.Errorf("proposal note: %w", err)
+		}
+		for _, k := range []string{"path", "mode", "title", "body"} {
+			if _, ok := note[k]; !ok {
+				return Proposal{}, fmt.Errorf("proposal note is missing key %q", k)
+			}
+		}
+	}
+	return p, nil
+}
+
+// TaskRef names a task in a prompt or a rule check.
+type TaskRef struct {
+	ID         string
+	Content    string
+	WaitingFor bool // the task carries the waiting_for label
+}
+
+// ProjectInfo describes one live Todoist project.
+type ProjectInfo struct {
+	Name         string
+	Sections     []string
+	ExampleTasks []string  // up to 8 open task titles
+	NextHolders  []TaskRef // open tasks that carry the next label
+}
+
+// NoteCandidate is a vault note that may match an item.
+type NoteCandidate struct {
+	Path    string // vault-relative path
+	Excerpt string // first 300 characters
+}
+
+// ProposalInput is the raw item under review.
+type ProposalInput struct {
+	TaskID  string
+	Content string // the task's current content
+	// OriginalCapture is the raw capture text when it differs from Content (the task was edited after capture).
+	OriginalCapture string
+	Description     string
+	Comments        []string
+	AddedAt         time.Time
+	Candidates      []NoteCandidate
+}
+
+// Turn is one message of an item's conversation. Role is "user" or "assistant"; an assistant turn carries the
+// proposal as JSON (see AssistantTurn).
+type Turn struct {
+	Role    string
+	Content string
+}
+
+// AssistantTurn renders a proposal as the assistant turn that a later Revise call expects in its history.
+func AssistantTurn(p Proposal) (Turn, error) {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return Turn{}, err
+	}
+	return Turn{Role: "assistant", Content: string(b)}, nil
+}
+
+// Proposer is the swap point between LLM back ends. The review's PromptContext travels in ctx
+// (see WithPromptContext).
+type Proposer interface {
+	// Propose returns one proposal for one Inbox item. ctx carries the review's prompt context.
+	Propose(ctx context.Context, in ProposalInput) (Proposal, error)
+	// Revise returns a new proposal for the same item after a user message, given the item's conversation so far.
+	Revise(ctx context.Context, in ProposalInput, history []Turn, userMessage string) (Proposal, error)
+}

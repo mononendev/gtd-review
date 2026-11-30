@@ -1,0 +1,119 @@
+package proposer
+
+import "slices"
+
+// DefaultLabels are the context labels a proposal may carry. next, en and @next are never proposal labels.
+var DefaultLabels = []string{"calls", "email", "home", "garage", "errands", "work", LabelWaitingFor}
+
+// ProposalLabels returns the labels a proposal may use: the live labels minus next, en and @next, or
+// DefaultLabels when the live list has none left.
+func ProposalLabels(live []string) []string {
+	var out []string
+	for _, l := range live {
+		if l == LabelNext || l == "@next" || l == LabelEn || slices.Contains(out, l) {
+			continue
+		}
+		out = append(out, l)
+	}
+	if len(out) == 0 {
+		return DefaultLabels
+	}
+	return out
+}
+
+// ProposalProjects returns the project names a proposal may name: every live project except Inbox.
+func ProposalProjects(projects []ProjectInfo) []string {
+	var out []string
+	for _, p := range projects {
+		if p.Name != InboxProject && !slices.Contains(out, p.Name) {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// proposalSections returns the section names of all projects except Inbox, deduplicated, in project order.
+func proposalSections(projects []ProjectInfo) []string {
+	var out []string
+	for _, p := range projects {
+		if p.Name == InboxProject {
+			continue
+		}
+		for _, s := range p.Sections {
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// nullableEnum is a string-or-null schema restricted to values; with no values only null is allowed.
+func nullableEnum(values []string) map[string]any {
+	if len(values) == 0 {
+		return map[string]any{"type": "null"}
+	}
+	enum := make([]any, 0, len(values)+1)
+	for _, v := range values {
+		enum = append(enum, v)
+	}
+	enum = append(enum, nil)
+	return map[string]any{"type": []any{"string", "null"}, "enum": enum}
+}
+
+func nullableString() map[string]any { return map[string]any{"type": []any{"string", "null"}} }
+
+// BuildSchema returns the JSON schema of one Proposal, with project, section, label, and plan_dir enums taken from
+// pc. Every key is required, nullable fields allow null, and no extra keys are allowed. Rules a schema cannot
+// express (item counts, cross-field rules, related_note membership) are enforced by Validate.
+func BuildSchema(pc PromptContext) map[string]any {
+	actions := make([]any, len(Actions))
+	for i, a := range Actions {
+		actions[i] = a
+	}
+	labels := ProposalLabels(pc.Labels)
+	labelEnum := make([]any, len(labels))
+	for i, l := range labels {
+		labelEnum[i] = l
+	}
+	priorities := nullableEnum(Priorities)
+	props := map[string]any{
+		"action":  map[string]any{"type": "string", "enum": actions},
+		"title":   nullableString(),
+		"project": nullableEnum(ProposalProjects(pc.Projects)),
+		"section": nullableEnum(proposalSections(pc.Projects)),
+		"labels": map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "string", "enum": labelEnum},
+		},
+		"next":     map[string]any{"type": "boolean"},
+		"priority": priorities,
+		"due":      nullableString(),
+		"note": map[string]any{
+			"type": []any{"object", "null"},
+			"properties": map[string]any{
+				"path":  map[string]any{"type": "string"},
+				"mode":  map[string]any{"type": "string", "enum": []any{NoteCreate, NoteAppend}},
+				"title": map[string]any{"type": "string"},
+				"body":  map[string]any{"type": "string"},
+			},
+			"required":             []any{"path", "mode", "title", "body"},
+			"additionalProperties": false,
+		},
+		"first_actions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		"question":      nullableString(),
+		"reason":        map[string]any{"type": "string"},
+		"related_note":  nullableString(),
+		"plan_dir":      nullableEnum(pc.PlanDirs),
+	}
+	required := make([]any, len(proposalKeys))
+	for i, k := range proposalKeys {
+		required[i] = k
+	}
+	return map[string]any{
+		"type":                 "object",
+		"properties":           props,
+		"required":             required,
+		"additionalProperties": false,
+	}
+}
