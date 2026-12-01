@@ -300,7 +300,7 @@ func (b *Bot) startPhase2(ctx context.Context, reviewID int64) (started bool, er
 		added := t.AddedAt
 		row := store.Proposal{
 			ReviewID: reviewID, Kind: store.ProposalOverdue, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-			RawContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
+			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
 		}
 		if !added.IsZero() {
 			row.TaskAddedAt = &added
@@ -468,10 +468,7 @@ func coverageButtons(p store.Proposal) []discordgo.MessageComponent {
 
 func (b *Bot) overdueText(p store.Proposal) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "**%s**", truncate(oneLine(p.RawContent), maxCapture))
-	if p.TaskAddedAt != nil {
-		fmt.Fprintf(&sb, "  ·  added %s", p.TaskAddedAt.In(b.cfg.Location).Format("2006-01-02"))
-	}
+	sb.WriteString(b.titleLine(p))
 	if o, ok := parseOverdue(p); ok {
 		parts := []string{"Overdue"}
 		if o.Project != "" {
@@ -627,7 +624,7 @@ func (b *Bot) restalePhase2(ctx context.Context, rev store.Review, old store.Pro
 	if err != nil {
 		return err
 	}
-	np, err := b.st.MarkStale(bg, old.ID, todoist.Fingerprint(*res.Task), raw, "")
+	np, err := b.st.MarkStale(bg, old.ID, todoist.Fingerprint(*res.Task), res.Task.Content, raw, "")
 	if err != nil {
 		if ferr := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); ferr != nil {
 			b.log.Error("bot: release stale item", "proposal_id", old.ID, "err", ferr)

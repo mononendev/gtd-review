@@ -164,12 +164,12 @@ func TestMarkStale(t *testing.T) {
 	if err := s.AddTurn(ctx, p.ID, "user", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	np, err := s.MarkStale(ctx, p.ID, "new", json.RawMessage(`{"action":"note"}`), "why")
+	np, err := s.MarkStale(ctx, p.ID, "new", "fresh title", json.RawMessage(`{"action":"note"}`), "why")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if np.ID == p.ID || np.Status != "proposed" || np.Fingerprint != "new" || np.DiscordMessageID != "m1" ||
-		np.Problem != "why" || np.TodoistTaskID != "t1" || np.ReviewID != r.ID || np.RawContent != "buy milk" {
+		np.Problem != "why" || np.TodoistTaskID != "t1" || np.ReviewID != r.ID || np.RawContent != "buy milk" || np.TaskContent != "fresh title" {
 		t.Fatalf("new row = %+v", np)
 	}
 	var m map[string]string
@@ -195,7 +195,7 @@ func TestMarkStale(t *testing.T) {
 	if n, _ := s.OpenItemCount(ctx, r.ID); n != 1 {
 		t.Errorf("open items = %d, want 1", n)
 	}
-	if _, err := s.MarkStale(ctx, p.ID, "x", nil, ""); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.MarkStale(ctx, p.ID, "x", "", nil, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("MarkStale on stale err = %v", err)
 	}
 	if err := s.MarkGone(ctx, np.ID); err != nil {

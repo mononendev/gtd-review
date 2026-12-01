@@ -15,9 +15,11 @@ import (
 const (
 	maxMessage = 2000
 	maxCapture = 300
-	maxReason  = 600
-	maxStepErr = 160
-	maxSteps   = 400
+	// maxCaptured cuts the original capture shown beside a changed task title.
+	maxCaptured = 120
+	maxReason   = 600
+	maxStepErr  = 160
+	maxSteps    = 400
 	// maxItemText leaves room under Discord's limit for the result lines that compose appends.
 	maxItemText = 1500
 )
@@ -131,6 +133,25 @@ func proposalLine(prop proposer.Proposal) string {
 	return "→ " + strings.Join(parts, " · ")
 }
 
+// titleLine is line 1 of an Inbox or overdue item: the task's current title in bold, then the original capture when the
+// task has since changed, then the date added. Rows from before the task content was stored show the capture alone.
+func (b *Bot) titleLine(p store.Proposal) string {
+	title := p.RawContent
+	capture := ""
+	if tc := strings.TrimSpace(p.TaskContent); tc != "" && tc != strings.TrimSpace(p.RawContent) {
+		title, capture = p.TaskContent, p.RawContent
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "**%s**", truncate(oneLine(title), maxCapture))
+	if capture != "" {
+		fmt.Fprintf(&sb, "  ·  captured as “%s”", truncate(oneLine(capture), maxCaptured))
+	}
+	if p.TaskAddedAt != nil {
+		fmt.Fprintf(&sb, "  ·  added %s", p.TaskAddedAt.In(b.cfg.Location).Format("2006-01-02"))
+	}
+	return sb.String()
+}
+
 // itemText renders lines 1-3 of an item message: the capture, the proposal (or the question or problem), the reason.
 func (b *Bot) itemText(p store.Proposal) string {
 	switch p.Kind {
@@ -142,10 +163,7 @@ func (b *Bot) itemText(p store.Proposal) string {
 		return captureText(p)
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "**%s**", truncate(oneLine(p.RawContent), maxCapture))
-	if p.TaskAddedAt != nil {
-		fmt.Fprintf(&sb, "  ·  added %s", p.TaskAddedAt.In(b.cfg.Location).Format("2006-01-02"))
-	}
+	sb.WriteString(b.titleLine(p))
 	prop := parseProposal(p)
 	switch {
 	case prop == nil:

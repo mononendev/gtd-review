@@ -604,7 +604,7 @@ func TestGuard(t *testing.T) {
 		}
 		eq(t, "writes", len(e.td.writes), 0)
 		// The row is in a state MarkStale accepts.
-		np, err := e.st.MarkStale(context.Background(), p.ID, todoist.Fingerprint(*res.Task), nil, "changed")
+		np, err := e.st.MarkStale(context.Background(), p.ID, todoist.Fingerprint(*res.Task), res.Task.Content, nil, "changed")
 		if err != nil || np.Status != "proposed" || e.status(p.ID) != "stale" {
 			t.Errorf("MarkStale: %+v %v", np, err)
 		}

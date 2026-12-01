@@ -583,13 +583,13 @@ func TestStaleOverdueItemIsShownAgainWithFreshDue(t *testing.T) {
 	e.setupPhase2Data()
 	r := e.startThenFinishInbox()
 	p := e.phase2Item(r.ID, "o-a")
-	fresh := dueTask("o-a", "renew license", "gar", "2026-11-25", day(11, 5))
+	fresh := dueTask("o-a", "renew license early", "gar", "2026-11-25", day(11, 5))
 	e.ap.results[p.ID] = apply.Result{Status: apply.StatusStale, Task: &fresh}
 	e.click(testUser, customID(verbKeep, p.ID))
 	e.bot.Wait()
 
 	m := e.dc.msg(p.DiscordMessageID)
-	contains(t, m.Content, "changed in Todoist, re-proposed", "due 2026-11-25")
+	contains(t, m.Content, "changed in Todoist, re-proposed", "due 2026-11-25", "**renew license early**", "captured as “renew license”")
 	if got := labels(m.Comps); len(got) != 4 {
 		t.Fatalf("buttons = %v", got)
 	}

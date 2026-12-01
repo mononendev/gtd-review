@@ -304,7 +304,10 @@ func TestStaleReproposes(t *testing.T) {
 		t.Fatalf("new row = %+v", np)
 	}
 	m := e.dc.msg(old.DiscordMessageID)
-	contains(t, m.Content, "changed in Todoist, re-proposed", `"Buy oat milk"`)
+	contains(t, m.Content, "changed in Todoist, re-proposed", `"Buy oat milk"`, "**buy oat milk**", "captured as “buy milk”")
+	if np.TaskContent != "buy oat milk" {
+		t.Fatalf("task content = %q", np.TaskContent)
+	}
 	if got := customIDs(m.Comps)[0]; got != customID(verbApply, np.ID) {
 		t.Fatalf("buttons still use the old id: %v", customIDs(m.Comps))
 	}
@@ -677,5 +680,31 @@ func TestTaskWithNoteShowsNoteAndNeedsOwnTap(t *testing.T) {
 	}
 	if !slices.Equal(applied, []int64{ps[1].ID}) {
 		t.Fatalf("apply all applied %v, want only the plain task %v", applied, ps[1].ID)
+	}
+}
+
+func TestItemLineOneShowsCurrentTitleAndCapture(t *testing.T) {
+	e := newEnv(t)
+	added := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	long := strings.Repeat("x", 200)
+	cases := []struct {
+		name string
+		p    store.Proposal
+		want string
+	}{
+		{"same", store.Proposal{RawContent: "gtd test", TaskContent: " gtd test "}, "**gtd test**  ·  added 2026-11-20"},
+		{"old row", store.Proposal{RawContent: "gtd test"}, "**gtd test**  ·  added 2026-11-20"},
+		{"changed", store.Proposal{RawContent: "gtd test stale", TaskContent: "gtd test stale 3"},
+			"**gtd test stale 3**  ·  captured as “gtd test stale”  ·  added 2026-11-20"},
+		{"long capture", store.Proposal{RawContent: long, TaskContent: "short"},
+			"**short**  ·  captured as “" + strings.Repeat("x", 119) + "…”  ·  added 2026-11-20"},
+		{"overdue", store.Proposal{Kind: store.ProposalOverdue, RawContent: "old", TaskContent: "new"},
+			"**new**  ·  captured as “old”  ·  added 2026-11-20"},
+	}
+	for _, c := range cases {
+		c.p.TaskAddedAt = &added
+		if got := strings.SplitN(e.bot.itemText(c.p), "\n", 2)[0]; got != c.want {
+			t.Errorf("%s: line 1 = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

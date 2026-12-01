@@ -206,7 +206,7 @@ func (b *Bot) postItem(ctx context.Context, reviewID int64, threadID string, it 
 	added := it.Task.AddedAt
 	row := store.Proposal{
 		ReviewID: reviewID, Kind: store.ProposalInbox, TodoistTaskID: it.Task.ID, TodoistProjectID: it.Task.ProjectID,
-		RawContent: it.Capture, Fingerprint: it.Fingerprint, Proposal: raw, Problem: problem,
+		RawContent: it.Capture, TaskContent: it.Task.Content, Fingerprint: it.Fingerprint, Proposal: raw, Problem: problem,
 	}
 	if !added.IsZero() {
 		row.TaskAddedAt = &added

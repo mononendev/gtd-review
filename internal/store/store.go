@@ -91,6 +91,8 @@ type Proposal struct {
 	TodoistTaskID    string
 	TodoistProjectID string
 	RawContent       string
+	// TaskContent is the Todoist task's current content; empty on rows from before it was stored.
+	TaskContent      string
 	Fingerprint      string
 	Proposal         json.RawMessage
 	Problem          string
@@ -278,13 +280,13 @@ func (s *Store) SetReviewNudged(ctx context.Context, id int64) error {
 
 // ---- proposals ----
 
-const proposalCols = `id, coalesce(review_id,0), kind, coalesce(todoist_task_id,''), coalesce(todoist_project_id,''), raw_content,
+const proposalCols = `id, coalesce(review_id,0), kind, coalesce(todoist_task_id,''), coalesce(todoist_project_id,''), raw_content, coalesce(task_content,''),
 	coalesce(fingerprint,''), proposal, coalesce(problem,''), status, coalesce(outcome,''),
 	coalesce(discord_message_id,''), task_added_at, created_at, updated_at`
 
 func scanProposal(row pgx.Row) (Proposal, error) {
 	var p Proposal
-	err := row.Scan(&p.ID, &p.ReviewID, &p.Kind, &p.TodoistTaskID, &p.TodoistProjectID, &p.RawContent,
+	err := row.Scan(&p.ID, &p.ReviewID, &p.Kind, &p.TodoistTaskID, &p.TodoistProjectID, &p.RawContent, &p.TaskContent,
 		&p.Fingerprint, &p.Proposal, &p.Problem, &p.Status, &p.Outcome, &p.DiscordMessageID, &p.TaskAddedAt, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
@@ -335,10 +337,10 @@ func (s *Store) InsertProposal(ctx context.Context, p Proposal) (Proposal, error
 		p.Status = StatusProposed
 	}
 	return scanProposal(s.pool.QueryRow(ctx, `insert into proposals
-		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning `+proposalCols,
+		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at, task_content)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning `+proposalCols,
 		nullID(p.ReviewID), p.Kind, nullText(p.TodoistTaskID), nullText(p.TodoistProjectID), p.RawContent, nullText(p.Fingerprint),
-		nullJSON(p.Proposal), nullText(p.Problem), p.Status, nullText(p.Outcome), nullText(p.DiscordMessageID), p.TaskAddedAt))
+		nullJSON(p.Proposal), nullText(p.Problem), p.Status, nullText(p.Outcome), nullText(p.DiscordMessageID), p.TaskAddedAt, nullText(p.TaskContent)))
 }
 
 // GetProposal returns one proposal or ErrNotFound.
@@ -422,9 +424,9 @@ func (s *Store) FinishApply(ctx context.Context, id int64, status, outcome strin
 }
 
 // MarkStale marks an in-flight item stale and inserts a new proposed row for the changed task with the same review,
-// kind, task, raw content, task_added_at and Discord message. The new row carries newProposal and problem. The
+// kind, task, raw content, task_added_at and Discord message. The new row carries newTaskContent, newProposal and problem. The
 // review's discuss pointer and the item's turns move to the new row. It returns the new row.
-func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint string, newProposal json.RawMessage, problem string) (Proposal, error) {
+func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTaskContent string, newProposal json.RawMessage, problem string) (Proposal, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Proposal{}, err
@@ -436,10 +438,10 @@ func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint string, 
 		return Proposal{}, err
 	}
 	np, err := scanProposal(tx.QueryRow(ctx, `insert into proposals
-		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning `+proposalCols,
+		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at, task_content)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning `+proposalCols,
 		nullID(old.ReviewID), old.Kind, nullText(old.TodoistTaskID), nullText(old.TodoistProjectID), old.RawContent,
-		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt))
+		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt, nullText(newTaskContent)))
 	if err != nil {
 		return Proposal{}, err
 	}

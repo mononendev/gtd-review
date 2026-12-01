@@ -126,7 +126,7 @@ func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal,
 	raw, problem := b.reproposal(ctx, *res.Task)
 	// The write must complete even when the bot is shutting down, or the row stays applying.
 	bg := context.WithoutCancel(ctx)
-	np, err := b.st.MarkStale(bg, old.ID, fp, raw, problem)
+	np, err := b.st.MarkStale(bg, old.ID, fp, res.Task.Content, raw, problem)
 	if err != nil {
 		// Leave the item retryable instead of stuck in applying.
 		if ferr := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); ferr != nil {
