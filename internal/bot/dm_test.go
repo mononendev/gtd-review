@@ -121,9 +121,10 @@ func TestDMReviewPostsHeaderAndItemsInTheDM(t *testing.T) {
 			t.Errorf("item %d message = %s", i, p.DiscordMessageID)
 		}
 	}
-	// the header keeps a title line when it is refreshed with live counts
+	// the header keeps a title line when it is refreshed with live counts. The refresh dates the title from the
+	// stored start time (the real clock), not the env's fixed clock, so the expected title comes from the row.
 	h := e.dc.msg(r.HeaderMessageID)
-	contains(t, h.Content, "📥 Review — Mon 30 Nov\n", "**Inbox review** · 2 items")
+	contains(t, h.Content, e.bot.reviewTitle(r.Kind, r.StartedAt)+"\n", "**Inbox review** · 2 items")
 	if got := labels(h.Comps); !slices.Equal(got, []string{"✅ Apply all confident (1)", "Next phase", "Done"}) {
 		t.Fatalf("header buttons = %v", got)
 	}

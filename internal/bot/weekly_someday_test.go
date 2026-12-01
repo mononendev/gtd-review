@@ -175,7 +175,7 @@ func TestDoneWithListAndKeepOnStaleRowsFinishPhase(t *testing.T) {
 	if n, _ := e.st.OpenItemCount(t.Context(), r.ID); n != 0 {
 		t.Fatalf("open items = %d", n)
 	}
-	if e.phase(r.ID) != 3 {
+	if e.phase(r.ID) != 6 {
 		t.Fatalf("phase = %d", e.phase(r.ID))
 	}
 	contains(t, e.dc.msg(lists[0].DiscordMessageID).Content, "✔ done")

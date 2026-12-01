@@ -247,6 +247,10 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 					return
 				}
 			}
+			if inReview && rev.Kind == store.KindWeekly && rev.Phase == 6 {
+				b.brainDump(ctx, rev, m) // phase 6: every line is an Inbox task, no tap
+				return
+			}
 			b.captureMessage(ctx, m)
 			return
 		}
