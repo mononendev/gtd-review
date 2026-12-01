@@ -284,6 +284,11 @@ type fakeReviewer struct {
 	capErr      error
 	revisePanic bool
 	captured    []string
+	// weekly review: the daily-notes scan result and the vault note index.
+	scan      []proposer.ScannedAction
+	scanPaths []string
+	scanErr   error
+	noteIndex []string
 }
 
 func (r *fakeReviewer) Capture(_ context.Context, text string) (review.Item, error) {
@@ -305,6 +310,18 @@ func (r *fakeReviewer) Inbox(context.Context) ([]review.Item, error) { return r.
 func (r *fakeReviewer) Item(_ context.Context, t todoist.Task) (review.Item, error) {
 	return review.Item{Task: t, Capture: t.Content, Fingerprint: todoist.Fingerprint(t)}, nil
 }
+
+func (r *fakeReviewer) ActivationItem(ctx context.Context, t todoist.Task) (review.Item, error) {
+	it, err := r.Item(ctx, t)
+	it.Input.Source = proposer.SourceActivate
+	return it, err
+}
+
+func (r *fakeReviewer) ScanDailyNotes(context.Context) ([]proposer.ScannedAction, []string, error) {
+	return r.scan, r.scanPaths, r.scanErr
+}
+
+func (r *fakeReviewer) NoteIndex() []string { return r.noteIndex }
 
 func (r *fakeReviewer) ProposeItem(_ context.Context, c *review.Context, it review.Item, _ *proposer.RuleState) (proposer.Proposal, string, error) {
 	r.mu.Lock()

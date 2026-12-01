@@ -27,6 +27,9 @@ type Reviewer interface {
 	Capture(ctx context.Context, text string) (review.Item, error)
 	ProposeItem(ctx context.Context, c *review.Context, it review.Item, state *proposer.RuleState) (proposer.Proposal, string, error)
 	ReviseItem(ctx context.Context, c *review.Context, it review.Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error)
+	ActivationItem(ctx context.Context, t todoist.Task) (review.Item, error)
+	ScanDailyNotes(ctx context.Context) ([]proposer.ScannedAction, []string, error)
+	NoteIndex() []string
 }
 
 var _ Reviewer = (*review.Runner)(nil)

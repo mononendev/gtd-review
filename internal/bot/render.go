@@ -296,6 +296,14 @@ func kindLabel(k apply.Kind) string {
 		return "📅 Reschedule"
 	case apply.KindSetNext:
 		return "🎯 Next set"
+	case apply.KindResolve:
+		return "✅ Resolved"
+	case apply.KindFollowUp:
+		return "➡ Follow-up created"
+	case apply.KindToInbox:
+		return "📥 To Inbox"
+	case apply.KindKeepNext:
+		return "🎯 Next kept"
 	}
 	return ""
 }
