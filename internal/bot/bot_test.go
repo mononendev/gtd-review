@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -680,6 +681,37 @@ func TestTaskWithNoteShowsNoteAndNeedsOwnTap(t *testing.T) {
 	}
 	if !slices.Equal(applied, []int64{ps[1].ID}) {
 		t.Fatalf("apply all applied %v, want only the plain task %v", applied, ps[1].ID)
+	}
+}
+
+func TestApplyAllLeavesWeeklyPhaseRowsAlone(t *testing.T) {
+	e := newEnv(t)
+	e.addItem("t1", "a", taskProp("A"), "")
+	r := e.start()
+	raw, err := json.Marshal(taskProp("Activate me"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := e.st.InsertProposal(t.Context(), store.Proposal{
+		ReviewID: r.ID, Kind: store.ProposalSomedayActivate, TodoistTaskID: "sd1", TodoistProjectID: "sd",
+		RawContent: "maybe", Proposal: raw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !oneTap(act, parseProposal(act)) {
+		t.Fatal("fixture row is not a confident one-tap row")
+	}
+	inbox := e.proposals(r.ID)[0]
+
+	e.click(testUser, customID(verbApplyAll, r.ID))
+	e.bot.Wait()
+	var applied []int64
+	for _, q := range e.ap.requests() {
+		applied = append(applied, q.ProposalID)
+	}
+	if !slices.Equal(applied, []int64{inbox.ID}) {
+		t.Fatalf("apply all applied %v, want only the inbox row %v", applied, inbox.ID)
 	}
 }
 

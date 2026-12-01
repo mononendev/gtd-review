@@ -74,9 +74,10 @@ func oneTap(p store.Proposal, prop *proposer.Proposal) bool {
 	return false
 }
 
-// eligibleForApplyAll: task, note or someday, no problem, still proposed. trash and do_now always need their own tap.
+// eligibleForApplyAll: an Inbox row with a task, note or someday, no problem, still proposed. trash and do_now always
+// need their own tap, and so does every row of the weekly phases.
 func eligibleForApplyAll(p store.Proposal, prop *proposer.Proposal) bool {
-	if p.Status != store.StatusProposed || !oneTap(p, prop) {
+	if p.Kind != store.ProposalInbox || p.Status != store.StatusProposed || !oneTap(p, prop) {
 		return false
 	}
 	switch prop.Action {

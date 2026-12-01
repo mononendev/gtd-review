@@ -1251,7 +1251,8 @@ func TestKeepNext(t *testing.T) {
 	e.td.tasks["h1"] = todoist.Task{ID: "h1", ProjectID: "pSoft", Labels: []string{"next", "work", "en"}}
 	e.td.tasks["h2"] = todoist.Task{ID: "h2", ProjectID: "pSoft", Labels: []string{"@next"}}
 	e.td.tasks["o"] = todoist.Task{ID: "o", ProjectID: "pSoft", Labels: []string{"work"}}
-	p := e.addRow(store.ProposalNextMultiple, &k, "", "Project Software has 3 next actions", nil)
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "Project Software has 3 next actions",
+		map[string]any{"holders": []string{"k", "h1", "h2"}})
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
 	eq(t, "status", res.Status, apply.StatusApplied)
 	eq(t, "outcome", res.Outcome, "next_set")
@@ -1267,7 +1268,7 @@ func TestKeepNextHolderLostNextSkipped(t *testing.T) {
 	e := newEnv(t)
 	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
 	e.td.tasks["h"] = todoist.Task{ID: "h", ProjectID: "pSoft", Labels: []string{"next"}}
-	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", nil)
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", map[string]any{"holders": []string{"k", "h"}})
 	// GetTask 1 is the keeper fetch; GetTask 2 is the holder step's own re-read. The holder loses next in between.
 	gets := 0
 	e.td.onGet = func() {
@@ -1284,14 +1285,42 @@ func TestKeepNextHolderLostNextSkipped(t *testing.T) {
 	eq(t, "writes", len(e.td.writes), 0)
 }
 
-func TestKeepNextNoHolders(t *testing.T) {
+// A next holder the sweep did not count (a Clients customer-build subtask) keeps next.
+func TestKeepNextLeavesHoldersTheSweepDidNotCount(t *testing.T) {
 	e := newEnv(t)
 	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
-	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", nil)
+	e.td.tasks["h1"] = todoist.Task{ID: "h1", ProjectID: "pSoft", Labels: []string{"next"}}
+	e.td.tasks["m3"] = todoist.Task{ID: "m3", ProjectID: "pSoft", ParentID: "h1", Labels: []string{"next"}}
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", map[string]any{"holders": []string{"h1", "k"}})
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
 	eq(t, "status", res.Status, apply.StatusApplied)
-	eq(t, "steps", len(res.Steps), 0)
-	eq(t, "row", e.status(p.ID), "applied")
+	eq(t, "steps", stepNames(res), "update:ok")
+	eq(t, "h1", len(e.td.tasks["h1"].Labels), 0)
+	eq(t, "m3", e.td.tasks["m3"].Labels, []string{"next"})
+	eq(t, "writes", len(e.td.writes), 1)
+}
+
+func TestKeepNextWithoutStoredHoldersRefuses(t *testing.T) {
+	e := newEnv(t)
+	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
+	e.td.tasks["h"] = todoist.Task{ID: "h", ProjectID: "pSoft", Labels: []string{"next"}}
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "problem", res.Problem, "this item predates holder tracking; take next off the others by hand or run a new weekly review")
+	eq(t, "writes", len(e.td.writes), 0)
+}
+
+func TestKeepNextSkipsAHolderMovedToAnotherProject(t *testing.T) {
+	e := newEnv(t)
+	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
+	e.td.tasks["h"] = todoist.Task{ID: "h", ProjectID: "pPrint", Labels: []string{"next"}}
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", map[string]any{"holders": []string{"h", "k"}})
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "update:ok")
+	eq(t, "h", e.td.tasks["h"].Labels, []string{"next"})
+	eq(t, "writes", len(e.td.writes), 0)
 }
 
 func TestKeepNextRefusals(t *testing.T) {

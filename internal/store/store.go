@@ -204,6 +204,18 @@ func (s *Store) LastReview(ctx context.Context) (r Review, ok bool, err error) {
 	return r, err == nil, err
 }
 
+// LatestWeeklyStart returns when the latest weekly review that was not superseded started (open or done); ok is false
+// when there is none. A weekly review that was superseded, such as one whose Discord thread was deleted, does not count.
+func (s *Store) LatestWeeklyStart(ctx context.Context) (t time.Time, ok bool, err error) {
+	var at *time.Time
+	err = s.pool.QueryRow(ctx, `select max(started_at) from reviews
+		where kind = 'weekly' and (ended_at is null or end_reason is distinct from 'superseded')`).Scan(&at)
+	if err != nil || at == nil {
+		return time.Time{}, false, err
+	}
+	return *at, true, nil
+}
+
 // GetReview returns one review or ErrNotFound.
 func (s *Store) GetReview(ctx context.Context, id int64) (Review, error) {
 	return scanReview(s.pool.QueryRow(ctx, `select `+reviewCols+` from reviews where id = $1`, id))

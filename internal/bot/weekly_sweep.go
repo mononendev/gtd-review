@@ -311,10 +311,10 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 		})
 		info := coverageInfo{Project: sp.project.Name}
 		for _, t := range holders {
-			if len(info.Options) == maxSelectOptions {
-				break
+			info.Holders = append(info.Holders, t.ID)
+			if len(info.Options) < maxSelectOptions {
+				info.Options = append(info.Options, pickOption{ID: t.ID, Label: truncate(oneLine(t.Content), 100)})
 			}
-			info.Options = append(info.Options, pickOption{ID: t.ID, Label: truncate(oneLine(t.Content), 100)})
 		}
 		raw, merr := json.Marshal(info)
 		if merr != nil {

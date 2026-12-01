@@ -18,6 +18,7 @@ import (
 type Store interface {
 	OpenReview(ctx context.Context) (store.Review, bool, error)
 	OpenItemCount(ctx context.Context, reviewID int64) (int, error)
+	LatestWeeklyStart(ctx context.Context) (time.Time, bool, error)
 	OldestOpenItem(ctx context.Context, reviewID int64) (store.Proposal, bool, error)
 	SetReviewNudged(ctx context.Context, id int64) error
 }
@@ -152,11 +153,27 @@ func (s *Scheduler) Daily(ctx context.Context, rv Reviews) error {
 	return err
 }
 
-// Weekly closes the open review of any kind as superseded, then starts a weekly review.
+// Weekly starts a weekly review, closing the open review of any kind as superseded first. It does nothing when a
+// weekly review already started today in the configured zone and was not superseded, open or done, such as a
+// /weekly-review run earlier the same day.
 func (s *Scheduler) Weekly(ctx context.Context, rv Reviews) error {
-	open, ok, err := s.st.OpenReview(ctx)
+	open, ok, err := rv.OpenReview(ctx)
 	if err != nil {
-		return fmt.Errorf("read open review: %w", err)
+		// The Discord check failed: fall back to what the store says, so the weekly review still starts.
+		s.log.Warn("scheduler: could not check the open review in Discord", "err", err)
+		open, ok, err = s.st.OpenReview(ctx)
+		if err != nil {
+			return fmt.Errorf("read open review: %w", err)
+		}
+	}
+	last, found, err := s.st.LatestWeeklyStart(ctx)
+	if err != nil {
+		return fmt.Errorf("read latest weekly review: %w", err)
+	}
+	loc := s.cfg.Location
+	if found && sameDay(last.In(loc), s.cfg.Now().In(loc)) {
+		s.log.Info("scheduler: weekly review skipped: one started today")
+		return nil
 	}
 	if ok {
 		s.log.Info("scheduler: superseding the open review", "review_id", open.ID)

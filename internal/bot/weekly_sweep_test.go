@@ -1,9 +1,11 @@
 package bot
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mononendev/gtd-review/internal/apply"
 	"github.com/mononendev/gtd-review/internal/store"
@@ -89,6 +91,9 @@ func TestWeeklySweepPostsOverdueSummariesAndItems(t *testing.T) {
 	if len(multi) != 1 || multi[0].TodoistProjectID != "sw" {
 		t.Fatalf("next_multiple rows = %+v", multi)
 	}
+	if c, ok := parseNextMultiple(multi[0]); !ok || !slices.Equal(c.Holders, []string{"s2", "s1"}) {
+		t.Fatalf("stored holders = %+v", c)
+	}
 	m := e.dc.msg(multi[0].DiscordMessageID)
 	contains(t, m.Content, "**Project Software has 2 next actions**", "Pick the one that stays next.")
 	if selectID(m.Comps) != customID("keepnext", multi[0].ID) {
@@ -114,6 +119,21 @@ func TestWeeklySweepPostsOverdueSummariesAndItems(t *testing.T) {
 	want := []string{closeID(zombies[0].ID, "kept"), customID(verbResched, zombies[0].ID), customID(verbSomeday, zombies[0].ID), customID(verbTrash, zombies[0].ID)}
 	if got := customIDs(z.Comps); !slices.Equal(got, want) {
 		t.Fatalf("zombie ids = %v", got)
+	}
+}
+
+// The Clients customer-build subtask m3 carries next but is not counted, so no next-multiple row stores it.
+func TestSweepNeverStoresClientsSubtasksAsHolders(t *testing.T) {
+	e := newEnv(t)
+	e.setupSweepData()
+	r := e.startWeekly()
+	for _, p := range e.kindRows(r.ID, store.ProposalNextMultiple) {
+		if c, _ := parseNextMultiple(p); slices.Contains(c.Holders, "m3") {
+			t.Fatalf("row %d stores m3: %+v", p.ID, c)
+		}
+	}
+	if rows := e.kindRows(r.ID, store.ProposalNextMultiple); len(rows) != 1 || rows[0].TodoistProjectID != "sw" {
+		t.Fatalf("next_multiple rows = %+v", rows)
 	}
 }
 
@@ -187,4 +207,25 @@ func TestSweepSkipsZeroNextCoverageForClientsAndOneOffTasks(t *testing.T) {
 		t.Fatalf("coverage rows = %d", n)
 	}
 	contains(t, strings.Join(e.posted(), "\n"), "**Clients** — 1 task · next 0", "**One-off tasks** — 1 task · next 0")
+}
+
+// The select menu offers 25 tasks at most; keep_next still un-nexts every counted holder.
+func TestSweepStoresAllHoldersBeyondTheSelectCap(t *testing.T) {
+	e := newEnv(t)
+	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sd", Name: "Someday/Maybe"}, {ID: "sw", Name: "Software"}}
+	var want []string
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("n%02d", i)
+		want = append(want, id)
+		e.todo.open = append(e.todo.open, todoist.Task{ID: id, Content: id, ProjectID: "sw", AddedAt: day(11, 1).Add(time.Duration(i) * time.Minute), Labels: []string{"next"}})
+	}
+	r := e.startWeekly()
+	rows := e.kindRows(r.ID, store.ProposalNextMultiple)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v", rows)
+	}
+	c, ok := parseNextMultiple(rows[0])
+	if !ok || len(c.Options) != maxSelectOptions || !slices.Equal(c.Holders, want) {
+		t.Fatalf("options %d, holders %v", len(c.Options), c.Holders)
+	}
 }

@@ -134,6 +134,8 @@ type fakeReviews struct {
 	sayErr error
 	// openErr fails OpenReview when set.
 	openErr error
+	// gone closes the open review as superseded and reports none, like a review whose Discord thread was deleted.
+	gone bool
 }
 
 func (f *fakeReviews) record(s string) {
@@ -145,6 +147,14 @@ func (f *fakeReviews) record(s string) {
 func (f *fakeReviews) OpenReview(ctx context.Context) (store.Review, bool, error) {
 	if f.openErr != nil {
 		return store.Review{}, false, f.openErr
+	}
+	if f.gone {
+		if r, ok, err := f.st.OpenReview(ctx); err != nil || ok {
+			if err == nil {
+				_, err = f.st.CloseReview(ctx, r.ID, store.EndSuperseded)
+			}
+			return store.Review{}, false, err
+		}
 	}
 	return f.st.OpenReview(ctx)
 }
@@ -551,5 +561,72 @@ func TestWeeklyIgnoresAReviewThatOpenedMeanwhile(t *testing.T) {
 	f := newFixture(t)
 	if err := f.s.Weekly(context.Background(), racingReviews{f.rv}); err != nil {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWeeklySkipsWhenAWeeklyReviewStartedTodayIsOpen(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	old := f.openReview(store.KindWeekly)
+	if err := f.s.Weekly(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.rv.calls) != 0 {
+		t.Fatalf("calls = %v, want none", f.rv.calls)
+	}
+	if cur, ok, _ := f.st.OpenReview(ctx); !ok || cur.ID != old.ID {
+		t.Fatal("the open weekly review was touched")
+	}
+}
+
+func TestWeeklySupersedesLastWeeksWeeklyReview(t *testing.T) {
+	week := 7 * 24 * time.Hour
+	f := newFixture(t, func(c *Config) { c.Now = func() time.Time { return time.Now().Add(week) } })
+	ctx := context.Background()
+	old := f.openReview(store.KindWeekly)
+	if err := f.s.Weekly(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{fmt.Sprintf("supersede:%d", old.ID), "start:weekly"}; !slices.Equal(f.rv.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
+	}
+}
+
+func TestWeeklySkipsWhenAWeeklyReviewStartedTodayIsDone(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	r := f.openReview(store.KindWeekly)
+	if _, err := f.st.CloseReview(ctx, r.ID, store.EndDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Weekly(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.rv.calls) != 0 {
+		t.Fatalf("calls = %v, want none", f.rv.calls)
+	}
+}
+
+func TestWeeklyStartsWhenTodaysWeeklyThreadWasDeleted(t *testing.T) {
+	f := newFixture(t)
+	f.openReview(store.KindWeekly)
+	f.rv.gone = true
+	if err := f.s.Weekly(context.Background(), f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"start:weekly"}; !slices.Equal(f.rv.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
+	}
+}
+
+func TestWeeklyIgnoresAFailedDiscordCheck(t *testing.T) {
+	f := newFixture(t)
+	old := f.openReview(store.KindDaily)
+	f.rv.openErr = errors.New("discord down")
+	if err := f.s.Weekly(context.Background(), f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{fmt.Sprintf("supersede:%d", old.ID), "start:weekly"}; !slices.Equal(f.rv.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
 	}
 }

@@ -43,6 +43,9 @@ type pickOption struct {
 type coverageInfo struct {
 	Project string       `json:"project"`
 	Options []pickOption `json:"options"`
+	// Holders are the ids of the tasks the sweep counted as next in the project; keep_next un-nexts exactly these.
+	// Only a next-multiple row has them.
+	Holders []string `json:"holders,omitempty"`
 }
 
 func parseOverdue(p store.Proposal) (overdueInfo, bool) {

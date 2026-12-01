@@ -880,8 +880,9 @@ func nextRuleProblem(projectName string, labels []string, holders []proposer.Tas
 	}, proposer.RuleState{NextHolders: map[string][]proposer.TaskRef{projectName: holders}})
 }
 
-// planKeepNext keeps next on the chosen task of a next_multiple row and takes it off every other holder.
-func (s *service) planKeepNext(ctx context.Context, p store.Proposal, task todoist.Task) (plan, error) {
+// planKeepNext keeps next on the chosen task of a next_multiple row and takes it off the other holders the sweep
+// counted, which the row stores. Tasks the sweep did not count (Clients customer-build subtasks) are never touched.
+func (s *service) planKeepNext(_ context.Context, p store.Proposal, task todoist.Task) (plan, error) {
 	if p.Kind != store.ProposalNextMultiple || p.TodoistProjectID == "" {
 		return refuse("keep_next needs a next-multiple item with a project"), nil
 	}
@@ -891,20 +892,30 @@ func (s *service) planKeepNext(ctx context.Context, p store.Proposal, task todoi
 	if !hasLabel(task.Labels, proposer.LabelNext) {
 		return refuse("the chosen task no longer has next"), nil
 	}
-	holders, err := s.liveHolders(ctx, task.ProjectID, task.ID)
-	if err != nil {
-		return plan{}, err
+	var stored struct {
+		Holders []string `json:"holders"`
+	}
+	if len(p.Proposal) > 0 {
+		if err := json.Unmarshal(p.Proposal, &stored); err != nil {
+			return plan{}, fmt.Errorf("decode next-multiple item: %w", err)
+		}
+	}
+	if len(stored.Holders) == 0 {
+		return refuse("this item predates holder tracking; take next off the others by hand or run a new weekly review"), nil
 	}
 	pl := plan{outcome: store.OutcomeNextSet}
-	for _, h := range holders {
-		pl.steps = append(pl.steps, s.unNextStep(h.ID))
+	for _, id := range stored.Holders {
+		if id != task.ID {
+			pl.steps = append(pl.steps, s.unNextStep(id, p.TodoistProjectID))
+		}
 	}
 	return pl, nil
 }
 
-// unNextStep takes next off a task. The task is read again first: a holder that is gone or lost next meanwhile
+// unNextStep takes next off a task. The task is read again first: a holder that is gone, lost next or moved out of
+// the project meanwhile
 // needs no write. It returns no task, so the keeper stays the current task.
-func (s *service) unNextStep(id string) step {
+func (s *service) unNextStep(id, projectID string) step {
 	return step{
 		name: StepUpdate, detail: "unnext " + id,
 		request: map[string]any{"task_id": id, "remove_label": proposer.LabelNext},
@@ -916,7 +927,7 @@ func (s *service) unNextStep(id string) step {
 			if err != nil {
 				return nil, err
 			}
-			if t.Checked || t.IsDeleted || !hasLabel(t.Labels, proposer.LabelNext) {
+			if t.Checked || t.IsDeleted || t.ProjectID != projectID || !hasLabel(t.Labels, proposer.LabelNext) {
 				return nil, nil
 			}
 			labels := slices.DeleteFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool {
