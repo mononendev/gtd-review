@@ -700,3 +700,39 @@ func TestBuildLocalSystemPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSystemPromptFoldersAndRecentNotes(t *testing.T) {
+	pc := testPC()
+	pc.NoteIndex = []string{"10-Resources/Personal/Social.md", "10-Resources/Personal/Other.md", "10-Resources/B.md", "Swole/Bench.md", "Top.md"}
+	pc.RecentNotes = []string{"Swole/Bench.md", "Top.md"}
+	got := BuildLocalSystemPrompt(pc)
+	wantFolders := "<vault_folders>\n10-Resources/\n10-Resources/Personal/\nSwole/\n</vault_folders>"
+	if !strings.Contains(got, wantFolders) {
+		t.Errorf("local prompt lacks the folder list:\n%s", got)
+	}
+	if !strings.Contains(got, "<vault_notes>\nSwole/Bench.md\nTop.md\n</vault_notes>") {
+		t.Errorf("local prompt lacks the recent notes:\n%s", got)
+	}
+	if strings.Contains(got, "Social.md") {
+		t.Error("local prompt lists the full index")
+	}
+	full := BuildSystemPrompt(pc)
+	if !strings.Contains(full, "<vault_notes>\n10-Resources/Personal/Social.md") || strings.Contains(full, "vault_folders") {
+		t.Errorf("Claude prompt changed:\n%s", full)
+	}
+	if strings.Contains(BuildLocalSystemPrompt(testPC()), "\n<vault_notes>\n") {
+		t.Error("empty index renders a section")
+	}
+}
+
+func TestVaultNotesRuleByProposer(t *testing.T) {
+	if !strings.Contains(Instructions, "`<vault_notes>` lists every note path") || strings.Contains(Instructions, "vault_folders") {
+		t.Error("Claude instructions lost the full-index rule")
+	}
+	if !strings.Contains(LocalInstructions, "`<vault_folders>` lists every folder") || strings.Contains(LocalInstructions, "lists every note path") {
+		t.Error("local instructions lack the recent-notes rule")
+	}
+	if strings.Contains(Instructions+LocalInstructions, "{{") {
+		t.Error("unfilled placeholder")
+	}
+}

@@ -47,7 +47,10 @@ type Local struct {
 	totals Usage
 }
 
-var _ Proposer = (*Local)(nil)
+var (
+	_ Proposer = (*Local)(nil)
+	_ Warmer   = (*Local)(nil)
+)
 
 // NewLocal returns a proposer for cfg.
 func NewLocal(cfg LocalConfig) *Local {
@@ -169,6 +172,16 @@ func (l *Local) call(ctx context.Context, in ProposalInput, history []Turn, corr
 		return Proposal{}, fmt.Errorf("local response for task %s: %w", in.TaskID, err)
 	}
 	return p, nil
+}
+
+// Warm implements Warmer: one request with the local system prompt, a one-token answer and no response format. The
+// server keeps the prompt in its cache for the items that follow.
+func (l *Local) Warm(ctx context.Context, pc PromptContext) error {
+	req := l.request(BuildLocalSystemPrompt(pc), "Reply with OK.", "", nil)
+	req.MaxTokens = 1
+	req.ResponseFormat = nil
+	_, err := l.post(ctx, req, "warm-up")
+	return err
 }
 
 // ScanNotes implements NoteScanner. With no notes it returns nil without a call.

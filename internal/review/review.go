@@ -80,13 +80,19 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 	if err != nil {
 		return nil, err
 	}
+	entries := r.v.NoteEntries()
+	index := make([]string, len(entries))
+	for i, e := range entries {
+		index[i] = e.Path
+	}
 	pc := proposer.PromptContext{
 		Instructions: proposer.Instructions,
 		SkillMD:      refs.Skill,
 		LabelRules:   refs.LabelRules,
 		ProjectMap:   refs.ProjectMap,
 		PlanDirs:     r.opts.PlanDirs,
-		NoteIndex:    r.v.NoteIndex(),
+		NoteIndex:    index,
+		RecentNotes:  recentNotes(entries, proposer.LocalRecentNotes),
 	}
 	projects, err := r.todo.ListProjects(ctx)
 	if err != nil {
@@ -218,6 +224,43 @@ func (r *Runner) ActivationItem(ctx context.Context, t todoist.Task) (Item, erro
 	}
 	it.Input.Source = proposer.SourceActivate
 	return it, nil
+}
+
+// recentNotes returns the paths of the n most recently modified entries (ties by path), sorted by path so the prompt
+// bytes stay the same when only the modification order changes.
+func recentNotes(entries []vault.NoteEntry, n int) []string {
+	s := slices.Clone(entries)
+	sort.Slice(s, func(i, j int) bool {
+		if !s[i].ModTime.Equal(s[j].ModTime) {
+			return s[i].ModTime.After(s[j].ModTime)
+		}
+		return s[i].Path < s[j].Path
+	})
+	if len(s) > n {
+		s = s[:n]
+	}
+	out := make([]string, len(s))
+	for i, e := range s {
+		out[i] = e.Path
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Warms reports whether the proposer gains from Warm.
+func (r *Runner) Warms() bool {
+	_, ok := r.p.(proposer.Warmer)
+	return ok
+}
+
+// Warm loads the review's system prompt into the proposer's cache. It does nothing when the proposer is not a
+// proposer.Warmer. c is not changed.
+func (r *Runner) Warm(ctx context.Context, c *Context) error {
+	w, ok := r.p.(proposer.Warmer)
+	if !ok {
+		return nil
+	}
+	return w.Warm(ctx, c.Prompt)
 }
 
 // NoteIndex lists every note path under the vault's write roots, sorted.

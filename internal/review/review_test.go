@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -384,5 +385,56 @@ func TestLoadContextNoteIndex(t *testing.T) {
 	}
 	if got := strings.Join(c.Prompt.NoteIndex, "|"); got != "10-Resources/Personal/Social & Philosophy.md" {
 		t.Errorf("NoteIndex = %q", got)
+	}
+}
+
+func TestRecentNotes(t *testing.T) {
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	entries := []vault.NoteEntry{
+		{Path: "a.md", ModTime: base},
+		{Path: "b.md", ModTime: base.Add(3 * time.Hour)},
+		{Path: "c.md", ModTime: base.Add(2 * time.Hour)},
+		{Path: "d.md", ModTime: base.Add(2 * time.Hour)},
+		{Path: "e.md", ModTime: base.Add(time.Hour)},
+	}
+	if got := strings.Join(recentNotes(entries, 3), "|"); got != "b.md|c.md|d.md" {
+		t.Errorf("recentNotes(3) = %q, want the newest three sorted by path", got)
+	}
+	// A tie at the cut keeps the smaller path.
+	if got := strings.Join(recentNotes(entries, 2), "|"); got != "b.md|c.md" {
+		t.Errorf("recentNotes(2) = %q", got)
+	}
+	if got := strings.Join(recentNotes(entries, 10), "|"); got != "a.md|b.md|c.md|d.md|e.md" {
+		t.Errorf("recentNotes(10) = %q", got)
+	}
+	if entries[0].Path != "a.md" || entries[1].Path != "b.md" {
+		t.Error("recentNotes reordered its input")
+	}
+}
+
+func TestLoadContextRecentNotes(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "00-System/Utility/skills/daily-review/references")
+	os.MkdirAll(dir, 0o755)
+	for _, f := range []string{"../SKILL.md", "label-rules.md", "project-map.md", "obsidian-note-template.md"} {
+		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
+	}
+	os.MkdirAll(filepath.Join(root, "10-Resources"), 0o755)
+	for i := 0; i < proposer.LocalRecentNotes+5; i++ {
+		p := filepath.Join(root, "10-Resources", fmt.Sprintf("n%03d.md", i))
+		os.WriteFile(p, []byte("# n"), 0o644)
+		mt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Minute)
+		os.Chtimes(p, mt, mt)
+	}
+	v, _ := vault.Open(root)
+	c, err := New(fakeTodo{}, v, fakeProposer{}, Options{}).LoadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Prompt.NoteIndex) != proposer.LocalRecentNotes+5 || len(c.Prompt.RecentNotes) != proposer.LocalRecentNotes {
+		t.Fatalf("index %d, recent %d", len(c.Prompt.NoteIndex), len(c.Prompt.RecentNotes))
+	}
+	if c.Prompt.RecentNotes[0] != "10-Resources/n005.md" {
+		t.Errorf("first recent note = %q, want the oldest of the newest 200", c.Prompt.RecentNotes[0])
 	}
 }

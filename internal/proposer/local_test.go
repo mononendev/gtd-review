@@ -389,3 +389,34 @@ func TestLocalScanNotesNoNotesNoCall(t *testing.T) {
 		t.Errorf("got %v, %v, %d calls", got, err, len(s.bodies))
 	}
 }
+
+func TestLocalWarmRequest(t *testing.T) {
+	l, s := fakeLocal(t, LocalConfig{}, func(w http.ResponseWriter, _ int) { io.WriteString(w, chatBody("O", "length")) })
+	pc := testPC()
+	pc.NoteIndex = []string{"Swole/Bench.md"}
+	pc.RecentNotes = []string{"Swole/Bench.md"}
+	if err := l.Warm(context.Background(), pc); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.bodies) != 1 {
+		t.Fatalf("requests = %d", len(s.bodies))
+	}
+	body := s.bodies[0]
+	if _, has := body["response_format"]; has {
+		t.Error("warm-up sends a response_format")
+	}
+	if body["max_tokens"] != float64(1) || body["cache_prompt"] != true || body["temperature"] != float64(0) {
+		t.Errorf("max_tokens %v, cache_prompt %v, temperature %v", body["max_tokens"], body["cache_prompt"], body["temperature"])
+	}
+	if kw := body["chat_template_kwargs"].(map[string]any); kw["enable_thinking"] != false {
+		t.Errorf("chat_template_kwargs = %v", kw)
+	}
+	msgs := body["messages"].([]any)
+	sys, usr := msgs[0].(map[string]any), msgs[1].(map[string]any)
+	if len(msgs) != 2 || sys["content"] != BuildLocalSystemPrompt(pc) || usr["content"] != "Reply with OK." {
+		t.Errorf("messages = %v", msgs)
+	}
+	if got := l.Totals(); got.Calls != 1 {
+		t.Errorf("totals = %+v", got)
+	}
+}

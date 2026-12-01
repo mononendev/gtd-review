@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -22,13 +23,31 @@ var instructionsReply string
 //go:embed instructions_reply_local.md
 var instructionsReplyLocal string
 
-// Instructions is the "proposal mode" text for Claude (with the web_fetch rule); callers put it in
-// PromptContext.Instructions.
-var Instructions = renderInstructions(map[string]string{"web_fetch_rule": instructionsWebFetch, "reply_rule": instructionsReply})
+//go:embed instructions_vault_notes.md
+var instructionsVaultNotes string
+
+//go:embed instructions_vault_notes_local.md
+var instructionsVaultNotesLocal string
+
+// Instructions is the "proposal mode" text for Claude (with the web_fetch rule and the full note index rule); callers
+// put it in PromptContext.Instructions.
+var Instructions = renderInstructions(map[string]string{
+	"web_fetch_rule":   instructionsWebFetch,
+	"reply_rule":       instructionsReply,
+	"vault_notes_rule": instructionsVaultNotes,
+})
 
 // LocalInstructions is the "proposal mode" text for the local proposer: the same rules, but it cannot fetch links,
-// and the reply rule says outright that a question gets its answer in reply (the local model put it in reason).
-var LocalInstructions = renderInstructions(map[string]string{"web_fetch_rule": instructionsWebFetchLocal, "reply_rule": instructionsReplyLocal})
+// sees only the recent notes, and the reply rule says outright that a question gets its answer in reply (the local
+// model put it in reason).
+var LocalInstructions = renderInstructions(map[string]string{
+	"web_fetch_rule":   instructionsWebFetchLocal,
+	"reply_rule":       instructionsReplyLocal,
+	"vault_notes_rule": instructionsVaultNotesLocal,
+})
+
+// LocalRecentNotes is how many of the most recently modified notes the local prompt lists.
+const LocalRecentNotes = 200
 
 // renderInstructions replaces each {{name}} placeholder of the template with its rule text (trailing newline
 // trimmed). It panics when a placeholder is missing or a {{ remains: the files are embedded, so that is a build bug.
@@ -62,6 +81,9 @@ type PromptContext struct {
 	PlanDirs     []string // allowed plan_dir values; empty when plan sessions are off
 	// NoteIndex lists every note path under the vault's write roots, sorted (vault.NoteIndex).
 	NoteIndex []string
+	// RecentNotes is the LocalRecentNotes most recently modified notes, sorted by path; the local prompt lists these
+	// instead of NoteIndex.
+	RecentNotes []string
 }
 
 type pcKey struct{}
@@ -92,16 +114,17 @@ func section(b *strings.Builder, tag, body string) {
 // BuildSystemPrompt assembles the system prompt: instructions, the vault's skill and reference files, then the
 // live project list. It is deterministic, so it caches across a review's items.
 func BuildSystemPrompt(pc PromptContext) string {
-	return buildSystemPrompt(pc, pc.Instructions)
+	return buildSystemPrompt(pc, pc.Instructions, false)
 }
 
 // BuildLocalSystemPrompt is BuildSystemPrompt for the local proposer: the same sections, but the instructions are
 // LocalInstructions and pc.Instructions is ignored.
 func BuildLocalSystemPrompt(pc PromptContext) string {
-	return buildSystemPrompt(pc, LocalInstructions)
+	return buildSystemPrompt(pc, LocalInstructions, true)
 }
 
-func buildSystemPrompt(pc PromptContext, instructions string) string {
+// buildSystemPrompt renders the sections. local swaps the full note index for the folder list plus RecentNotes.
+func buildSystemPrompt(pc PromptContext, instructions string, local bool) string {
 	var b strings.Builder
 	section(&b, "instructions", instructions)
 	section(&b, "daily_review_skill", pc.SkillMD)
@@ -131,13 +154,37 @@ func buildSystemPrompt(pc PromptContext, instructions string) string {
 			fmt.Fprintf(&proj, "  open task: %s\n", esc(t))
 		}
 	}
-	section(&b, "vault_notes", strings.Join(pc.NoteIndex, "\n"))
+	if local {
+		section(&b, "vault_folders", strings.Join(noteFolders(pc.NoteIndex), "\n"))
+		section(&b, "vault_notes", strings.Join(pc.RecentNotes, "\n"))
+	} else {
+		section(&b, "vault_notes", strings.Join(pc.NoteIndex, "\n"))
+	}
 	section(&b, "projects", proj.String())
 	section(&b, "labels", strings.Join(ProposalLabels(pc.Labels), ", "))
 	if len(pc.PlanDirs) > 0 {
 		section(&b, "plan_dirs", strings.Join(pc.PlanDirs, "\n"))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// noteFolders returns the sorted unique parent directories of the note paths, each with a trailing slash.
+func noteFolders(paths []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range paths {
+		i := strings.LastIndex(p, "/")
+		if i < 0 {
+			continue
+		}
+		d := p[:i+1]
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // BuildUserMessage renders one item. Item text is wrapped in tags so the model can tell data from instructions.

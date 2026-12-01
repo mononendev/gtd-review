@@ -66,6 +66,20 @@ func deletedInDiscord(err error) bool {
 	return rerr.Message.Code == discordgo.ErrCodeUnknownChannel || rerr.Message.Code == discordgo.ErrCodeUnknownMessage
 }
 
+// WarmProposer loads the review prompt into the proposer's cache without starting a review. The scheduler calls it
+// shortly before a review slot.
+func (b *Bot) WarmProposer(ctx context.Context) error {
+	if !b.rv.Warms() {
+		return nil
+	}
+	rc, err := b.rv.LoadContext(ctx)
+	if err != nil {
+		return err
+	}
+	rc.Prompt.PlanDirs = b.refreshPlanDirs(ctx)
+	return b.rv.Warm(ctx, rc)
+}
+
 // startReview is StartReview with a hook that runs once the thread exists (the slash command links it then).
 func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.Review)) (rev store.Review, err error) {
 	rev, err = b.st.StartReview(ctx, kind)
@@ -105,6 +119,14 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		return rev, err
 	}
 	rc.Prompt.PlanDirs = b.refreshPlanDirs(ctx)
+	if b.rv.Warms() {
+		// rc is not changed after this point. The server queues the items behind the warm-up and then hits its cache.
+		b.spawn(func(ctx context.Context) {
+			if err := b.rv.Warm(ctx, rc); err != nil {
+				b.log.Warn("bot: proposer warm-up", "err", err)
+			}
+		})
+	}
 	items, err := b.rv.Inbox(ctx)
 	if err != nil {
 		return rev, err

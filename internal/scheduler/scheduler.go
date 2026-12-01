@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -34,6 +35,8 @@ type Reviews interface {
 	Supersede(ctx context.Context, reviewID int64) error
 	// Remind posts a reminder in a review thread.
 	Remind(threadID, text string) error
+	// WarmProposer loads the review prompt into the proposer's cache; it does nothing for a proposer without a cache.
+	WarmProposer(ctx context.Context) error
 }
 
 // Config holds the schedules. Location is the zone all specs are read in.
@@ -63,7 +66,14 @@ type Scheduler struct {
 
 	ctx context.Context
 	rv  Reviews
+
+	stop     chan struct{}
+	stopOnce sync.Once
+	warm     sync.WaitGroup
 }
+
+// warmLead is how long before a daily or weekly slot the proposer is warmed.
+const warmLead = 10 * time.Minute
 
 // New parses the schedules and returns a Scheduler that is not running yet. A bad spec is an error.
 func New(cfg Config, st Store) (*Scheduler, error) {
@@ -76,7 +86,7 @@ func New(cfg Config, st Store) (*Scheduler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	s := &Scheduler{cfg: cfg, st: st, log: cfg.Logger, jobs: map[string]cron.EntryID{}}
+	s := &Scheduler{cfg: cfg, st: st, log: cfg.Logger, jobs: map[string]cron.EntryID{}, stop: make(chan struct{})}
 	s.cron = cron.New(cron.WithLocation(cfg.Location), cron.WithChain(cron.SkipIfStillRunning(cron.DiscardLogger)))
 	for _, j := range []struct {
 		name, spec string
@@ -105,14 +115,56 @@ func (s *Scheduler) Next(job string, from time.Time) time.Time {
 	return s.cron.Entry(s.jobs[job]).Schedule.Next(from)
 }
 
-// Start runs the jobs against rv until Stop. ctx is the context the jobs run with.
+// nextWarm returns the next warm-up after from: slot is the earlier of the next daily and weekly slots, at is
+// warmLead before it. at may be before from when from is inside the lead window.
+func (s *Scheduler) nextWarm(from time.Time) (at, slot time.Time) {
+	slot = s.Next(JobDaily, from)
+	if w := s.Next(JobWeekly, from); slot.IsZero() || (!w.IsZero() && w.Before(slot)) {
+		slot = w
+	}
+	return slot.Add(-warmLead), slot
+}
+
+// Start runs the jobs against rv until Stop or until ctx ends. ctx is the context the jobs run with. It also warms the
+// proposer warmLead before each daily and weekly slot.
 func (s *Scheduler) Start(ctx context.Context, rv Reviews) {
 	s.ctx, s.rv = ctx, rv
 	s.cron.Start()
+	s.warm.Add(1)
+	go s.warmLoop()
 }
 
-// Stop ends the schedule and waits for a running job.
-func (s *Scheduler) Stop() { <-s.cron.Stop().Done() }
+func (s *Scheduler) warmLoop() {
+	defer s.warm.Done()
+	from := s.cfg.Now()
+	for {
+		at, slot := s.nextWarm(from)
+		if slot.IsZero() {
+			return
+		}
+		t := time.NewTimer(max(0, at.Sub(s.cfg.Now())))
+		select {
+		case <-s.stop:
+			t.Stop()
+			return
+		case <-s.ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		if err := s.rv.WarmProposer(s.ctx); err != nil {
+			s.log.Error("scheduler: proposer warm-up failed", "err", err)
+		}
+		from = slot
+	}
+}
+
+// Stop ends the schedule and waits for a running job and the warm-up loop.
+func (s *Scheduler) Stop() {
+	s.stopOnce.Do(func() { close(s.stop) })
+	s.warm.Wait()
+	<-s.cron.Stop().Done()
+}
 
 func (s *Scheduler) run(name string, job func(context.Context, Reviews) error) {
 	if err := job(s.ctx, s.rv); err != nil {

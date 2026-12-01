@@ -139,3 +139,13 @@ func TestAnsweredByStaysOutOfPromptsAndParses(t *testing.T) {
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
+
+func TestFallbackWarmsOnlyTheLocalPrimary(t *testing.T) {
+	f, ls, cb := fallbackPair(t, func(w http.ResponseWriter, _ int) { io.WriteString(w, chatBody("O", "length")) }, claudeOK)
+	if err := f.Warm(context.Background(), testPC()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ls.bodies) != 1 || len(*cb) != 0 {
+		t.Errorf("requests: local %d, claude %d; want 1 and 0", len(ls.bodies), len(*cb))
+	}
+}

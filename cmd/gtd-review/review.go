@@ -56,6 +56,11 @@ func runReview(ctx context.Context, r *review.Runner, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var warmed chan error
+	if r.Warms() {
+		warmed = make(chan error, 1)
+		go func() { warmed <- r.Warm(ctx, rc) }()
+	}
 	items, err := r.Inbox(ctx)
 	if err != nil {
 		return err
@@ -85,6 +90,11 @@ func runReview(ctx context.Context, r *review.Runner, out io.Writer) error {
 			fmt.Fprintf(out, "  result: ok (no one-tap apply)\n")
 		default:
 			fmt.Fprintf(out, "  result: ok\n")
+		}
+	}
+	if warmed != nil {
+		if err := <-warmed; err != nil {
+			slog.Warn("proposer warm-up", "err", err)
 		}
 	}
 	u := r.Usage()

@@ -76,6 +76,13 @@ attempts) is asked of Claude instead. Other local failures (invalid JSON, a 4xx)
 shows `answered by Claude: the local model was unavailable` under the reason of such a proposal. With fallback `none`
 the item shows `❓ proposer error: …`.
 
+The local prompt lists the vault's folders and the 200 most recently modified notes, not every note. Set the server's
+`--ctx-size` to at least the local system prompt in tokens + 4096 (output) + 2048 (item and conversation), rounded up
+to a power of two. On 2026-12-01 the local system prompt was 8744 tokens (the full Claude prompt 9880), so the floor
+is 16384; the server runs 32768. With `local`, the service also warms the server's prompt cache 10 minutes before each
+daily and weekly review slot, and at the start of every review, so the first item does not wait for a cold prefill
+(about 43 s on the current server).
+
 ## Slash commands
 
 | Command | Does |

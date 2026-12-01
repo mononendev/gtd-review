@@ -624,3 +624,25 @@ func TestReadNote(t *testing.T) {
 		t.Errorf("big note: len %d, err %v; want 64 KiB", len(got), err)
 	}
 }
+
+func TestNoteEntriesModTimes(t *testing.T) {
+	v := newVault(t)
+	put(t, v.root, "10-Resources/B.md", "x")
+	put(t, v.root, "Swole/Bench.md", "x")
+	put(t, v.root, "10-Resources/.hidden.md", "x")
+	old := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	recent := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(v.root, "10-Resources/B.md"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(v.root, "Swole/Bench.md"), recent, recent); err != nil {
+		t.Fatal(err)
+	}
+	got := v.NoteEntries()
+	if len(got) != 2 || got[0].Path != "10-Resources/B.md" || got[1].Path != "Swole/Bench.md" {
+		t.Fatalf("entries = %+v", got)
+	}
+	if !got[0].ModTime.Equal(old) || !got[1].ModTime.Equal(recent) {
+		t.Errorf("mod times = %v, %v", got[0].ModTime, got[1].ModTime)
+	}
+}

@@ -203,6 +203,13 @@ func AssistantTurn(p Proposal) (Turn, error) {
 	return Turn{Role: RoleAssistant, Content: string(b)}, nil
 }
 
+// Warmer is implemented by proposers that gain from loading the review's system prompt before the first item (a local
+// server fills its prompt cache). Claude does not implement it.
+type Warmer interface {
+	// Warm sends the system prompt of pc once so the next calls reuse the cached prefix.
+	Warm(ctx context.Context, pc PromptContext) error
+}
+
 // Proposer is the swap point between LLM back ends. The review's PromptContext travels in ctx
 // (see WithPromptContext).
 type Proposer interface {

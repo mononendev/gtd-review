@@ -19,6 +19,7 @@ type Fallback struct {
 var (
 	_ Proposer    = (*Fallback)(nil)
 	_ NoteScanner = (*Fallback)(nil)
+	_ Warmer      = (*Fallback)(nil)
 )
 
 // NewFallback returns a proposer that asks primary and falls back to secondary when the local endpoint is down.
@@ -38,6 +39,9 @@ func (f *Fallback) Totals() Usage {
 		WebFetches:          a.WebFetches + b.WebFetches,
 	}
 }
+
+// Warm implements Warmer: it warms the primary only. Claude caches on its own.
+func (f *Fallback) Warm(ctx context.Context, pc PromptContext) error { return f.primary.Warm(ctx, pc) }
 
 // Propose implements Proposer.
 func (f *Fallback) Propose(ctx context.Context, in ProposalInput) (Proposal, error) {

@@ -174,6 +174,11 @@ func (f *fakeReviews) Supersede(ctx context.Context, id int64) error {
 	return err
 }
 
+func (f *fakeReviews) WarmProposer(ctx context.Context) error {
+	f.record("warm")
+	return nil
+}
+
 func (f *fakeReviews) Remind(threadID, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -629,4 +634,96 @@ func TestWeeklyIgnoresAFailedDiscordCheck(t *testing.T) {
 	if want := []string{fmt.Sprintf("supersede:%d", old.ID), "start:weekly"}; !slices.Equal(f.rv.calls, want) {
 		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
 	}
+}
+
+func warmScheduler(t *testing.T, now func() time.Time) *Scheduler {
+	t.Helper()
+	s, err := New(Config{Schedule: "30 7 * * 1-5", NudgeSchedule: "0 12 * * 1-5", WeeklySchedule: "0 19 * * 0",
+		Location: newYork(t), Now: now}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestNextWarm(t *testing.T) {
+	loc := newYork(t)
+	s := warmScheduler(t, nil)
+	at := func(day, h, m int) time.Time { return time.Date(2026, 11, day, h, m, 0, 0, loc) }
+	cases := []struct {
+		name         string
+		from         time.Time
+		wantAt, slot time.Time
+	}{
+		{"before the daily lead", at(30, 6, 0), at(30, 7, 20), at(30, 7, 30)},
+		{"inside the lead window", at(30, 7, 25), at(30, 7, 20), at(30, 7, 30)},
+		{"weekly slot is the next", at(29, 12, 0), at(29, 18, 50), at(29, 19, 0)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			gotAt, gotSlot := s.nextWarm(c.from)
+			if !gotAt.Equal(c.wantAt) || !gotSlot.Equal(c.slot) {
+				t.Errorf("nextWarm = %v, %v; want %v, %v", gotAt, gotSlot, c.wantAt, c.slot)
+			}
+		})
+	}
+}
+
+func TestWarmLoopWarmsInsideLeadWindowAndStops(t *testing.T) {
+	loc := newYork(t)
+	now := time.Date(2026, 11, 30, 7, 25, 0, 0, loc)
+	s := warmScheduler(t, func() time.Time { return now })
+	rv := &fakeReviews{}
+	s.Start(context.Background(), rv)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rv.mu.Lock()
+		n := len(rv.calls)
+		rv.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no warm-up inside the lead window")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() { s.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop blocked")
+	}
+	if got := strings.Join(rv.calls, ","); got != "warm" {
+		t.Errorf("calls = %q, want one warm-up (the next slot is a day away)", got)
+	}
+}
+
+func TestStopWithoutStartDoesNotBlock(t *testing.T) {
+	s := warmScheduler(t, nil)
+	done := make(chan struct{})
+	go func() { s.Stop(); s.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop blocked")
+	}
+}
+
+func TestWarmLoopStopsWithContext(t *testing.T) {
+	loc := newYork(t)
+	now := time.Date(2026, 11, 30, 8, 0, 0, 0, loc)
+	s := warmScheduler(t, func() time.Time { return now })
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Start(ctx, &fakeReviews{})
+	cancel()
+	done := make(chan struct{})
+	go func() { s.warm.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("warm loop kept running after ctx was cancelled")
+	}
+	s.Stop()
 }

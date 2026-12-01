@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -152,10 +153,27 @@ func (v *Vault) Search(query string, limit int) []Candidate {
 	return out
 }
 
+// NoteEntry is one note of the index: its vault-relative path and modification time.
+type NoteEntry struct {
+	Path    string
+	ModTime time.Time
+}
+
 // NoteIndex returns the vault-relative path of every Markdown note under the WriteRoots, sorted. Hidden files and
 // directories (such as .obsidian or .trash) are skipped. A missing root contributes nothing.
 func (v *Vault) NoteIndex() []string {
-	var out []string
+	entries := v.NoteEntries()
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.Path
+	}
+	return out
+}
+
+// NoteEntries is NoteIndex with each note's modification time, sorted by path. A file whose info cannot be read is
+// skipped.
+func (v *Vault) NoteEntries() []NoteEntry {
+	var out []NoteEntry
 	for _, root := range WriteRoots {
 		base := filepath.Join(v.root, root)
 		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
@@ -175,16 +193,21 @@ func (v *Vault) NoteIndex() []string {
 				return nil
 			}
 			rel, err := filepath.Rel(v.root, p)
-			if err == nil {
-				out = append(out, filepath.ToSlash(rel))
+			if err != nil {
+				return nil
 			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			out = append(out, NoteEntry{Path: filepath.ToSlash(rel), ModTime: info.ModTime()})
 			return nil
 		})
 		if err != nil {
 			slog.Warn("vault index walk failed", "root", root, "error", err)
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
 }
 

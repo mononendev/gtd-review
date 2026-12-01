@@ -30,6 +30,9 @@ type Reviewer interface {
 	ActivationItem(ctx context.Context, t todoist.Task) (review.Item, error)
 	ScanDailyNotes(ctx context.Context) ([]proposer.ScannedAction, []string, error)
 	NoteIndex() []string
+	// Warms reports whether Warm does anything; Warm loads the review prompt into the proposer's cache.
+	Warms() bool
+	Warm(ctx context.Context, c *review.Context) error
 }
 
 var _ Reviewer = (*review.Runner)(nil)

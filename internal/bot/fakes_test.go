@@ -323,6 +323,10 @@ func (r *fakeReviewer) ScanDailyNotes(context.Context) ([]proposer.ScannedAction
 
 func (r *fakeReviewer) NoteIndex() []string { return r.noteIndex }
 
+func (r *fakeReviewer) Warms() bool { return false }
+
+func (r *fakeReviewer) Warm(ctx context.Context, c *review.Context) error { return nil }
+
 func (r *fakeReviewer) ProposeItem(_ context.Context, c *review.Context, it review.Item, _ *proposer.RuleState) (proposer.Proposal, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
