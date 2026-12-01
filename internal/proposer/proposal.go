@@ -88,6 +88,9 @@ type Proposal struct {
 	RelatedNote  *string       `json:"related_note"`
 	PlanDir      *string       `json:"plan_dir"`
 	Reply        *string       `json:"reply"`
+
+	// AnsweredBy is set only by Fallback when the secondary proposer answered; never part of the model schema.
+	AnsweredBy string `json:"answered_by,omitempty"`
 }
 
 // proposalKeys are the JSON keys a response must carry, in schema order.
@@ -192,6 +195,7 @@ type Turn struct {
 
 // AssistantTurn renders a proposal as the assistant turn that a later Revise call expects in its history.
 func AssistantTurn(p Proposal) (Turn, error) {
+	p.AnsweredBy = "" // bookkeeping, not part of the proposal the model sees
 	b, err := json.Marshal(p)
 	if err != nil {
 		return Turn{}, err

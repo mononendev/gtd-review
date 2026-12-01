@@ -69,6 +69,12 @@ server). The local server needs `/v1/chat/completions` with `json_schema` respon
 | `GTD_REVIEW_LOCAL_API_KEY` | none | never; sent as `Authorization: Bearer` when set |
 | `GTD_REVIEW_LOCAL_TIMEOUT` | `10m` | never; positive duration per HTTP attempt |
 | `GTD_REVIEW_LOCAL_THINKING` | `false` | never; `true` or `false`, turns model thinking on |
+| `GTD_REVIEW_PROPOSER_FALLBACK` | `none` | never; `none` or `claude`. `claude` needs `GTD_REVIEW_PROPOSER=local` and `GTD_REVIEW_ANTHROPIC_API_KEY` |
+
+With fallback `claude`, a call whose local endpoint is unavailable (no connection, a timeout, or 429/5xx after three
+attempts) is asked of Claude instead. Other local failures (invalid JSON, a 4xx) are not retried on Claude. Discord
+shows `answered by Claude: the local model was unavailable` under the reason of such a proposal. With fallback `none`
+the item shows `❓ proposer error: …`.
 
 ## Slash commands
 

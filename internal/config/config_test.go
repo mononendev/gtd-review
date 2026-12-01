@@ -214,3 +214,29 @@ func TestProposerInvalidValues(t *testing.T) {
 		t.Errorf("valid timeout/thinking: %+v, %v", c, err)
 	}
 }
+
+func TestProposerFallback(t *testing.T) {
+	local := map[string]string{EnvProposer: "local", EnvLocalBaseURL: "http://h/v1", EnvLocalModel: "m", EnvTodoistToken: "t", EnvVaultPath: "/v"}
+	c, err := load(env(local), ReviewRequired)
+	if err != nil || c.ProposerFallback != FallbackNone {
+		t.Fatalf("default fallback = %q, %v", c.ProposerFallback, err)
+	}
+	local[EnvProposerFallback] = "claude"
+	_, err = load(env(local), ReviewRequired)
+	if err == nil || err.Error() != "missing required environment variables: "+EnvAnthropicAPIKey {
+		t.Errorf("local+claude without key: %v", err)
+	}
+	local[EnvAnthropicAPIKey] = "k"
+	c, err = load(env(local), ReviewRequired)
+	if err != nil || c.ProposerFallback != FallbackClaude {
+		t.Errorf("local+claude with key: %q, %v", c.ProposerFallback, err)
+	}
+	_, err = load(env(map[string]string{EnvProposerFallback: "claude", EnvAnthropicAPIKey: "k"}), nil)
+	if err == nil || err.Error() != "GTD_REVIEW_PROPOSER_FALLBACK=claude needs GTD_REVIEW_PROPOSER=local" {
+		t.Errorf("claude+claude: %v", err)
+	}
+	_, err = load(env(map[string]string{EnvProposerFallback: "gpt"}), nil)
+	if err == nil || err.Error() != `GTD_REVIEW_PROPOSER_FALLBACK must be "none" or "claude", got "gpt"` {
+		t.Errorf("bad value: %v", err)
+	}
+}

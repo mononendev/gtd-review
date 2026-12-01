@@ -17,3 +17,15 @@ func TestNewProposerPicksByConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestNewProposerFallback(t *testing.T) {
+	base := config.Config{Proposer: config.ProposerLocal, LocalBaseURL: "http://x/v1", LocalModel: "m", AnthropicAPIKey: "k"}
+	base.ProposerFallback = config.FallbackClaude
+	if _, ok := newProposer(base).(*proposer.Fallback); !ok {
+		t.Error("local + claude fallback must give *proposer.Fallback")
+	}
+	base.ProposerFallback = config.FallbackNone
+	if _, ok := newProposer(base).(*proposer.Local); !ok {
+		t.Error("local + none must give *proposer.Local")
+	}
+}

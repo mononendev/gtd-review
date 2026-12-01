@@ -293,6 +293,9 @@ func captureText(p store.Proposal) string {
 	if prop != nil && prop.Reason != "" {
 		fmt.Fprintf(&sb, "\n_%s_", truncate(oneLine(prop.Reason), maxReason))
 	}
+	if prop != nil && prop.AnsweredBy != "" {
+		sb.WriteString("\n_answered by Claude: the local model was unavailable_")
+	}
 	if prop != nil && prop.Note != nil && strings.TrimSpace(prop.Note.Body) != "" {
 		sb.WriteString("\n> ")
 		sb.WriteString(strings.ReplaceAll(truncate(strings.TrimSpace(prop.Note.Body), maxPreview), "\n", "\n> "))

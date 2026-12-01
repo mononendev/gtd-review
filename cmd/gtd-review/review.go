@@ -73,6 +73,9 @@ func runReview(ctx context.Context, r *review.Runner, out io.Writer) error {
 			continue
 		}
 		fmt.Fprintf(out, "  proposal: %s\n  reason: %s\n", proposalLine(p), p.Reason)
+		if p.AnsweredBy != "" {
+			fmt.Fprintf(out, "  answered by: %s (local model unavailable)\n", p.AnsweredBy)
+		}
 		switch {
 		case problem != "":
 			fmt.Fprintf(out, "  result: ❓ %s\n", problem)

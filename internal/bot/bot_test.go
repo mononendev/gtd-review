@@ -740,3 +740,23 @@ func TestItemLineOneShowsCurrentTitleAndCapture(t *testing.T) {
 		}
 	}
 }
+
+func TestAnsweredByLineOnItemAndCapture(t *testing.T) {
+	e := newEnv(t)
+	const base = `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"which?","reason":"cryptic","related_note":null,"plan_dir":null,"reply":null`
+	const line = "answered by Claude: the local model was unavailable"
+	for _, kind := range []string{store.ProposalInbox, store.ProposalCapture} {
+		p := store.Proposal{Kind: kind, RawContent: "x", Proposal: json.RawMessage(base + `}`)}
+		if got := e.bot.itemText(p); strings.Contains(got, line) {
+			t.Errorf("%s without answered_by shows the line:\n%s", kind, got)
+		}
+		p.Proposal = json.RawMessage(base + `,"answered_by":"claude"}`)
+		got := e.bot.itemText(p)
+		if !strings.Contains(got, line) {
+			t.Errorf("%s with answered_by lacks the line:\n%s", kind, got)
+		}
+		if strings.Index(got, "cryptic") > strings.Index(got, line) {
+			t.Errorf("%s: line must follow the reason:\n%s", kind, got)
+		}
+	}
+}

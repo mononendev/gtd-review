@@ -42,6 +42,7 @@ const (
 	EnvLocalAPIKey       = "GTD_REVIEW_LOCAL_API_KEY"
 	EnvLocalTimeout      = "GTD_REVIEW_LOCAL_TIMEOUT"
 	EnvLocalThinking     = "GTD_REVIEW_LOCAL_THINKING"
+	EnvProposerFallback  = "GTD_REVIEW_PROPOSER_FALLBACK"
 )
 
 // Per-command required variables. An empty value counts as missing.
@@ -81,6 +82,14 @@ const (
 	ProposerLocal  ProposerKind = "local"
 )
 
+// FallbackKind says what answers when the local proposer's endpoint is down.
+type FallbackKind string
+
+const (
+	FallbackNone   FallbackKind = "none"
+	FallbackClaude FallbackKind = "claude"
+)
+
 // Config holds every setting. Secrets are plain strings: never log a Config.
 type Config struct {
 	DB                string
@@ -110,6 +119,7 @@ type Config struct {
 	LocalAPIKey       string
 	LocalTimeout      time.Duration // per HTTP attempt
 	LocalThinking     bool
+	ProposerFallback  FallbackKind // asked when the local endpoint is unavailable; local proposer only
 }
 
 // Location returns the time zone named by TZ.
@@ -153,6 +163,7 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		LocalModel:        getenv(EnvLocalModel),
 		LocalAPIKey:       getenv(EnvLocalAPIKey),
 		LocalTimeout:      10 * time.Minute,
+		ProposerFallback:  FallbackKind(get(EnvProposerFallback, string(FallbackNone))),
 	}
 
 	values := map[string]string{
@@ -169,11 +180,23 @@ func load(getenv func(string) string, required []string) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvProposer, ProposerClaude, ProposerLocal, c.Proposer)
 	}
+	switch c.ProposerFallback {
+	case FallbackNone:
+	case FallbackClaude:
+		if c.Proposer != ProposerLocal {
+			return Config{}, fmt.Errorf("%s=%s needs %s=%s", EnvProposerFallback, FallbackClaude, EnvProposer, ProposerLocal)
+		}
+	default:
+		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvProposerFallback, FallbackNone, FallbackClaude, c.ProposerFallback)
+	}
 	var missing []string
 	names := required
 	if slices.Contains(required, EnvProposer) {
 		if c.Proposer == ProposerLocal {
 			names = append(slices.Clone(required), EnvLocalBaseURL, EnvLocalModel)
+			if c.ProposerFallback == FallbackClaude {
+				names = append(names, EnvAnthropicAPIKey)
+			}
 		} else {
 			names = append(slices.Clone(required), EnvAnthropicAPIKey)
 		}
