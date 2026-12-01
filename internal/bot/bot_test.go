@@ -175,7 +175,7 @@ func TestApplyResultRendering(t *testing.T) {
 			want: []string{"✅ applied · 💤 Someday"}},
 		{name: "dry run", kind: apply.KindApply, status: store.StatusApplied,
 			res:  apply.Result{Status: apply.StatusApplied, DryRun: true, Outcome: "filed", Steps: []apply.StepResult{{Step: "move", Status: "dry_run"}, {Step: "update", Status: "dry_run"}}},
-			want: []string{"🧪 dry-run: would move, update", "move 🧪"}},
+			want: []string{"🧪 dry-run: would move, update"}},
 		{name: "failed", kind: apply.KindApply, status: store.StatusFailed, retryID: "retry:%d",
 			res:     apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "move", Status: "ok"}, {Step: "update", Status: "failed", Error: "HTTP 503"}}},
 			want:    []string{"move ✅, update ❌ (HTTP 503)", "tap Retry"},
@@ -200,6 +200,9 @@ func TestApplyResultRendering(t *testing.T) {
 
 			m := e.dc.msg(p.DiscordMessageID)
 			contains(t, m.Content, append([]string{"**buy milk**"}, c.want...)...)
+			if c.res.DryRun && strings.Contains(m.Content, "move 🧪") {
+				t.Errorf("dry run repeats the steps as a status line: %q", m.Content)
+			}
 			if c.buttons == nil && len(m.Comps) != 0 {
 				t.Errorf("buttons left: %v", labels(m.Comps))
 			}

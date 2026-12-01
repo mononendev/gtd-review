@@ -269,7 +269,8 @@ func kindLabel(k apply.Kind) string {
 // resultLines renders what an apply did, below the item text. ok is false for results that edit nothing.
 func resultLines(res apply.Result, kind apply.Kind) string {
 	var lines []string
-	if len(res.Steps) > 0 {
+	// A dry-run apply lists its steps once, in the "would …" line, not also as a per-step status line.
+	if len(res.Steps) > 0 && !(res.Status == apply.StatusApplied && res.DryRun) {
 		lines = append(lines, stepsLine(res.Steps))
 	}
 	switch res.Status {
