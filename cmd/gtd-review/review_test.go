@@ -223,9 +223,10 @@ func TestRunReview(t *testing.T) {
 	if in := fp.inputs["t1"]; len(in.Comments) != 1 || in.Comments[0] != "PLA 1kg" {
 		t.Errorf("t1 comments = %v", in.Comments)
 	}
-	if in := fp.inputs["t3"]; len(in.Candidates) != 1 || in.Candidates[0].Path != "10-Resources/Development/printer.md" {
+	if in := fp.inputs["t3"]; len(in.Candidates) == 0 || in.Candidates[0].Path != "10-Resources/Development/printer.md" {
 		t.Errorf("t3 candidates = %v", in.Candidates)
 	}
+	// ("notes" folds to "note", so the note template file name matches too, after the printer note.)
 	// Items are proposed oldest first.
 	if fmt.Sprint(fp.inputs["t1"].AddedAt.Before(fp.inputs["t7"].AddedAt)) != "true" {
 		t.Error("added_at not carried")

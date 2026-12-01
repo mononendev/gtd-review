@@ -13,7 +13,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
-const unsureJSON = `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"which printer?","reason":"cryptic","related_note":null,"plan_dir":null}`
+const unsureJSON = `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"which printer?","reason":"cryptic","related_note":null,"plan_dir":null,"reply":null}`
 
 func messageBody(text, stop string) string {
 	b, _ := json.Marshal(map[string]any{
@@ -72,10 +72,10 @@ func TestClaudeProposeRequestAndResponse(t *testing.T) {
 			t.Errorf("%s is sent; this API version rejects sampling parameters", k)
 		}
 	}
-	if eff := body["output_config"].(map[string]any)["effort"]; eff != "low" {
-		t.Errorf("effort = %v, want low", eff)
+	if eff := body["output_config"].(map[string]any)["effort"]; eff != "medium" {
+		t.Errorf("effort = %v, want medium", eff)
 	}
-	if body["max_tokens"].(float64) != 8192 {
+	if body["max_tokens"].(float64) != 16000 {
 		t.Errorf("max_tokens = %v", body["max_tokens"])
 	}
 	system := body["system"].([]any)
@@ -98,8 +98,20 @@ func TestClaudeProposeRequestAndResponse(t *testing.T) {
 	if string(schema) != string(want) {
 		t.Errorf("schema differs from BuildSchema:\n got %s\nwant %s", schema, want)
 	}
-	if _, has := body["tools"]; has {
-		t.Error("structured output must not also send tools")
+	tools, _ := body["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("tools = %v, want only web_fetch", body["tools"])
+	}
+	wf := tools[0].(map[string]any)
+	if wf["type"] != "web_fetch_20260318" || wf["name"] != "web_fetch" || wf["max_uses"] != float64(2) ||
+		wf["max_content_tokens"] != float64(8000) {
+		t.Errorf("web fetch tool = %v", wf)
+	}
+	if us, _ := wf["url_sources"].(map[string]any); us["server_tool_results"].(map[string]any)["type"] != "none" {
+		t.Errorf("url_sources = %v, want server_tool_results none", wf["url_sources"])
+	}
+	if c, has := wf["citations"].(map[string]any); has && c["enabled"] == true {
+		t.Errorf("citations are on: %v", wf)
 	}
 	msgs := body["messages"].([]any)
 	if len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "user" ||
@@ -135,7 +147,7 @@ func TestClaudeRejectsBadResponses(t *testing.T) {
 		"invalid json": {"I think this is a task", "end_turn"},
 		"truncated":    {unsureJSON[:60], "max_tokens"},
 		"refusal":      {"", "refusal"},
-		"missing key":  {strings.Replace(unsureJSON, `"plan_dir":null`, `"x":null`, 1), "end_turn"},
+		"missing key":  {strings.Replace(unsureJSON, `"reply":null`, `"x":null`, 1), "end_turn"},
 		"extra key":    {strings.Replace(unsureJSON, `"reason":"cryptic"`, `"reason":"cryptic","bonus":1`, 1), "end_turn"},
 		"wrong type":   {strings.Replace(unsureJSON, `"next":false`, `"next":"false"`, 1), "end_turn"},
 		"fenced json":  {"```json\n" + unsureJSON + "\n```", "end_turn"},
@@ -172,16 +184,17 @@ func TestClaudeReviseSendsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := (*bodies)[0]["messages"].([]any)
-	var roles []string
-	for _, m := range msgs {
-		roles = append(roles, m.(map[string]any)["role"].(string))
+	if len(msgs) != 1 || msgs[0].(map[string]any)["role"] != "user" {
+		t.Fatalf("messages = %v, want one user message holding the whole conversation", msgs)
 	}
-	if got := strings.Join(roles, ","); got != "user,assistant,user,assistant,user" {
-		t.Errorf("roles = %s", got)
-	}
-	last := msgs[len(msgs)-1].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(last, "put it in Cars") {
-		t.Errorf("last message = %q", last)
+	texts := blockTexts(msgs[0])
+	if len(texts) != 5 || !strings.Contains(texts[0], "<capture>") ||
+		!strings.Contains(texts[1], "<previous_proposal>") || !strings.Contains(texts[1], "action: \"trash\"") ||
+		strings.Contains(texts[1], "title:") || strings.Contains(texts[1], "labels:") ||
+		!strings.Contains(texts[2], "no, keep it") ||
+		!strings.Contains(texts[3], "which printer?") ||
+		!strings.Contains(texts[4], "put it in Cars") {
+		t.Errorf("blocks = %q", texts)
 	}
 	if _, err := c.Revise(ctxWith(testPC()), ProposalInput{}, []Turn{{Role: "system", Content: "x"}}, "y"); err == nil {
 		t.Error("want error for unknown role")
@@ -216,4 +229,123 @@ func TestClaudeCaptureRequest(t *testing.T) {
 	if !strings.Contains(text, "direct vault capture") || !strings.Contains(text, "squat 100kg") {
 		t.Errorf("capture user message = %q", text)
 	}
+}
+
+func fetchMessage(blocks []any, stop string, fetches int) string {
+	b, _ := json.Marshal(map[string]any{
+		"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test",
+		"content": blocks, "stop_reason": stop, "stop_sequence": nil,
+		"usage": map[string]any{
+			"input_tokens": 100, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 0, "output_tokens": 50,
+			"server_tool_use": map[string]any{"web_fetch_requests": fetches},
+		},
+	})
+	return string(b)
+}
+
+func fetchBlocks(result map[string]any, final string) []any {
+	return []any{
+		map[string]any{"type": "text", "text": "Let me read the link."},
+		map[string]any{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_fetch", "input": map[string]any{"url": "https://example.com/a"}},
+		map[string]any{"type": "web_fetch_tool_result", "tool_use_id": "srvtoolu_1", "content": result},
+		map[string]any{"type": "text", "text": final},
+	}
+}
+
+func TestClaudeWebFetchMultiBlockResponse(t *testing.T) {
+	page := map[string]any{
+		"type": "web_fetch_result", "url": "https://example.com/a", "retrieved_at": "2026-12-01T00:00:00Z",
+		"content": map[string]any{"type": "document", "title": "A", "source": map[string]any{"type": "text", "media_type": "text/plain", "data": "page text"}},
+	}
+	c, _ := fakeAPI(t, func(w http.ResponseWriter, _ int) {
+		io.WriteString(w, fetchMessage(fetchBlocks(page, unsureJSON), "end_turn", 1))
+	})
+	p, err := c.Propose(ctxWith(testPC()), ProposalInput{TaskID: "1", Content: "https://example.com/a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Action != ActionUnsure {
+		t.Fatalf("proposal = %+v (the final text block is the answer, not the first)", p)
+	}
+	if u := c.Totals(); u.Calls != 1 || u.WebFetches != 1 || u.InputTokens != 100 || u.CacheReadTokens != 900 {
+		t.Errorf("totals = %+v", u)
+	}
+}
+
+func TestClaudeWebFetchErrorDoesNotFailProposal(t *testing.T) {
+	failed := map[string]any{"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"}
+	c, _ := fakeAPI(t, func(w http.ResponseWriter, _ int) {
+		io.WriteString(w, fetchMessage(fetchBlocks(failed, unsureJSON), "end_turn", 1))
+	})
+	if _, err := c.Propose(ctxWith(testPC()), ProposalInput{TaskID: "1", Content: "https://example.com/a"}); err != nil {
+		t.Fatalf("fetch error failed the proposal: %v", err)
+	}
+	if u := c.Totals(); u.WebFetches != 1 {
+		t.Errorf("totals = %+v", u)
+	}
+}
+
+func TestClaudeWebFetchToolConstantAcrossCalls(t *testing.T) {
+	c, bodies := fakeAPI(t, func(w http.ResponseWriter, _ int) { io.WriteString(w, messageBody(unsureJSON, "end_turn")) })
+	pc := testPC()
+	ctx := ctxWith(pc)
+	c.Propose(ctx, ProposalInput{TaskID: "1", Content: "a"})
+	c.Propose(ctx, ProposalInput{Source: SourceCapture, Content: "b"})
+	c.Revise(ctx, ProposalInput{TaskID: "2", Content: "c"}, []Turn{{Role: RoleAssistant, Content: unsureJSON}}, "fix")
+	var tools []string
+	for _, b := range *bodies {
+		raw, _ := json.Marshal(b["tools"])
+		tools = append(tools, string(raw))
+	}
+	if len(tools) != 3 || tools[0] == "" || tools[0] == "null" || tools[0] != tools[1] || tools[1] != tools[2] {
+		t.Errorf("tools differ between calls: %v", tools)
+	}
+}
+
+func TestClaudeContinuesAfterPauseTurn(t *testing.T) {
+	c, bodies := fakeAPI(t, func(w http.ResponseWriter, n int) {
+		if n == 1 {
+			io.WriteString(w, fetchMessage([]any{
+				map[string]any{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_fetch", "input": map[string]any{"url": "https://example.com/a"}},
+			}, "pause_turn", 1))
+			return
+		}
+		io.WriteString(w, messageBody(unsureJSON, "end_turn"))
+	})
+	if _, err := c.Propose(ctxWith(testPC()), ProposalInput{TaskID: "1", Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*bodies) != 2 {
+		t.Fatalf("requests = %d, want 2", len(*bodies))
+	}
+	msgs := (*bodies)[1]["messages"].([]any)
+	if len(msgs) != 2 || msgs[1].(map[string]any)["role"] != "assistant" {
+		t.Errorf("continuation messages = %v", msgs)
+	}
+	if u := c.Totals(); u.Calls != 2 || u.WebFetches != 1 {
+		t.Errorf("totals = %+v", u)
+	}
+}
+
+func TestClaudeRejectedTurn(t *testing.T) {
+	c, bodies := fakeAPI(t, func(w http.ResponseWriter, _ int) { io.WriteString(w, messageBody(unsureJSON, "end_turn")) })
+	history := []Turn{{Role: RoleAssistant, Content: unsureJSON}, {Role: RoleRejected, Content: "note needs a note object"}}
+	if _, err := c.Revise(ctxWith(testPC()), ProposalInput{TaskID: "1", Content: "x"}, history, ""); err != nil {
+		t.Fatal(err)
+	}
+	msgs := (*bodies)[0]["messages"].([]any)
+	texts := blockTexts(msgs[0])
+	if len(msgs) != 1 || len(texts) != 3 || !strings.Contains(texts[1], "which printer?") ||
+		texts[2] != "Your proposal was rejected: note needs a note object. Return a corrected proposal." {
+		t.Errorf("messages = %v", msgs)
+	}
+}
+
+// blockTexts returns the text of every content block of one request message.
+func blockTexts(msg any) []string {
+	var out []string
+	for _, b := range msg.(map[string]any)["content"].([]any) {
+		out = append(out, b.(map[string]any)["text"].(string))
+	}
+	return out
 }

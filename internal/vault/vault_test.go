@@ -90,6 +90,7 @@ func TestSearch(t *testing.T) {
 		"10-Resources/Infrastructure/Ceph Upgrade Plan.md", // name: ceph+upgrade
 		"10-Resources/Infrastructure/Misc.md",              // heading: ceph+upgrade
 		"10-Resources/Infrastructure/Ceph Blip.md",         // name: ceph
+		"10-Resources/Gaming/Zelda.md",                     // body only: ceph
 	}
 	if strings.Join(paths, "|") != strings.Join(want, "|") {
 		t.Errorf("Search = %v, want %v", paths, want)
@@ -106,6 +107,79 @@ func TestSearch(t *testing.T) {
 	}
 	if got := v.Search("ceph", 0); got != nil {
 		t.Errorf("limit 0 = %v", got)
+	}
+}
+
+func TestSearchBodyAndPlurals(t *testing.T) {
+	v := newVault(t)
+	put(t, v.root, "10-Resources/Personal/Social & Philosophy.md",
+		"# Social & Philosophy\n\n- **Quotes:** \"It is possible to commit no mistakes and still lose.\"\n")
+	put(t, v.root, "10-Resources/Personal/Unrelated.md", "# Gardening\ntomatoes and beans")
+	put(t, v.root, "10-Resources/Reading/Quote Collection.md", "# Collected sayings\nnothing relevant")
+	put(t, v.root, "10-Resources/Reading/Heading.md", "# Famous quotes\nnothing relevant")
+
+	var paths []string
+	for _, c := range v.Search("a quote about mistakes", 5) {
+		paths = append(paths, c.Path)
+	}
+	want := []string{
+		"10-Resources/Reading/Heading.md",              // heading: quote (folded)
+		"10-Resources/Reading/Quote Collection.md",     // name: quote
+		"10-Resources/Personal/Social & Philosophy.md", // body only: quote+mistakes
+	}
+	if strings.Join(paths, "|") != strings.Join(want, "|") {
+		t.Errorf("Search = %v, want %v", paths, want)
+	}
+	// Body-only plural: query "quotes" finds the singular and vice versa.
+	if got := v.Search("quote", 5); len(got) == 0 || got[len(got)-1].Path != "10-Resources/Personal/Social & Philosophy.md" {
+		t.Errorf("body match missing: %v", got)
+	}
+	// Only the first 8 KiB of a body is searched.
+	put(t, v.root, "10-Resources/Big.md", "# Big\n"+strings.Repeat("x", headBytes)+" zebra")
+	if got := v.Search("zebra", 5); len(got) != 0 {
+		t.Errorf("text beyond the read cap matched: %v", got)
+	}
+}
+
+func TestSearchIgnoresURLsAndNonWriteRoots(t *testing.T) {
+	v := newVault(t)
+	put(t, v.root, "00-System/Utility/Reddit tips.md", "# Tips\nreddit piracy comments https://www.reddit.com/r/Piracy/s/kvEhgZjgWX")
+	put(t, v.root, "20-Archive/old.md", "# Old\nthe reddit piracy thread")
+	put(t, v.root, "10-Resources/Links.md", "# Links\nsee https://www.reddit.com/r/Piracy/s/abc and http://example.com/page")
+	got := v.Search("https://www.reddit.com/r/Piracy/s/kvEhgZjgWX", 5)
+	if len(got) != 0 {
+		t.Errorf("URL-only query found %v", got)
+	}
+	// Words outside URLs still match, but only in the write roots' bodies.
+	var paths []string
+	for _, c := range v.Search("reddit piracy thread", 5) {
+		paths = append(paths, c.Path)
+	}
+	if strings.Join(paths, "|") != "00-System/Utility/Reddit tips.md" {
+		// name match in 00-System is allowed (name weight), body-only matches in 00-System/20-Archive are not.
+		t.Errorf("Search = %v", paths)
+	}
+	// A URL's words in a body do not match a query word.
+	if got := v.Search("example page", 5); len(got) != 0 {
+		t.Errorf("URL text in a body matched: %v", got)
+	}
+}
+
+func TestNoteIndex(t *testing.T) {
+	v := newVault(t)
+	put(t, v.root, "10-Resources/B.md", "x")
+	put(t, v.root, "10-Resources/A/z.md", "x")
+	put(t, v.root, "10-Resources/.trash/old.md", "x")
+	put(t, v.root, "10-Resources/.hidden.md", "x")
+	put(t, v.root, "10-Resources/pic.png", "x")
+	put(t, v.root, "Daily Notes/11-30-2026.md", "x")
+	put(t, v.root, "Swole/Bench.md", "x")
+	put(t, v.root, "20-Archive/old.md", "x")
+	put(t, v.root, ".obsidian/x.md", "x")
+	got := strings.Join(v.NoteIndex(), "|")
+	want := "10-Resources/A/z.md|10-Resources/B.md|Daily Notes/11-30-2026.md|Swole/Bench.md"
+	if got != want {
+		t.Errorf("NoteIndex = %s, want %s", got, want)
 	}
 }
 

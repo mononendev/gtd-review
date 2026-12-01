@@ -16,6 +16,9 @@ import (
 	"github.com/mononendev/gtd-review/internal/vault"
 )
 
+// invalidPrefix starts a problem text that comes from proposer.Validate.
+const invalidPrefix = "invalid: "
+
 const (
 	maxCandidates = 5
 	maxExamples   = 8
@@ -81,6 +84,7 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 		LabelRules:   refs.LabelRules,
 		ProjectMap:   refs.ProjectMap,
 		PlanDirs:     r.opts.PlanDirs,
+		NoteIndex:    r.v.NoteIndex(),
 	}
 	projects, err := r.todo.ListProjects(ctx)
 	if err != nil {
@@ -263,7 +267,7 @@ func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer
 	vc.Source = it.Input.Source
 	p = proposer.Canonicalize(p, vc)
 	if err := proposer.Validate(p, vc); err != nil {
-		return p, "invalid: " + err.Error()
+		return p, invalidPrefix + err.Error()
 	}
 	if it.IsCapture() {
 		return p, "" // no task: the next-action and p1 rules and the review's rule state do not apply
@@ -278,12 +282,17 @@ func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer
 // ProposeItem asks the proposer, validates the answer and applies the bot-side rules. A non-empty problem means
 // show the item as ❓ with that text; the proposal is returned anyway so it can be stored, with project, section and label names in the live spelling. err is a proposer
 // failure. Call it in item order with one state per review. For a capture, state is not used and may be nil.
+//
+// When the answer fails Validate, the proposer gets one more call in the same conversation with the exact error
+// (see retry). The code never repairs a proposal itself.
 func (r *Runner) ProposeItem(ctx context.Context, c *Context, it Item, state *proposer.RuleState) (proposer.Proposal, string, error) {
-	p, err := r.p.Propose(proposer.WithPromptContext(ctx, &c.Prompt), it.Input)
+	ctx = proposer.WithPromptContext(ctx, &c.Prompt)
+	raw, err := r.p.Propose(ctx, it.Input)
 	if err != nil {
 		return proposer.Proposal{}, "", err
 	}
-	p, problem := r.check(c, it, p, state)
+	p, problem := r.check(c, it, raw, state)
+	p, problem = r.retry(ctx, c, it, nil, raw, p, problem, state)
 	return p, problem, nil
 }
 
@@ -291,12 +300,39 @@ func (r *Runner) ProposeItem(ctx context.Context, c *Context, it Item, state *pr
 // proposer.AssistantTurn). state must not already hold this item's earlier proposal, or its own next would count
 // against it.
 func (r *Runner) ReviseItem(ctx context.Context, c *Context, it Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error) {
-	p, err := r.p.Revise(proposer.WithPromptContext(ctx, &c.Prompt), it.Input, history, userMessage)
+	ctx = proposer.WithPromptContext(ctx, &c.Prompt)
+	raw, err := r.p.Revise(ctx, it.Input, history, userMessage)
 	if err != nil {
 		return proposer.Proposal{}, "", err
 	}
-	p, problem := r.check(c, it, p, state)
+	p, problem := r.check(c, it, raw, state)
+	// The retry's conversation: the history, Alex's message, then the rejected answer.
+	turns := append(slices.Clone(history), proposer.Turn{Role: proposer.RoleUser, Content: userMessage})
+	p, problem = r.retry(ctx, c, it, turns, raw, p, problem, state)
 	return p, problem, nil
+}
+
+// retry gives the model one more call when its answer raw failed Validate (problem starts with "invalid: "; rule
+// problems are not retried). The call repeats the conversation, adds raw as the assistant turn and the validation
+// error as the next turn. If that call fails, the first answer and its problem stand; otherwise the second
+// answer's result does, valid or not.
+func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []proposer.Turn, raw, p proposer.Proposal, problem string, state *proposer.RuleState) (proposer.Proposal, string) {
+	validationErr, ok := strings.CutPrefix(problem, invalidPrefix)
+	if !ok {
+		return p, problem
+	}
+	at, err := proposer.AssistantTurn(raw)
+	if err != nil {
+		return p, problem
+	}
+	turns = append(turns, at, proposer.Turn{Role: proposer.RoleRejected, Content: validationErr})
+	again, err := r.p.Revise(ctx, it.Input, turns, "")
+	if err != nil {
+		r.opts.Logger.Warn("validation retry failed", "task_id", it.Task.ID, "err", err)
+		return p, problem
+	}
+	r.opts.Logger.Info("validation retry", "task_id", it.Task.ID, "rejected", validationErr)
+	return r.check(c, it, again, state)
 }
 
 // Usage returns the proposer's token totals so far, or zero when the proposer does not count tokens.

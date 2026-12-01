@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -26,33 +27,49 @@ type Candidate struct {
 
 var stopwords = map[string]bool{}
 
+// urlRe matches links so that the words inside them (host, path, share ids) never count as search tokens.
+var urlRe = regexp.MustCompile(`(?i)(?:https?://|www\.)\S+`)
+
 func init() {
 	for _, w := range strings.Fields(`a about above after again all also am an and any are aren as at be because been before
 		being below between both but by can cannot could did do does doing down during each few for from further had has have
 		having her here hers him his how into its itself just more most my nor not off once only other our out over own same
 		she should so some such than that the their theirs them then there these they this those through too under until
-		upon very was were what when where which while who whom why will with would you your yours`) {
+		upon very was were what when where which while who whom why will with would you your yours http https www com`) {
 		stopwords[w] = true
 	}
 }
 
+// Search weights: a token in the file name or first heading counts nameWeight, a token only in the body counts 1.
+// Body matches therefore break ties and find notes with no name overlap, but never outrank a name or heading match.
+const nameWeight = 100
+
+// fold strips one trailing "s" from tokens longer than 3 characters so "quotes" and "quote" meet.
+func fold(t string) string {
+	if utf8.RuneCountInString(t) > 3 && strings.HasSuffix(t, "s") {
+		return t[:len(t)-1]
+	}
+	return t
+}
+
 // tokens lowercases s, splits it on anything that is not a letter or digit, and drops stopwords and tokens shorter
-// than 3 characters.
+// than 3 characters. Tokens are plural-folded (see fold).
 func tokens(s string) map[string]bool {
 	out := map[string]bool{}
-	for _, t := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+	for _, t := range strings.FieldsFunc(strings.ToLower(urlRe.ReplaceAllString(s, " ")), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
 		if utf8.RuneCountInString(t) < 3 || stopwords[t] {
 			continue
 		}
-		out[t] = true
+		out[fold(t)] = true
 	}
 	return out
 }
 
 // Search returns up to limit Markdown notes ranked by how many distinct query tokens appear in the file name or the
-// first "# " heading. Notes with no overlap are dropped; ties sort by path. Directories that start with "." (such as
+// first "# " heading (weight nameWeight each) and in the first 8 KiB of the body (weight 1 each). Plurals fold
+// ("quotes" matches "quote"). Notes with no overlap are dropped; ties sort by path. Directories that start with "." (such as
 // .obsidian) are skipped.
 func (v *Vault) Search(query string, limit int) []Candidate {
 	q := tokens(query)
@@ -88,20 +105,32 @@ func (v *Vault) Search(query string, limit int) []Candidate {
 		for t := range tokens(firstHeading(head)) {
 			words[t] = true
 		}
+		rel, err := filepath.Rel(v.root, p)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		// Body text only counts in the notes Alex can write to, not in 00-System or 20-Archive.
+		bodyOK := writeRoot(rel) != ""
+		var body map[string]bool
 		score := 0
 		for t := range q {
-			if words[t] {
-				score++
+			switch {
+			case words[t]:
+				score += nameWeight
+			case bodyOK:
+				if body == nil {
+					body = tokens(head)
+				}
+				if body[t] {
+					score++
+				}
 			}
 		}
 		if score == 0 {
 			return nil
 		}
-		rel, err := filepath.Rel(v.root, p)
-		if err != nil {
-			return nil
-		}
-		hits = append(hits, scored{Candidate{Path: filepath.ToSlash(rel), Excerpt: excerpt(head)}, score})
+		hits = append(hits, scored{Candidate{Path: rel, Excerpt: excerpt(head)}, score})
 		return nil
 	})
 	if err != nil {
@@ -120,6 +149,42 @@ func (v *Vault) Search(query string, limit int) []Candidate {
 	for i, h := range hits {
 		out[i] = h.c
 	}
+	return out
+}
+
+// NoteIndex returns the vault-relative path of every Markdown note under the WriteRoots, sorted. Hidden files and
+// directories (such as .obsidian or .trash) are skipped. A missing root contributes nothing.
+func (v *Vault) NoteIndex() []string {
+	var out []string
+	for _, root := range WriteRoots {
+		base := filepath.Join(v.root, root)
+		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if p != base && strings.HasPrefix(d.Name(), ".") {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() || !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".md") {
+				return nil
+			}
+			rel, err := filepath.Rel(v.root, p)
+			if err == nil {
+				out = append(out, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if err != nil {
+			slog.Warn("vault index walk failed", "root", root, "error", err)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 

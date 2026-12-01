@@ -24,6 +24,8 @@ type PromptContext struct {
 	Projects     []ProjectInfo
 	Labels       []string // live Todoist labels
 	PlanDirs     []string // allowed plan_dir values; empty when plan sessions are off
+	// NoteIndex lists every note path under the vault's write roots, sorted (vault.NoteIndex).
+	NoteIndex []string
 }
 
 type pcKey struct{}
@@ -83,6 +85,7 @@ func BuildSystemPrompt(pc PromptContext) string {
 			fmt.Fprintf(&proj, "  open task: %s\n", esc(t))
 		}
 	}
+	section(&b, "vault_notes", strings.Join(pc.NoteIndex, "\n"))
 	section(&b, "projects", proj.String())
 	section(&b, "labels", strings.Join(ProposalLabels(pc.Labels), ", "))
 	if len(pc.PlanDirs) > 0 {
@@ -144,7 +147,7 @@ func writeCandidates(b *strings.Builder, cs []NoteCandidate) {
 		b.WriteString("<candidate_notes>none</candidate_notes>\n\n")
 	}
 	for _, c := range cs {
-		fmt.Fprintf(b, "<candidate_note path=%q>\n%s\n</candidate_note>\n\n", esc(c.Path), esc(strings.TrimSpace(c.Excerpt)))
+		fmt.Fprintf(b, "<candidate_note path=%q>\n%s\n</candidate_note>\n\n", c.Path, esc(strings.TrimSpace(c.Excerpt)))
 	}
 }
 

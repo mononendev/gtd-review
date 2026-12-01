@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mononendev/gtd-review/internal/vault"
 )
@@ -64,6 +65,9 @@ func Canonicalize(p Proposal, vc ValidationContext) Proposal {
 
 func ptrTo[T any](v T) *T { return &v }
 
+// MaxReply is the longest reply text Validate accepts.
+const MaxReply = 1000
+
 func blank(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
 
 // Validate checks a proposal against the contract and live data. It rejects and never repairs: the error text is
@@ -77,6 +81,9 @@ func Validate(p Proposal, vc ValidationContext) error {
 		if err := validateCapture(p); err != nil {
 			return err
 		}
+	}
+	if p.Reply != nil && utf8.RuneCountInString(*p.Reply) > MaxReply {
+		return fmt.Errorf("reply is longer than %d characters", MaxReply)
 	}
 	if strings.TrimSpace(p.Reason) == "" {
 		return fmt.Errorf("reason is empty")

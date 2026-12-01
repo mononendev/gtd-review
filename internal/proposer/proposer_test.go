@@ -116,14 +116,14 @@ func TestBuildSchemaPlanDirNullWhenEmpty(t *testing.T) {
 
 func TestParseProposal(t *testing.T) {
 	good := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,
-"due":null,"note":null,"first_actions":[],"question":"what?","reason":"r","related_note":null,"plan_dir":null}`
+"due":null,"note":null,"first_actions":[],"question":"what?","reason":"r","related_note":null,"plan_dir":null,"reply":null}`
 	p, err := ParseProposal([]byte(good))
 	if err != nil || p.Action != "unsure" || *p.Question != "what?" {
 		t.Fatalf("ParseProposal = %+v, %v", p, err)
 	}
 	bad := map[string]string{
 		"not json":      `nope`,
-		"missing key":   strings.Replace(good, `"plan_dir":null`, `"x":1`, 1),
+		"missing key":   strings.Replace(good, `"reply":null`, `"x":1`, 1),
 		"unknown key":   strings.Replace(good, `"reason":"r"`, `"reason":"r","extra":1`, 1),
 		"wrong type":    strings.Replace(good, `"next":false`, `"next":"no"`, 1),
 		"null labels":   strings.Replace(good, `"labels":[]`, `"labels":null`, 1),
@@ -559,5 +559,44 @@ func TestSystemPromptSameForBothSources(t *testing.T) {
 		if !strings.Contains(sys, want) {
 			t.Errorf("system prompt lacks %q", want)
 		}
+	}
+}
+
+func TestSystemPromptNoteIndex(t *testing.T) {
+	pc := testPC()
+	pc.NoteIndex = []string{"10-Resources/Personal/Social & Philosophy.md", "Swole/Bench.md"}
+	got := BuildSystemPrompt(pc)
+	want := "<vault_notes>\n10-Resources/Personal/Social & Philosophy.md\nSwole/Bench.md\n</vault_notes>"
+	if !strings.Contains(got, want) {
+		t.Errorf("system prompt lacks the index (paths verbatim, one per line):\n%s", got)
+	}
+	if strings.Contains(BuildSystemPrompt(testPC()), "vault_notes") {
+		t.Error("empty index renders a section")
+	}
+	msg := BuildUserMessage(ProposalInput{Content: "x", Candidates: []NoteCandidate{{Path: "10-Resources/A & B.md", Excerpt: "e"}}})
+	if !strings.Contains(msg, `path="10-Resources/A & B.md"`) {
+		t.Errorf("candidate path is escaped: %s", msg)
+	}
+}
+
+func TestReplyField(t *testing.T) {
+	vc := testPC().Validation(nil, func(string) bool { return false })
+	p := validTask()
+	p.Reply = ptr("Moved it to Cars because the part is for the truck.")
+	if err := Validate(p, vc); err != nil {
+		t.Errorf("short reply rejected: %v", err)
+	}
+	p.Reply = ptr(strings.Repeat("é", MaxReply+1))
+	if err := Validate(p, vc); err == nil {
+		t.Error("over-long reply accepted")
+	}
+	props := BuildSchema(testPC(), SourceInbox)["properties"].(map[string]any)
+	if _, ok := props["reply"]; !ok {
+		t.Error("schema has no reply")
+	}
+	good := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"q","reason":"r","related_note":null,"plan_dir":null,"reply":"yes"}`
+	got, err := ParseProposal([]byte(good))
+	if err != nil || got.Reply == nil || *got.Reply != "yes" {
+		t.Errorf("parse: %+v %v", got, err)
 	}
 }

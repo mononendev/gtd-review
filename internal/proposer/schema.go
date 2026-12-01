@@ -117,6 +117,7 @@ func BuildSchema(pc PromptContext, source string) map[string]any {
 		"reason":        map[string]any{"type": "string"},
 		"related_note":  nullableString(),
 		"plan_dir":      nullableEnum(pc.PlanDirs),
+		"reply":         nullableString(),
 	}
 	required := make([]any, len(proposalKeys))
 	for i, k := range proposalKeys {

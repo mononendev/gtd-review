@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,8 +17,27 @@ import (
 const (
 	requestTimeout = 60 * time.Second
 	maxRetries     = 4
-	maxTokens      = 8192
+	maxTokens      = 16000
+	// maxPauses bounds the continuations after a pause_turn stop.
+	maxPauses = 3
+	// maxFetches and maxFetchTokens cap the server-side web fetches of one call and the page text each adds.
+	maxFetches     = 2
+	maxFetchTokens = 8000
 )
+
+// webFetchTool is Anthropic's server-side fetch tool. It is one constant definition for every call, so the cached
+// prefix (tools, then system) stays the same across items. Citations are off (the default). Structured outputs and
+// server tools work together without a beta header.
+var webFetchTool = anthropic.WebFetchTool20260318Param{
+	MaxUses:          anthropic.Int(maxFetches),
+	MaxContentTokens: anthropic.Int(maxFetchTokens),
+	// A page that was fetched cannot lead the model to more URLs: only URLs in the item text or Alex's messages.
+	URLSources: anthropic.WebFetchURLSourcesParam{
+		ServerToolResults: anthropic.WebFetchURLSourcesServerToolResultsUnionParam{
+			OfNone: &anthropic.WebFetchURLSourceNoneParam{},
+		},
+	},
+}
 
 // Usage counts the tokens of one call or a sum of calls.
 type Usage struct {
@@ -26,10 +46,11 @@ type Usage struct {
 	CacheReadTokens     int64 // input served from the prompt cache
 	CacheCreationTokens int64 // input written to the prompt cache
 	OutputTokens        int64
+	WebFetches          int64 // server-side web fetches the model made
 }
 
 // Claude is the Anthropic implementation of Proposer. It sends no sampling parameters (this API version rejects
-// them) and uses output_config.format (JSON-schema structured output) and needs the review's PromptContext in the context (WithPromptContext).
+// them), uses output_config.format (JSON-schema structured output) and the server-side web fetch tool, and needs the review's PromptContext in the context (WithPromptContext).
 type Claude struct {
 	client anthropic.Client
 	model  string
@@ -75,70 +96,75 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 	if !ok {
 		return Proposal{}, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
 	}
-	messages := []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(BuildUserMessage(in)))}
+	// The whole conversation is one user message. With the earlier proposal as a real assistant turn (JSON), live
+	// Revise calls collapsed into an empty proposal (all null, reason "" or "x") in 7 of 16 runs; with the
+	// proposal as text inside the user message it was 0 of 16 (2026-12-01).
+	blocks := []anthropic.ContentBlockParamUnion{anthropic.NewTextBlock(BuildUserMessage(in))}
 	for _, t := range history {
 		switch t.Role {
-		case "user":
-			messages = append(messages, anthropic.NewUserMessage(anthropic.NewTextBlock(reviseMessage(t.Content))))
-		case "assistant":
-			messages = append(messages, anthropic.NewAssistantMessage(anthropic.NewTextBlock(t.Content)))
+		case RoleUser:
+			blocks = append(blocks, anthropic.NewTextBlock(reviseMessage(t.Content)))
+		case RoleAssistant:
+			blocks = append(blocks, anthropic.NewTextBlock(previousProposalMessage(t.Content)))
+		case RoleRejected:
+			blocks = append(blocks, anthropic.NewTextBlock(rejectedMessage(t.Content)))
 		default:
 			return Proposal{}, fmt.Errorf("proposer: unknown turn role %q", t.Role)
 		}
 	}
 	if correction != "" {
-		messages = append(messages, anthropic.NewUserMessage(anthropic.NewTextBlock(reviseMessage(correction))))
+		blocks = append(blocks, anthropic.NewTextBlock(reviseMessage(correction)))
 	}
+	messages := []anthropic.MessageParam{anthropic.NewUserMessage(blocks...)}
 
-	start := time.Now()
-	msg, err := c.client.Messages.New(ctx, anthropic.MessageNewParams{
+	params := anthropic.MessageNewParams{
 		Model:     anthropic.Model(c.model),
 		MaxTokens: maxTokens,
 		System: []anthropic.TextBlockParam{{
 			Text:         BuildSystemPrompt(*pc),
 			CacheControl: anthropic.NewCacheControlEphemeralParam(),
 		}},
-		Messages: messages,
+		Tools: []anthropic.ToolUnionParam{{OfWebFetchTool20260318: &webFetchTool}},
 		OutputConfig: anthropic.OutputConfigParam{
-			// Low effort keeps adaptive thinking from eating max_tokens before the JSON answer.
-			Effort: anthropic.OutputConfigEffortLow,
+			// Low effort made Revise return an empty proposal (all null, reason "" or "x") about two times in three
+			// (2026-12-01 live check, with and without the fetch tool); medium did not (0 of 3). max_tokens leaves
+			// room for the thinking that medium adds.
+			Effort: anthropic.OutputConfigEffortMedium,
 			Format: anthropic.JSONOutputFormatParam{Schema: BuildSchema(*pc, in.Source)},
 		},
-	})
-	if err != nil {
-		return Proposal{}, fmt.Errorf("claude request for task %s: %w", in.TaskID, err)
 	}
 
-	u := Usage{
-		Calls:               1,
-		InputTokens:         msg.Usage.InputTokens,
-		CacheReadTokens:     msg.Usage.CacheReadInputTokens,
-		CacheCreationTokens: msg.Usage.CacheCreationInputTokens,
-		OutputTokens:        msg.Usage.OutputTokens,
+	// A turn that fetched pages can end with pause_turn (the server-side tool loop hit its cap): send the partial
+	// answer back and let the model continue.
+	var msg *anthropic.Message
+	for pause := 0; ; pause++ {
+		params.Messages = messages
+		start := time.Now()
+		var err error
+		msg, err = c.client.Messages.New(ctx, params)
+		if err != nil {
+			return Proposal{}, fmt.Errorf("claude request for task %s: %w", in.TaskID, err)
+		}
+		c.record(in, msg, time.Since(start))
+		if msg.StopReason != anthropic.StopReasonPauseTurn {
+			break
+		}
+		if pause == maxPauses {
+			return Proposal{}, fmt.Errorf("claude paused %d times for task %s", pause+1, in.TaskID)
+		}
+		messages = append(messages, msg.ToParam())
 	}
-	c.mu.Lock()
-	c.totals.Calls += u.Calls
-	c.totals.InputTokens += u.InputTokens
-	c.totals.CacheReadTokens += u.CacheReadTokens
-	c.totals.CacheCreationTokens += u.CacheCreationTokens
-	c.totals.OutputTokens += u.OutputTokens
-	c.mu.Unlock()
-	c.log.Info("claude call",
-		"task_id", in.TaskID, "model", c.model, "stop_reason", string(msg.StopReason),
-		"input_tokens", u.InputTokens, "cached_input_tokens", u.CacheReadTokens,
-		"cache_creation_tokens", u.CacheCreationTokens, "output_tokens", u.OutputTokens,
-		"duration_ms", time.Since(start).Milliseconds())
 
 	switch msg.StopReason {
 	case anthropic.StopReasonEndTurn, anthropic.StopReasonStopSequence:
 	default:
 		return Proposal{}, fmt.Errorf("claude stopped with %q for task %s", msg.StopReason, in.TaskID)
 	}
+	// The answer is the last text block: text before a fetch ("let me look at the link") is not JSON.
 	var text string
 	for _, b := range msg.Content {
 		if b.Type == "text" {
 			text = b.Text
-			break
 		}
 	}
 	if text == "" {
@@ -152,4 +178,65 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		return Proposal{}, fmt.Errorf("claude response for task %s: %w", in.TaskID, err)
 	}
 	return p, nil
+}
+
+// record adds one API call to the totals and logs it, including the web fetches it made. A failed fetch is only
+// logged: the model sees the error as the tool result and answers anyway.
+func (c *Claude) record(in ProposalInput, msg *anthropic.Message, took time.Duration) {
+	u := Usage{
+		Calls:               1,
+		InputTokens:         msg.Usage.InputTokens,
+		CacheReadTokens:     msg.Usage.CacheReadInputTokens,
+		CacheCreationTokens: msg.Usage.CacheCreationInputTokens,
+		OutputTokens:        msg.Usage.OutputTokens,
+		WebFetches:          msg.Usage.ServerToolUse.WebFetchRequests,
+	}
+	c.mu.Lock()
+	c.totals.Calls += u.Calls
+	c.totals.InputTokens += u.InputTokens
+	c.totals.CacheReadTokens += u.CacheReadTokens
+	c.totals.CacheCreationTokens += u.CacheCreationTokens
+	c.totals.OutputTokens += u.OutputTokens
+	c.totals.WebFetches += u.WebFetches
+	c.mu.Unlock()
+	c.log.Info("claude call",
+		"task_id", in.TaskID, "model", c.model, "stop_reason", string(msg.StopReason),
+		"input_tokens", u.InputTokens, "cached_input_tokens", u.CacheReadTokens,
+		"cache_creation_tokens", u.CacheCreationTokens, "output_tokens", u.OutputTokens,
+		"web_fetches", u.WebFetches, "duration_ms", took.Milliseconds())
+	for _, b := range msg.Content {
+		if b.Type != "web_fetch_tool_result" {
+			continue
+		}
+		r := b.AsWebFetchToolResult().Content
+		if r.Type == "web_fetch_tool_result_error" {
+			c.log.Warn("web fetch failed", "task_id", in.TaskID, "error_code", string(r.ErrorCode))
+		} else {
+			c.log.Info("web fetch", "task_id", in.TaskID, "url", r.URL)
+		}
+	}
+}
+
+// previousProposalMessage shows a proposal (the JSON of an assistant turn) as text: the non-empty fields, one per line
+// in schema order. Text that is not a proposal is shown as it is.
+func previousProposalMessage(raw string) string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &m) != nil {
+		return "Your previous proposal:\n<previous_proposal>\n" + raw + "\n</previous_proposal>"
+	}
+	var b strings.Builder
+	b.WriteString("Your previous proposal for this item (fields that are null, empty or false are left out):\n<previous_proposal>\n")
+	for _, k := range proposalKeys {
+		v := strings.ReplaceAll(strings.TrimSpace(string(m[k])), "</previous_proposal>", `<\/previous_proposal>`)
+		if v == "" || v == "null" || v == "[]" || v == "false" {
+			continue
+		}
+		fmt.Fprintf(&b, "%s: %s\n", k, v)
+	}
+	b.WriteString("</previous_proposal>")
+	return b.String()
+}
+
+func rejectedMessage(err string) string {
+	return "Your proposal was rejected: " + err + ". Return a corrected proposal."
 }

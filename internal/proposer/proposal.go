@@ -82,12 +82,13 @@ type Proposal struct {
 	Reason       string        `json:"reason"`
 	RelatedNote  *string       `json:"related_note"`
 	PlanDir      *string       `json:"plan_dir"`
+	Reply        *string       `json:"reply"`
 }
 
 // proposalKeys are the JSON keys a response must carry, in schema order.
 var proposalKeys = []string{
 	"action", "title", "project", "section", "labels", "next", "priority", "due", "note",
-	"first_actions", "question", "reason", "related_note", "plan_dir",
+	"first_actions", "question", "reason", "related_note", "plan_dir", "reply",
 }
 
 // ParseProposal decodes one model response. It rejects unknown keys, missing keys, wrong types and trailing
@@ -170,8 +171,15 @@ type ProposalInput struct {
 	Candidates      []NoteCandidate
 }
 
-// Turn is one message of an item's conversation. Role is "user" or "assistant"; an assistant turn carries the
-// proposal as JSON (see AssistantTurn).
+// Turn roles.
+const (
+	RoleUser      = "user"      // Alex's correction
+	RoleAssistant = "assistant" // a proposal as JSON (see AssistantTurn)
+	RoleRejected  = "rejected"  // the validation error of the preceding assistant proposal; the model gets one retry
+)
+
+// Turn is one message of an item's conversation. Role is RoleUser, RoleAssistant or RoleRejected; an assistant
+// turn carries the proposal as JSON (see AssistantTurn) and a rejected turn the validation error text.
 type Turn struct {
 	Role    string
 	Content string
@@ -183,7 +191,7 @@ func AssistantTurn(p Proposal) (Turn, error) {
 	if err != nil {
 		return Turn{}, err
 	}
-	return Turn{Role: "assistant", Content: string(b)}, nil
+	return Turn{Role: RoleAssistant, Content: string(b)}, nil
 }
 
 // Proposer is the swap point between LLM back ends. The review's PromptContext travels in ctx

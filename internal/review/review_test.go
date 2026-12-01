@@ -2,13 +2,18 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/todoist"
 	"github.com/mononendev/gtd-review/internal/vault"
@@ -243,5 +248,138 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 	}
 	if items[0].Input.DailyNotePath != "Daily Notes/11-30-2026.md" || !items[0].Input.DailyNoteExists {
 		t.Errorf("inbox input = %+v", items[0].Input)
+	}
+}
+
+const noNoteJSON = `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null}`
+const goodNoteJSON = `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":{"path":"10-Resources/Personal/Quotes.md","mode":"create","title":"Quote","body":"fetched text"},"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null}`
+
+// retryServer answers with the given texts in order and records the request bodies.
+func retryServer(t *testing.T, texts ...string) (*proposer.Claude, *[]map[string]any) {
+	t.Helper()
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		json.Unmarshal(raw, &body)
+		bodies = append(bodies, body)
+		text := texts[min(len(bodies), len(texts))-1]
+		out, _ := json.Marshal(map[string]any{
+			"id": "m", "type": "message", "role": "assistant", "model": "x", "stop_reason": "end_turn", "stop_sequence": nil,
+			"content": []any{map[string]any{"type": "text", "text": text}},
+			"usage":   map[string]any{"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+		})
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(out)
+	}))
+	t.Cleanup(srv.Close)
+	return proposer.NewClaude("k", "m", option.WithBaseURL(srv.URL), option.WithMaxRetries(0)), &bodies
+}
+
+// msgTexts returns the roles of the request's messages and the text blocks of all of them in order.
+func msgTexts(body map[string]any) (roles, texts []string) {
+	for _, m := range body["messages"].([]any) {
+		mm := m.(map[string]any)
+		roles = append(roles, mm["role"].(string))
+		for _, b := range mm["content"].([]any) {
+			texts = append(texts, b.(map[string]any)["text"].(string))
+		}
+	}
+	return
+}
+
+func TestValidationRetry(t *testing.T) {
+	v, _ := vault.Open(t.TempDir())
+	ctx := context.Background()
+	c := &Context{}
+	c.Prompt.Projects = []proposer.ProjectInfo{{Name: "Inbox"}}
+	it := Item{Task: todoist.Task{ID: "a", Content: "https://example.com"}, Input: proposer.ProposalInput{TaskID: "a", Content: "https://example.com"}}
+
+	// Propose: the first answer has no note object; the retry carries the error and the rejected answer.
+	cl, bodies := retryServer(t, noNoteJSON, goodNoteJSON)
+	r := New(fakeTodo{}, v, cl, Options{})
+	p, problem, err := r.ProposeItem(ctx, c, it, c.NewRuleState())
+	if err != nil || problem != "" || p.Note == nil || p.Note.Body != "fetched text" {
+		t.Fatalf("propose: %+v problem %q err %v", p, problem, err)
+	}
+	if len(*bodies) != 2 {
+		t.Fatalf("requests = %d, want 2", len(*bodies))
+	}
+	roles, texts := msgTexts((*bodies)[1])
+	if strings.Join(roles, ",") != "user" || len(texts) != 3 || !strings.Contains(texts[1], "action: \"note\"") ||
+		texts[2] != "Your proposal was rejected: note needs a note object. Return a corrected proposal." {
+		t.Errorf("retry conversation = %v %q", roles, texts)
+	}
+	if u := r.Usage(); u.Calls != 2 || u.InputTokens != 20 {
+		t.Errorf("usage = %+v, want both calls counted", u)
+	}
+
+	// Revise: the retry keeps the history and Alex's message before the rejected answer.
+	cl, bodies = retryServer(t, noNoteJSON, goodNoteJSON)
+	r = New(fakeTodo{}, v, cl, Options{})
+	hist := []proposer.Turn{{Role: proposer.RoleAssistant, Content: "{}"}}
+	p, problem, err = r.ReviseItem(ctx, c, it, hist, "note the linked content", c.NewRuleState())
+	if err != nil || problem != "" || p.Note == nil {
+		t.Fatalf("revise: %+v problem %q err %v", p, problem, err)
+	}
+	roles, texts = msgTexts((*bodies)[1])
+	// item, earlier proposal, Alex's message, the rejected answer, the rejection
+	if strings.Join(roles, ",") != "user" || len(texts) != 5 ||
+		!strings.Contains(texts[2], "note the linked content") || !strings.Contains(texts[3], "action: \"note\"") ||
+		!strings.HasPrefix(texts[4], "Your proposal was rejected: note needs a note object") {
+		t.Errorf("revise retry conversation = %v %q", roles, texts)
+	}
+
+	// A second invalid answer is returned as the problem (one retry only).
+	cl, bodies = retryServer(t, noNoteJSON)
+	r = New(fakeTodo{}, v, cl, Options{})
+	if _, problem, err = r.ProposeItem(ctx, c, it, c.NewRuleState()); err != nil || problem != "invalid: note needs a note object" {
+		t.Errorf("second failure: problem %q err %v", problem, err)
+	}
+	if len(*bodies) != 2 {
+		t.Errorf("requests = %d, want exactly one retry", len(*bodies))
+	}
+
+	// A rule problem (valid proposal) is not retried.
+	cl, bodies = retryServer(t, goodNoteJSON)
+	r = New(fakeTodo{}, v, cl, Options{})
+	if _, problem, _ = r.ProposeItem(ctx, c, it, c.NewRuleState()); problem != "" || len(*bodies) != 1 {
+		t.Errorf("valid answer retried: problem %q requests %d", problem, len(*bodies))
+	}
+}
+
+func TestValidationRetryFailureKeepsFirstProblem(t *testing.T) {
+	v, _ := vault.Open(t.TempDir())
+	c := &Context{}
+	c.Prompt.Projects = []proposer.ProjectInfo{{Name: "Inbox"}}
+	it := Item{Task: todoist.Task{ID: "a", Content: "x"}, Input: proposer.ProposalInput{TaskID: "a", Content: "x"}}
+	// The second response is not JSON: the retry call errors, the first problem stands.
+	cl, _ := retryServer(t, noNoteJSON, "not json")
+	r := New(fakeTodo{}, v, cl, Options{})
+	_, problem, err := r.ProposeItem(context.Background(), c, it, c.NewRuleState())
+	if err != nil || problem != "invalid: note needs a note object" {
+		t.Errorf("problem %q err %v", problem, err)
+	}
+	if u := r.Usage(); u.Calls != 2 {
+		t.Errorf("usage = %+v", u)
+	}
+}
+
+func TestLoadContextNoteIndex(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "00-System/Utility/skills/daily-review/references")
+	os.MkdirAll(dir, 0o755)
+	for _, f := range []string{"../SKILL.md", "label-rules.md", "project-map.md", "obsidian-note-template.md"} {
+		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
+	}
+	os.MkdirAll(filepath.Join(root, "10-Resources/Personal"), 0o755)
+	os.WriteFile(filepath.Join(root, "10-Resources/Personal/Social & Philosophy.md"), []byte("# S"), 0o644)
+	v, _ := vault.Open(root)
+	c, err := New(fakeTodo{}, v, fakeProposer{}, Options{}).LoadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Prompt.NoteIndex, "|"); got != "10-Resources/Personal/Social & Philosophy.md" {
+		t.Errorf("NoteIndex = %q", got)
 	}
 }
