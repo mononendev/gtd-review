@@ -160,9 +160,10 @@ func zombieDays(now time.Time, t todoist.Task) int {
 	return int(now.Sub(lastTouched(t)) / (24 * time.Hour))
 }
 
-// isZombie: open, no labels besides en, no due date, untouched for zombieAge.
+// isZombie: open, top-level (a subtask belongs to its parent's plan), no labels besides en, no due date, untouched
+// for zombieAge.
 func isZombie(now time.Time, t todoist.Task) bool {
-	if !isOpenTask(t) || t.Due != nil || lastTouched(t).IsZero() {
+	if !isOpenTask(t) || t.ParentID != "" || t.Due != nil || lastTouched(t).IsZero() {
 		return false
 	}
 	if slices.ContainsFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool { return l != proposer.LabelEn }) {

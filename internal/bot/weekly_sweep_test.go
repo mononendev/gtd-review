@@ -24,11 +24,12 @@ func (e *env) setupSweepData() {
 		{ID: "s1", Content: "write spec", ProjectID: "sw", AddedAt: day(11, 3), Labels: []string{"next"}},
 		{ID: "s2", Content: "review PR", ProjectID: "sw", AddedAt: day(11, 2), Labels: []string{"@next", "en"}},
 		{ID: "s3", Content: "wait for vendor", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
-		// Garage: 0 next; a 15-day zombie, a 13-day one, a labeled old one, a dated old one
+		// Garage: 0 next; a 15-day zombie, a 13-day one, a labeled old one, a dated old one, an old unlabeled subtask
 		{ID: "g1", Content: "sort screws", ProjectID: "gar", AddedAt: day(11, 1), Labels: []string{"home"}},
 		{ID: "g2", Content: "tidy shelf", ProjectID: "gar", AddedAt: day(11, 15), Labels: []string{"en"}},
 		{ID: "g3", Content: "oil hinges", ProjectID: "gar", AddedAt: day(11, 17)},
 		{ID: "g4", Content: "old but dated", ProjectID: "gar", AddedAt: day(10, 1), Due: &todoist.Due{Date: "2026-12-20"}},
+		{ID: "g5", Content: "buy hinge oil", ProjectID: "gar", ParentID: "g3", AddedAt: day(10, 1)},
 		// Clients: next on the parent; an old unlabeled customer-build subtask is exempt
 		{ID: "m1", Content: "customer build", ProjectID: "mono", AddedAt: day(10, 1), Labels: []string{"next"}},
 		{ID: "m2", Content: "sub step", ProjectID: "mono", ParentID: "m1", AddedAt: day(10, 1)},
@@ -56,7 +57,7 @@ func TestWeeklySweepPostsOverdueSummariesAndItems(t *testing.T) {
 		"Phase 2 · Overdue** — 1 task, oldest due first.",
 		"**renew license**",
 		"**Phase 2 · Projects** — 4 active projects.",
-		"**Garage** — 4 tasks · next 0 · unlabeled 3 · waiting 0",
+		"**Garage** — 5 tasks · next 0 · unlabeled 4 · waiting 0",
 		"**Clients** — 3 tasks · next 1 · unlabeled 1 · waiting 0",
 		"**Side Project** — 1 task · next 1 · unlabeled 0 · waiting 0 · ⚠️ no overview note in 10-Resources/Work/Side Project/",
 		"**Software** — 3 tasks · next 2 · unlabeled 0 · waiting 1",
