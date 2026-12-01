@@ -92,6 +92,15 @@ type MoveParams struct {
 	ParentID  string
 }
 
+// CreateParams holds the fields of CreateTask. Empty fields are not sent.
+type CreateParams struct {
+	Content     string
+	Description string
+	ProjectID   string
+	SectionID   string
+	Labels      []string
+}
+
 // UpdateParams holds the optional fields of UpdateTask. Nil fields are not
 // sent. Labels are normalized (NormalizeLabels) before sending, and the caller
 // decides whether `en` is in the list. DueString and ClearDue change the due

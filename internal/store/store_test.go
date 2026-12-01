@@ -626,3 +626,71 @@ func TestCaptureConstraints(t *testing.T) {
 		t.Error("capture with a task accepted")
 	}
 }
+
+func TestWeeklyReviewPhase6(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindWeekly)
+	for n := 2; n <= 6; n++ {
+		if err := s.SetReviewPhase(ctx, r.ID, n); err != nil {
+			t.Fatalf("phase %d: %v", n, err)
+		}
+	}
+	got, err := s.GetReview(ctx, r.ID)
+	if err != nil || got.Kind != store.KindWeekly || got.Phase != 6 {
+		t.Fatalf("review = %+v, %v", got, err)
+	}
+	if err := s.SetReviewPhase(ctx, r.ID, 7); err == nil {
+		t.Error("phase 7 accepted")
+	}
+}
+
+func TestNewProposalKindsInsert(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindWeekly)
+	for _, kind := range []string{
+		store.ProposalNextMultiple, store.ProposalZombie, store.ProposalSomedayList, store.ProposalSomedayActivate,
+		store.ProposalSomedayStale, store.ProposalWaitingFor, store.ProposalNotesCandidate, store.ProposalBrainDump,
+	} {
+		for _, task := range []string{"", "t1"} {
+			p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: kind, TodoistTaskID: task, RawContent: "x"})
+			if err != nil || p.Kind != kind || p.TodoistTaskID != task {
+				t.Errorf("kind %s task %q: %+v, %v", kind, task, p, err)
+			}
+		}
+	}
+}
+
+func TestCloseItem(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindWeekly)
+	p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: store.ProposalZombie, TodoistTaskID: "t1", RawContent: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.CloseItem(ctx, p.ID, store.OutcomeKept)
+	if err != nil || !ok || got.Status != store.StatusApplied || got.Outcome != store.OutcomeKept {
+		t.Fatalf("first close = %+v ok=%v err=%v", got, ok, err)
+	}
+	if _, ok, err := s.CloseItem(ctx, p.ID, store.OutcomeKept); err != nil || ok {
+		t.Errorf("second close ok=%v err=%v", ok, err)
+	}
+	counts, err := s.OutcomeCounts(ctx, r.ID)
+	if err != nil || len(counts) != 1 || counts["kept"] != 1 {
+		t.Errorf("counts = %v, %v", counts, err)
+	}
+	// An empty outcome is stored as NULL and still closes the item.
+	q, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: store.ProposalSomedayList, RawContent: "list"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err = s.CloseItem(ctx, q.ID, "")
+	if err != nil || !ok || got.Status != store.StatusApplied || got.Outcome != "" {
+		t.Errorf("no-outcome close = %+v ok=%v err=%v", got, ok, err)
+	}
+	if n, _ := s.OpenItemCount(ctx, r.ID); n != 0 {
+		t.Errorf("open items = %d", n)
+	}
+}

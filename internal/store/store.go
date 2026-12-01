@@ -29,15 +29,32 @@ var (
 const (
 	KindDaily  = "daily"
 	KindManual = "manual"
+	KindWeekly = "weekly"
 
-	ProposalInbox        = "inbox"
-	ProposalOverdue      = "overdue"
-	ProposalNextCoverage = "next_coverage"
+	ProposalInbox           = "inbox"
+	ProposalOverdue         = "overdue"
+	ProposalNextCoverage    = "next_coverage"
+	ProposalNextMultiple    = "next_multiple"
+	ProposalZombie          = "zombie"
+	ProposalSomedayList     = "someday_list"
+	ProposalSomedayActivate = "someday_activate"
+	ProposalSomedayStale    = "someday_stale"
+	ProposalWaitingFor      = "waiting_for"
+	ProposalNotesCandidate  = "notes_candidate"
+	ProposalBrainDump       = "brain_dump"
 	// ProposalCapture is a vault capture sent to the bot: no review (ReviewID 0, stored NULL) and no Todoist task.
 	ProposalCapture = "capture"
 
 	// OutcomeDiscarded is the outcome of a capture that Alex dropped with the trash button.
 	OutcomeDiscarded = "discarded"
+
+	OutcomeKept       = "kept"
+	OutcomeNextSet    = "next_set"
+	OutcomeActivated  = "activated"
+	OutcomeResolved   = "resolved"
+	OutcomeFollowedUp = "followed_up"
+	OutcomeCaptured   = "captured"
+	OutcomeSkipped    = "skipped"
 
 	EndDone       = "done"
 	EndSuperseded = "superseded"
@@ -400,6 +417,17 @@ func (s *Store) setProposal(ctx context.Context, id int64, set, cond string, arg
 func (s *Store) ClaimForApply(ctx context.Context, id int64) (p Proposal, ok bool, err error) {
 	p, err = scanProposal(s.pool.QueryRow(ctx, `update proposals set status = 'applying', updated_at = now()
 		where id = $1 and status in ('proposed','failed') returning `+proposalCols, id))
+	if errors.Is(err, ErrNotFound) {
+		return Proposal{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+// CloseItem closes a proposed or failed item with no Todoist write (Keep, Still blocked, Skip, list done). An empty
+// outcome is stored as NULL. ok is false when the item was in another state: the tap is a duplicate.
+func (s *Store) CloseItem(ctx context.Context, id int64, outcome string) (p Proposal, ok bool, err error) {
+	p, err = scanProposal(s.pool.QueryRow(ctx, `update proposals set status = 'applied', outcome = $2, updated_at = now()
+		where id = $1 and status in ('proposed','failed') returning `+proposalCols, id, nullText(outcome)))
 	if errors.Is(err, ErrNotFound) {
 		return Proposal{}, false, nil
 	}

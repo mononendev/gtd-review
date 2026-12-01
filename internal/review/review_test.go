@@ -35,6 +35,9 @@ func (f fakeTodo) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.T
 		{ID: "c", Content: "done", ProjectID: "p0", Checked: true},
 	}, nil
 }
+func (f fakeTodo) CreateTask(context.Context, todoist.CreateParams) (todoist.Task, error) {
+	return todoist.Task{}, errors.New("not used")
+}
 func (f fakeTodo) CaptureText(context.Context, string) (string, error) { return "", f.captureErr }
 func (f fakeTodo) ListComments(context.Context, string) ([]todoist.Comment, error) {
 	return []todoist.Comment{{Content: "kept"}, {Content: "gone", IsDeleted: true}}, nil

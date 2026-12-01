@@ -31,6 +31,7 @@ type fakeTodoist struct {
 	projects   []todoist.Project
 	sections   []todoist.Section
 	writes     []string
+	created    []todoist.CreateParams
 	getErr     error
 	failOn     map[string]error // write call name -> error (consumed once)
 	onGet      func()           // called by GetTask
@@ -175,6 +176,14 @@ func (f *fakeTodoist) DeleteTask(_ context.Context, id string) error {
 	}
 	delete(f.tasks, id)
 	return nil
+}
+func (f *fakeTodoist) CreateTask(_ context.Context, p todoist.CreateParams) (todoist.Task, error) {
+	f.writes = append(f.writes, "create")
+	if err := f.fail("create"); err != nil {
+		return todoist.Task{}, err
+	}
+	f.created = append(f.created, p)
+	return todoist.Task{ID: fmt.Sprintf("new-%d", len(f.created)), Content: p.Content, ProjectID: p.ProjectID}, nil
 }
 func (f *fakeTodoist) CreateComment(_ context.Context, id, _ string) (todoist.Comment, error) {
 	f.writes = append(f.writes, "comment")

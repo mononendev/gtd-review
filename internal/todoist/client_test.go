@@ -465,3 +465,69 @@ func TestCaptureTextPageLimitIsAnError(t *testing.T) {
 		t.Fatalf("got=%q, want error", got)
 	}
 }
+
+func TestCreateTask(t *testing.T) {
+	var method, path, body string
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		method, path, body = r.Method, r.URL.Path, string(b)
+		fmt.Fprint(w, `{"id":"n1","content":"call Bob","project_id":"p1"}`)
+	})
+	got, err := c.CreateTask(context.Background(), CreateParams{Content: "call Bob", ProjectID: "p1", Labels: []string{"next"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != "POST" || path != "/tasks" {
+		t.Errorf("request = %s %s", method, path)
+	}
+	if body != `{"content":"call Bob","labels":["next"],"project_id":"p1"}` {
+		t.Errorf("body = %s", body)
+	}
+	if got.ID != "n1" || got.Content != "call Bob" || got.ProjectID != "p1" {
+		t.Errorf("task = %+v", got)
+	}
+}
+
+func TestCreateTaskSendsAllFields(t *testing.T) {
+	var body string
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		fmt.Fprint(w, `{"id":"n1"}`)
+	})
+	_, err := c.CreateTask(context.Background(), CreateParams{Content: "c", Description: "d", ProjectID: "p", SectionID: "s", Labels: []string{"a", "b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"content":"c","description":"d","labels":["a","b"],"project_id":"p","section_id":"s"}`; body != want {
+		t.Errorf("body = %s", body)
+	}
+}
+
+func TestCreateTaskNeedsContent(t *testing.T) {
+	var n atomic.Int32
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) { n.Add(1) })
+	_, err := c.CreateTask(context.Background(), CreateParams{ProjectID: "p"})
+	if err == nil || err.Error() != "todoist: create task needs content" {
+		t.Fatalf("err = %v", err)
+	}
+	if n.Load() != 0 {
+		t.Errorf("requests = %d", n.Load())
+	}
+}
+
+func TestCreateTaskIsNotRetriedOn5xx(t *testing.T) {
+	var n atomic.Int32
+	c, rec := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	_, err := c.CreateTask(context.Background(), CreateParams{Content: "x"})
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 503 {
+		t.Fatalf("err = %v", err)
+	}
+	if n.Load() != 1 || len(rec.slept) != 0 {
+		t.Errorf("attempts=%d slept=%v", n.Load(), rec.slept)
+	}
+}

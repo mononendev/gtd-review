@@ -335,6 +335,29 @@ func (c *Client) update(ctx context.Context, id string, body map[string]any) (Ta
 	return t, err
 }
 
+// CreateTask adds a task. Create is not idempotent, so a 5xx is not retried.
+func (c *Client) CreateTask(ctx context.Context, p CreateParams) (Task, error) {
+	if p.Content == "" {
+		return Task{}, errors.New("todoist: create task needs content")
+	}
+	body := map[string]any{"content": p.Content}
+	if p.Description != "" {
+		body["description"] = p.Description
+	}
+	if p.ProjectID != "" {
+		body["project_id"] = p.ProjectID
+	}
+	if p.SectionID != "" {
+		body["section_id"] = p.SectionID
+	}
+	if len(p.Labels) > 0 {
+		body["labels"] = p.Labels
+	}
+	var t Task
+	err := c.send(ctx, false, http.MethodPost, "/tasks", nil, body, &t)
+	return t, err
+}
+
 // CloseTask completes a task (a recurring task advances to its next date).
 func (c *Client) CloseTask(ctx context.Context, id string) error {
 	return c.send(ctx, false, http.MethodPost, "/tasks/"+url.PathEscape(id)+"/close", nil, nil, nil)
@@ -410,6 +433,7 @@ type API interface {
 	MoveTask(ctx context.Context, id string, p MoveParams) (Task, error)
 	UpdateTask(ctx context.Context, cur Task, p UpdateParams) (Task, error)
 	UpdateDue(ctx context.Context, cur Task, date string) (Task, error)
+	CreateTask(ctx context.Context, p CreateParams) (Task, error)
 	CloseTask(ctx context.Context, id string) error
 	DeleteTask(ctx context.Context, id string) error
 	ListComments(ctx context.Context, taskID string) ([]Comment, error)
