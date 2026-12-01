@@ -55,6 +55,7 @@ type fakeDiscord struct {
 	cleared      []string          // the scopes overwritten with no commands
 	parent       map[string]string // channel ID -> parent channel ID, for threads
 	channelErr   error
+	messageErr   error // fails GET message
 	reactErr     error
 	reactions    map[string][]string // message ID -> the bot's reactions now
 	reactLog     []string            // "+emoji" and "-emoji" in call order
@@ -178,6 +179,15 @@ func (d *fakeDiscord) Channel(id string, _ ...discordgo.RequestOption) (*discord
 		return nil, d.channelErr
 	}
 	return &discordgo.Channel{ID: id, GuildID: d.guild, ParentID: d.parent[id]}, nil
+}
+
+func (d *fakeDiscord) ChannelMessage(ch, id string, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.messageErr != nil {
+		return nil, d.messageErr
+	}
+	return &discordgo.Message{ID: id, ChannelID: ch}, nil
 }
 
 func (d *fakeDiscord) ApplicationCommandBulkOverwrite(appID, guildID string, cmds []*discordgo.ApplicationCommand, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {

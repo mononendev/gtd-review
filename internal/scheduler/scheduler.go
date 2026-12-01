@@ -24,6 +24,9 @@ type Store interface {
 
 // Reviews is the part of the bot the jobs drive. *bot.Bot implements it.
 type Reviews interface {
+	// OpenReview returns the open review that still exists in Discord; one whose thread or header was deleted is
+	// closed and reported as none. The nudge uses it; the daily job supersedes whatever the store says is open.
+	OpenReview(ctx context.Context) (store.Review, bool, error)
 	// StartReview opens a review of the given kind and returns once its items are posted.
 	StartReview(ctx context.Context, kind string) (store.Review, error)
 	// Supersede closes an open review as superseded and removes the buttons of its open items.
@@ -124,7 +127,7 @@ func (s *Scheduler) Daily(ctx context.Context, rv Reviews) error {
 
 // Nudge posts one reminder in the open daily review's thread when it started today and still has open items.
 func (s *Scheduler) Nudge(ctx context.Context, rv Reviews) error {
-	rev, ok, err := s.st.OpenReview(ctx)
+	rev, ok, err := rv.OpenReview(ctx)
 	if err != nil {
 		return fmt.Errorf("read open review: %w", err)
 	}

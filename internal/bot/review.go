@@ -22,6 +22,50 @@ func (b *Bot) StartReview(ctx context.Context, kind string) (store.Review, error
 	return b.startReview(ctx, kind, nil)
 }
 
+// openReviewAlive returns the open review, unless its thread (thread mode) or header message (DM mode) was deleted in
+// Discord (error 10003 Unknown Channel, 10008 Unknown Message). Such a review can never be closed from Discord, so it is
+// closed as superseded here and counts as no open review. Any other Discord error is returned and closes nothing.
+func (b *Bot) openReviewAlive(ctx context.Context) (store.Review, bool, error) {
+	r, ok, err := b.st.OpenReview(ctx)
+	if err != nil || !ok {
+		return store.Review{}, false, err
+	}
+	var gerr error
+	switch {
+	case r.DiscordThreadID == "" || (b.cfg.DM && r.HeaderMessageID == ""):
+		return r, true, nil // still starting: nothing posted yet
+	case b.cfg.DM:
+		_, gerr = b.dc.ChannelMessage(r.DiscordThreadID, r.HeaderMessageID)
+	default:
+		_, gerr = b.dc.Channel(r.DiscordThreadID)
+	}
+	if gerr == nil {
+		return r, true, nil
+	}
+	if !deletedInDiscord(gerr) {
+		return store.Review{}, false, fmt.Errorf("check review %d in Discord: %w", r.ID, gerr)
+	}
+	if _, cerr := b.st.CloseReview(context.WithoutCancel(ctx), r.ID, store.EndSuperseded); cerr != nil && !errors.Is(cerr, store.ErrNotFound) {
+		return store.Review{}, false, fmt.Errorf("close review %d: %w", r.ID, cerr)
+	}
+	b.log.Warn("bot: review thread or header was deleted in Discord; closed it as superseded", "review_id", r.ID, "err", gerr)
+	return store.Review{}, false, nil
+}
+
+// OpenReview is the open review that still exists in Discord (see openReviewAlive). The scheduler jobs use it.
+func (b *Bot) OpenReview(ctx context.Context) (store.Review, bool, error) {
+	return b.openReviewAlive(ctx)
+}
+
+// deletedInDiscord reports Discord's "Unknown Channel" (10003) and "Unknown Message" (10008) errors.
+func deletedInDiscord(err error) bool {
+	var rerr *discordgo.RESTError
+	if !errors.As(err, &rerr) || rerr.Message == nil {
+		return false
+	}
+	return rerr.Message.Code == discordgo.ErrCodeUnknownChannel || rerr.Message.Code == discordgo.ErrCodeUnknownMessage
+}
+
 // startReview is StartReview with a hook that runs once the thread exists (the slash command links it then).
 func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.Review)) (rev store.Review, err error) {
 	rev, err = b.st.StartReview(ctx, kind)

@@ -104,12 +104,21 @@ type fakeReviews struct {
 	said  []string
 	// sayErr fails Say once when set.
 	sayErr error
+	// openErr fails OpenReview when set.
+	openErr error
 }
 
 func (f *fakeReviews) record(s string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, s)
+}
+
+func (f *fakeReviews) OpenReview(ctx context.Context) (store.Review, bool, error) {
+	if f.openErr != nil {
+		return store.Review{}, false, f.openErr
+	}
+	return f.st.OpenReview(ctx)
 }
 
 func (f *fakeReviews) StartReview(ctx context.Context, kind string) (store.Review, error) {
@@ -384,5 +393,30 @@ func contains(t *testing.T, got, want string) {
 	t.Helper()
 	if !strings.Contains(got, want) {
 		t.Errorf("missing %q in %q", want, got)
+	}
+}
+
+func TestNudgeSurfacesAnOpenReviewError(t *testing.T) {
+	f := newFixture(t)
+	f.openReview(store.KindDaily)
+	boom := errors.New("boom")
+	f.rv.openErr = boom
+	if err := f.s.Nudge(context.Background(), f.rv); !errors.Is(err, boom) {
+		t.Fatalf("nudge err = %v", err)
+	}
+	if len(f.rv.said) != 0 {
+		t.Fatalf("nudged an unchecked review: %q", f.rv.said)
+	}
+}
+
+func TestDailyIgnoresAFailedDiscordCheck(t *testing.T) {
+	f := newFixture(t)
+	old := f.openReview(store.KindManual)
+	f.rv.openErr = errors.New("boom")
+	if err := f.s.Daily(context.Background(), f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{fmt.Sprintf("supersede:%d", old.ID), "start:daily"}; !slices.Equal(f.rv.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
 	}
 }

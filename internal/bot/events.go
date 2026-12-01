@@ -89,6 +89,16 @@ func (b *Bot) followup(i *discordgo.Interaction, content string) {
 func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name string) {
 	switch name {
 	case cmdReview:
+		open, alive, aerr := b.openReviewAlive(ctx)
+		if aerr != nil {
+			b.log.Error("bot: check the open review", "err", aerr)
+			b.followup(i, "Could not check the open review: "+aerr.Error())
+			return
+		}
+		if alive {
+			b.followup(i, "A review is already open: "+b.reviewLink(open))
+			return
+		}
 		_, err := b.startReview(ctx, store.KindManual, func(r store.Review) {
 			b.followup(i, "Review started: "+b.reviewLink(r))
 		})
@@ -104,7 +114,7 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 			b.followup(i, "Review failed: "+err.Error())
 		}
 	case cmdReviewStatus:
-		r, ok, err := b.st.OpenReview(ctx)
+		r, ok, err := b.openReviewAlive(ctx)
 		switch {
 		case err != nil:
 			b.followup(i, "Could not read the review: "+err.Error())
