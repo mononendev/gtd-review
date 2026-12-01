@@ -704,3 +704,132 @@ func TestCloseItem(t *testing.T) {
 		t.Errorf("open items = %d", n)
 	}
 }
+
+func TestLastReview(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if _, ok, err := s.LastReview(ctx); err != nil || ok {
+		t.Fatalf("LastReview on empty = ok %v err %v", ok, err)
+	}
+	first := mustReview(t, s, "daily")
+	if _, err := s.CloseReview(ctx, first.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	second := mustReview(t, s, "manual")
+	got, ok, err := s.LastReview(ctx)
+	if err != nil || !ok || got.ID != second.ID {
+		t.Fatalf("LastReview = %+v ok %v err %v, want review %d", got, ok, err, second.ID)
+	}
+}
+
+func TestLatestWeeklyStart(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if _, ok, err := s.LatestWeeklyStart(ctx); err != nil || ok {
+		t.Fatalf("LatestWeeklyStart on empty = ok %v err %v", ok, err)
+	}
+	// A daily review does not count.
+	d := mustReview(t, s, "daily")
+	if _, err := s.CloseReview(ctx, d.ID, store.EndDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.LatestWeeklyStart(ctx); err != nil || ok {
+		t.Fatalf("LatestWeeklyStart with only a daily = ok %v err %v", ok, err)
+	}
+	// A superseded weekly does not count.
+	sup := mustReview(t, s, "weekly")
+	if _, err := s.CloseReview(ctx, sup.ID, store.EndSuperseded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.LatestWeeklyStart(ctx); err != nil || ok {
+		t.Fatalf("LatestWeeklyStart with only a superseded weekly = ok %v err %v", ok, err)
+	}
+	// A closed, non-superseded weekly counts.
+	done := mustReview(t, s, "weekly")
+	if _, err := s.CloseReview(ctx, done.ID, store.EndDone); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := s.LatestWeeklyStart(ctx)
+	if err != nil || !ok || !got.Equal(done.StartedAt) {
+		t.Fatalf("LatestWeeklyStart after a done weekly = %v ok %v err %v, want %v", got, ok, err, done.StartedAt)
+	}
+	// An open weekly counts and is the latest.
+	open := mustReview(t, s, "weekly")
+	got, ok, err = s.LatestWeeklyStart(ctx)
+	if err != nil || !ok || !got.Equal(open.StartedAt) {
+		t.Fatalf("LatestWeeklyStart with an open weekly = %v ok %v err %v, want %v", got, ok, err, open.StartedAt)
+	}
+}
+
+func TestMarkWrapped(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	if ok, err := s.MarkWrapped(ctx, r.ID); err != nil || !ok {
+		t.Fatalf("first MarkWrapped = ok %v err %v", ok, err)
+	}
+	if ok, err := s.MarkWrapped(ctx, r.ID); err != nil || ok {
+		t.Fatalf("second MarkWrapped = ok %v err %v", ok, err)
+	}
+}
+
+func TestProposalsByReview(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	a := mustReview(t, s, "daily")
+	p1 := mustProposal(t, s, a.ID, "1")
+	p2 := mustProposal(t, s, a.ID, "2")
+	if _, err := s.CloseReview(ctx, a.ID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	b := mustReview(t, s, "daily")
+	p3 := mustProposal(t, s, b.ID, "3")
+
+	got, err := s.ProposalsByReview(ctx, a.ID)
+	if err != nil || len(got) != 2 || got[0].ID != p1.ID || got[1].ID != p2.ID {
+		t.Fatalf("ProposalsByReview(a) = %+v err %v", got, err)
+	}
+	got, err = s.ProposalsByReview(ctx, b.ID)
+	if err != nil || len(got) != 1 || got[0].ID != p3.ID {
+		t.Fatalf("ProposalsByReview(b) = %+v err %v", got, err)
+	}
+}
+
+func TestSettersOnMissingRowsReturnNotFound(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	const id = 999
+	for name, err := range map[string]error{
+		"SetReviewPhase":     s.SetReviewPhase(ctx, id, 2),
+		"SetReviewThread":    s.SetReviewThread(ctx, id, "th"),
+		"SetProposalMessage": s.SetProposalMessage(ctx, id, "m"),
+		"UpdateProposal":     s.UpdateProposal(ctx, id, json.RawMessage(`{}`), ""),
+		"SetLaunchDir":       s.SetLaunchDir(ctx, id, "/d"),
+		"MarkGone":           s.MarkGone(ctx, id),
+		"FinishLaunch":       s.FinishLaunch(ctx, id, "failed", "boom", "", 0),
+	} {
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s on a missing row err = %v, want ErrNotFound", name, err)
+		}
+	}
+}
+
+func TestClaimAndCloseNotFoundAreNotErrors(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if _, ok, err := s.ClaimForApply(ctx, 999); err != nil || ok {
+		t.Errorf("ClaimForApply = ok %v err %v", ok, err)
+	}
+	if _, ok, err := s.CloseItem(ctx, 999, "done"); err != nil || ok {
+		t.Errorf("CloseItem = ok %v err %v", ok, err)
+	}
+	if _, ok, err := s.ClaimLaunch(ctx, 999); err != nil || ok {
+		t.Errorf("ClaimLaunch = ok %v err %v", ok, err)
+	}
+	if _, ok, err := s.OldestOpenItem(ctx, 999); err != nil || ok {
+		t.Errorf("OldestOpenItem = ok %v err %v", ok, err)
+	}
+	if _, ok, err := s.OpenReview(ctx); err != nil || ok {
+		t.Errorf("OpenReview = ok %v err %v", ok, err)
+	}
+}

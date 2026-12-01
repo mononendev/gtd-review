@@ -34,7 +34,7 @@ func TestMigrateIdempotent(t *testing.T) {
 
 // Stored proposals follow the strict contract: 0006 adds the "reply" key that older rows lack.
 func TestMigrationAddsReplyToStoredProposals(t *testing.T) {
-	pool := dbtest.New(t)
+	pool := dbtest.NewFresh(t)
 	ctx := context.Background()
 	old := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"q","reason":"r","related_note":null,"plan_dir":null}`
 	var reviewID, withID, withoutID, overdueID int64
@@ -82,7 +82,7 @@ func TestMigrationAddsReplyToStoredProposals(t *testing.T) {
 // 0009 inserts the Vault links phase before brain dump: an open weekly review in brain dump (6) moves to 7, a closed
 // one keeps its phase.
 func TestMigrationMovesOpenBrainDumpToPhase7(t *testing.T) {
-	pool := dbtest.New(t)
+	pool := dbtest.NewFresh(t)
 	ctx := context.Background()
 	// Back to the 0008 phase range, as the database is before 0009.
 	if _, err := pool.Exec(ctx, `alter table reviews drop constraint reviews_phase_check;

@@ -118,8 +118,8 @@ it the bot logs `add reaction` warnings and works as before, without reactions.
 ## Write mode
 
 `GTD_REVIEW_WRITE_MODE` is `dry-run` (the default: every apply logs what it would do, no Todoist or vault writes) or
-`live`. Switch it by changing the value in `.ci/chart/values.yaml` and merging; CI deploys it. Go live only after Alex
-has judged a dry-run review (plan step 10).
+`live`. Switch it by changing the value in `.ci/chart/values.yaml` and merging; CI deploys it. Production runs in
+`dry-run` during the maintenance refactor; the last refactor PR (bot) sets it back to `live`.
 
 In `live` mode the bot @mentions the user on the review header when a review starts and on reminders (the nudge and
 the weekly-review reminder). Item messages, phase headings and replies never mention. In `dry-run` nothing mentions.

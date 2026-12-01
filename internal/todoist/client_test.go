@@ -531,3 +531,81 @@ func TestCreateTaskIsNotRetriedOn5xx(t *testing.T) {
 		t.Errorf("attempts=%d slept=%v", n.Load(), rec.slept)
 	}
 }
+
+func TestListProjectsSectionsLabels(t *testing.T) {
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		cur := r.URL.Query().Get("cursor")
+		switch r.URL.Path {
+		case "/projects":
+			if cur == "" {
+				fmt.Fprint(w, `{"results":[{"id":"p1","name":"Inbox","inbox_project":true},{"id":"p2","name":"Sub","parent_id":"p1","is_archived":true}],"next_cursor":"c2"}`)
+			} else {
+				fmt.Fprint(w, `{"results":[{"id":"p3","name":"Gone","is_deleted":true}],"next_cursor":null}`)
+			}
+		case "/sections":
+			if cur == "" {
+				fmt.Fprint(w, `{"results":[{"id":"s1","name":"A","project_id":"p1"}],"next_cursor":"c2"}`)
+			} else {
+				fmt.Fprint(w, `{"results":[{"id":"s2","name":"B","project_id":"p2","is_archived":true,"is_deleted":true}],"next_cursor":null}`)
+			}
+		case "/labels":
+			if cur == "" {
+				fmt.Fprint(w, `{"results":[{"id":"l1","name":"next"}],"next_cursor":"c2"}`)
+			} else {
+				fmt.Fprint(w, `{"results":[{"id":"l2","name":"@waiting_for"}],"next_cursor":null}`)
+			}
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	})
+	ctx := context.Background()
+
+	projects, err := c.ListProjects(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantP := []Project{
+		{ID: "p1", Name: "Inbox", InboxProject: true},
+		{ID: "p2", Name: "Sub", ParentID: "p1", IsArchived: true},
+		{ID: "p3", Name: "Gone", IsDeleted: true},
+	}
+	if fmt.Sprint(projects) != fmt.Sprint(wantP) {
+		t.Errorf("projects = %+v, want %+v", projects, wantP)
+	}
+
+	sections, err := c.ListSections(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantS := []Section{
+		{ID: "s1", Name: "A", ProjectID: "p1"},
+		{ID: "s2", Name: "B", ProjectID: "p2", IsArchived: true, IsDeleted: true},
+	}
+	if fmt.Sprint(sections) != fmt.Sprint(wantS) {
+		t.Errorf("sections = %+v, want %+v", sections, wantS)
+	}
+
+	labels, err := c.ListLabels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantL := []Label{{ID: "l1", Name: "next"}, {ID: "l2", Name: "@waiting_for"}}
+	if fmt.Sprint(labels) != fmt.Sprint(wantL) {
+		t.Errorf("labels = %+v, want %+v", labels, wantL)
+	}
+}
+
+func TestAPIErrorFormat(t *testing.T) {
+	short := &APIError{Status: 404, Body: "no such task"}
+	if got, want := short.Error(), "todoist: HTTP 404: no such task"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	long := &APIError{Status: 400, Body: strings.Repeat("x", 400)}
+	if got, want := long.Error(), "todoist: HTTP 400: "+strings.Repeat("x", 300)+"..."; got != want {
+		t.Errorf("long Error() = %q, want %q", got, want)
+	}
+	exact := &APIError{Status: 400, Body: strings.Repeat("y", 300)}
+	if got, want := exact.Error(), "todoist: HTTP 400: "+strings.Repeat("y", 300); got != want {
+		t.Errorf("300-byte Error() = %q, want %q", got, want)
+	}
+}
