@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -46,11 +45,7 @@ type waitingInfo struct {
 }
 
 func parseWaiting(p store.Proposal) (waitingInfo, bool) {
-	var w waitingInfo
-	if p.Kind != store.ProposalWaitingFor || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &w) != nil {
-		return waitingInfo{}, false
-	}
-	return w, true
+	return parseProposalJSON[waitingInfo](p, store.ProposalWaitingFor)
 }
 
 func waitingInfoFor(t todoist.Task, names map[string]string) waitingInfo {
@@ -184,40 +179,26 @@ func (b *Bot) storeFollowUp(ctx context.Context, i *discordgo.Interaction, id in
 	return true
 }
 
-// isWaitingFor reports a waiting_for label, with or without the @ some tasks still carry.
-func isWaitingFor(t todoist.Task) bool {
-	labels := todoist.NormalizeLabels(t.Labels)
-	return slices.Contains(labels, proposer.LabelWaitingFor) || slices.Contains(labels, "@"+proposer.LabelWaitingFor)
+// waitingTasks are the open tasks that wait for someone and are not in a Someday/Maybe project (phase 4 posts them).
+func waitingTasks(tasks []todoist.Task, projects []todoist.Project) []todoist.Task {
+	someday := somedayIDs(projects)
+	var out []todoist.Task
+	for _, t := range tasks {
+		if isOpenTask(t) && !someday[t.ProjectID] && slices.Contains(t.Labels, proposer.LabelWaitingFor) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // waitingPrepare reads the waiting tasks; its post function posts the heading and one row per task.
 func waitingPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx context.Context) error, error) {
-	projects, err := b.todo.ListProjects(ctx)
+	projects, tasks, err := b.readProjectsAndTasks(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read projects: %w", err)
+		return nil, err
 	}
-	tasks, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
-	if err != nil {
-		return nil, fmt.Errorf("read tasks: %w", err)
-	}
-	someday := map[string]bool{}
-	for _, p := range projects {
-		if strings.EqualFold(p.Name, proposer.SomedayProject) {
-			someday[p.ID] = true
-		}
-	}
-	var waiting []todoist.Task
-	for _, t := range tasks {
-		if isOpenTask(t) && !someday[t.ProjectID] && isWaitingFor(t) {
-			waiting = append(waiting, t)
-		}
-	}
-	sort.SliceStable(waiting, func(i, j int) bool {
-		if !waiting[i].AddedAt.Equal(waiting[j].AddedAt) {
-			return waiting[i].AddedAt.Before(waiting[j].AddedAt)
-		}
-		return waiting[i].ID < waiting[j].ID
-	})
+	waiting := waitingTasks(tasks, projects)
+	slices.SortStableFunc(waiting, byAddedThenID)
 	return func(ctx context.Context) error {
 		head := "**Phase 4 · Waiting-for** — nothing is waiting."
 		if len(waiting) > 0 {
@@ -228,21 +209,8 @@ func waitingPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx con
 		}
 		names := projectNames(projects)
 		for _, t := range waiting {
-			raw, merr := json.Marshal(waitingInfoFor(t, names))
-			if merr != nil {
-				return merr
-			}
-			added := t.AddedAt
-			row := store.Proposal{
-				ReviewID: rev.ID, Kind: store.ProposalWaitingFor, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-				RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
-			}
-			if !added.IsZero() {
-				row.TaskAddedAt = &added
-			}
-			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
-			if perr != nil || closed {
-				return perr
+			if closed, err := b.postTaskRow(ctx, rev, store.ProposalWaitingFor, t, waitingInfoFor(t, names)); err != nil || closed {
+				return err
 			}
 		}
 		return nil

@@ -24,7 +24,7 @@ func TestSetupReadsGuildAndRegistersCommands(t *testing.T) {
 	for _, c := range e.dc.cmds {
 		names = append(names, c.Name)
 	}
-	if !slices.Equal(names, []string{"review", "weekly-review", "review-status", "note"}) {
+	if !slices.Equal(names, []string{"review", "weekly-review", "review-status", "note", "plan"}) {
 		t.Fatalf("commands = %v", names)
 	}
 }
@@ -724,11 +724,11 @@ func TestItemLineOneShowsCurrentTitleAndCapture(t *testing.T) {
 		p    store.Proposal
 		want string
 	}{
-		{"same", store.Proposal{RawContent: "gtd test", TaskContent: " gtd test "}, "**gtd test**  ·  added 2026-11-20"},
-		{"old row", store.Proposal{RawContent: "gtd test"}, "**gtd test**  ·  added 2026-11-20"},
-		{"changed", store.Proposal{RawContent: "gtd test stale", TaskContent: "gtd test stale 3"},
+		{"same", store.Proposal{Kind: store.ProposalInbox, RawContent: "gtd test", TaskContent: " gtd test "}, "**gtd test**  ·  added 2026-11-20"},
+		{"old row", store.Proposal{Kind: store.ProposalInbox, RawContent: "gtd test"}, "**gtd test**  ·  added 2026-11-20"},
+		{"changed", store.Proposal{Kind: store.ProposalInbox, RawContent: "gtd test stale", TaskContent: "gtd test stale 3"},
 			"**gtd test stale 3**  ·  captured as “gtd test stale”  ·  added 2026-11-20"},
-		{"long capture", store.Proposal{RawContent: long, TaskContent: "short"},
+		{"long capture", store.Proposal{Kind: store.ProposalInbox, RawContent: long, TaskContent: "short"},
 			"**short**  ·  captured as “" + strings.Repeat("x", 119) + "…”  ·  added 2026-11-20"},
 		{"overdue", store.Proposal{Kind: store.ProposalOverdue, RawContent: "old", TaskContent: "new"},
 			"**new**  ·  captured as “old”  ·  added 2026-11-20"},

@@ -23,13 +23,7 @@ const (
 
 	// zombieAge is how long an unlabeled, undated task must be untouched to count as a zombie.
 	zombieAge = 14 * 24 * time.Hour
-
-	// clientsProject has customer-build subtasks that are exempt from next and zombie checks.
-	clientsProject = "Clients"
 )
-
-// overviewProjects are the projects that must have an overview note in the vault.
-var overviewProjects = []string{"Clients", "Side Project"}
 
 // zombieInfo is what a zombie item message shows; it is stored in the proposal column of the row.
 type zombieInfo struct {
@@ -38,11 +32,7 @@ type zombieInfo struct {
 }
 
 func parseZombie(p store.Proposal) (zombieInfo, bool) {
-	var z zombieInfo
-	if p.Kind != store.ProposalZombie || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &z) != nil {
-		return zombieInfo{}, false
-	}
-	return z, true
+	return parseProposalJSON[zombieInfo](p, store.ProposalZombie)
 }
 
 func zombieText(b *Bot, p store.Proposal) string {
@@ -68,11 +58,7 @@ func zombieButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent 
 }
 
 func parseNextMultiple(p store.Proposal) (coverageInfo, bool) {
-	var c coverageInfo
-	if p.Kind != store.ProposalNextMultiple || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &c) != nil {
-		return coverageInfo{}, false
-	}
-	return c, true
+	return parseProposalJSON[coverageInfo](p, store.ProposalNextMultiple)
 }
 
 func nextMultipleText(p store.Proposal) string {
@@ -148,13 +134,18 @@ func zombieDays(now time.Time, t todoist.Task) int {
 	return int(now.Sub(lastTouched(t)) / (24 * time.Hour))
 }
 
+// hasLabelBesidesEn reports a label other than en: en alone does not make a task labeled.
+func hasLabelBesidesEn(t todoist.Task) bool {
+	return slices.ContainsFunc(t.Labels, func(l string) bool { return l != proposer.LabelEn })
+}
+
 // isZombie: open, top-level (a subtask belongs to its parent's plan), no labels besides en, no due date, untouched
 // for zombieAge.
 func isZombie(now time.Time, t todoist.Task) bool {
 	if !isOpenTask(t) || t.ParentID != "" || t.Due != nil || lastTouched(t).IsZero() {
 		return false
 	}
-	if slices.ContainsFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool { return l != proposer.LabelEn }) {
+	if hasLabelBesidesEn(t) {
 		return false
 	}
 	return now.Sub(lastTouched(t)) >= zombieAge
@@ -168,7 +159,7 @@ type sweepProject struct {
 
 // activeSweepProjects lists the projects the sweep reports, sorted by name: not archived, deleted, Inbox, Someday or a
 // Focus project, with at least one open task.
-func activeSweepProjects(projects []todoist.Project, tasks []todoist.Task) []sweepProject {
+func activeSweepProjects(rules ProjectRules, projects []todoist.Project, tasks []todoist.Task) []sweepProject {
 	byProject := map[string][]todoist.Task{}
 	for _, t := range tasks {
 		if isOpenTask(t) {
@@ -178,7 +169,7 @@ func activeSweepProjects(projects []todoist.Project, tasks []todoist.Task) []swe
 	var out []sweepProject
 	for _, p := range projects {
 		if p.IsArchived || p.IsDeleted || p.InboxProject || strings.EqualFold(p.Name, proposer.SomedayProject) ||
-			strings.HasPrefix(p.Name, "Focus - ") || len(byProject[p.ID]) == 0 {
+			rules.sweepExcluded(p.Name) || len(byProject[p.ID]) == 0 {
 			continue
 		}
 		out = append(out, sweepProject{project: p, tasks: byProject[p.ID]})
@@ -189,47 +180,44 @@ func activeSweepProjects(projects []todoist.Project, tasks []todoist.Task) []swe
 	return out
 }
 
-// hasOverviewNote reports whether the note index has an overview note under 10-Resources/Work/<name>/.
-func hasOverviewNote(index []string, name string) bool {
-	dir := "10-Resources/Work/" + name + "/"
+// overviewDir is the vault directory of a project's overview notes, with a trailing slash.
+func (r ProjectRules) overviewDir(name string) string { return path.Join(r.OverviewDir, name) + "/" }
+
+// hasOverviewNote reports whether the note index has an overview note under <OverviewDir>/<name>/.
+func hasOverviewNote(rules ProjectRules, index []string, name string) bool {
+	dir := rules.overviewDir(name)
 	return slices.ContainsFunc(index, func(p string) bool {
 		return strings.HasPrefix(p, dir) && strings.Contains(strings.ToLower(path.Base(p)), "overview")
 	})
 }
 
 // sweepSummary is the one-line summary of a project. next counts only the tasks that take part in the next check.
-func sweepSummary(sp sweepProject, nextCount int, index []string) string {
+func sweepSummary(rules ProjectRules, sp sweepProject, nextCount int, index []string) string {
 	unlabeled, waiting := 0, 0
 	for _, t := range sp.tasks {
-		if !slices.ContainsFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool { return l != proposer.LabelEn }) {
+		if !hasLabelBesidesEn(t) {
 			unlabeled++
 		}
-		if weeklyHasLabel(t, proposer.LabelWaitingFor) {
+		if slices.Contains(t.Labels, proposer.LabelWaitingFor) {
 			waiting++
 		}
 	}
 	line := fmt.Sprintf("**%s** — %s · next %d · unlabeled %d · waiting %d",
 		sp.project.Name, plural(len(sp.tasks), "task"), nextCount, unlabeled, waiting)
-	for _, name := range overviewProjects {
-		if sp.project.Name == name && !hasOverviewNote(index, name) {
-			line += " · ⚠️ no overview note in 10-Resources/Work/" + name + "/"
-		}
+	if name := sp.project.Name; rules.overviewProject(name) && !hasOverviewNote(rules, index, name) {
+		line += " · ⚠️ no overview note in " + rules.overviewDir(name)
 	}
 	return line
 }
 
 func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx context.Context) error, error) {
-	projects, err := b.todo.ListProjects(ctx)
+	projects, tasks, err := b.readProjectsAndTasks(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read projects: %w", err)
+		return nil, err
 	}
-	overdue, err := b.todo.ListTasksByFilter(ctx, "overdue")
+	overdue, err := b.readOverdue(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read overdue tasks: %w", err)
-	}
-	tasks, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
-	if err != nil {
-		return nil, fmt.Errorf("read tasks: %w", err)
+		return nil, err
 	}
 	index, err := b.rv.NoteIndex()
 	if err != nil {
@@ -240,7 +228,7 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 		if err != nil || closed {
 			return err
 		}
-		active := activeSweepProjects(projects, tasks)
+		active := activeSweepProjects(b.cfg.Projects, projects, tasks)
 		head := fmt.Sprintf("**Phase 2 · Projects** — %s.", plural(len(active), "active project"))
 		if !b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID, head) {
 			return nil
@@ -258,48 +246,25 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 
 // postSweepProject posts the summary of one project and its coverage, next-multiple and zombie items.
 func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepProject, index []string, now time.Time) (closed bool, err error) {
-	// Clients customer builds are subtasks: only top-level tasks count for next and zombies.
-	var counted []todoist.Task
-	for _, t := range sp.tasks {
-		if sp.project.Name == clientsProject && t.ParentID != "" {
-			continue
-		}
-		counted = append(counted, t)
-	}
+	subtask := b.cfg.Projects.subtaskProject(sp.project.Name)
 	var holders []todoist.Task
-	for _, t := range counted {
-		if isNext(t) {
+	for _, t := range sp.tasks {
+		if todoist.IsNextHolder(t, subtask) {
 			holders = append(holders, t)
 		}
 	}
-	if !b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID, sweepSummary(sp, len(holders), index)) {
+	if !b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID, sweepSummary(b.cfg.Projects, sp, len(holders), index)) {
 		return true, nil
 	}
-	post := func(row store.Proposal) (bool, error) {
-		return b.insertAndPost(ctx, rev.DiscordThreadID, row)
-	}
-
 	switch {
 	case len(holders) == 0:
-		for _, g := range coverageGaps([]todoist.Project{sp.project}, sp.tasks) {
-			raw, merr := json.Marshal(coverageInfo{Project: g.Project, Options: g.Options})
-			if merr != nil {
-				return false, merr
-			}
-			if closed, err := post(store.Proposal{
-				ReviewID: rev.ID, Kind: store.ProposalNextCoverage, TodoistProjectID: g.ID,
-				RawContent: fmt.Sprintf("Project %s has no next action", g.Project), Proposal: raw,
-			}); err != nil || closed {
+		for _, g := range coverageGaps(b.cfg.Projects, []todoist.Project{sp.project}, sp.tasks) {
+			if closed, err := b.postCoverageGap(ctx, rev, g); err != nil || closed {
 				return closed, err
 			}
 		}
 	case len(holders) >= 2:
-		sort.SliceStable(holders, func(i, j int) bool {
-			if !holders[i].AddedAt.Equal(holders[j].AddedAt) {
-				return holders[i].AddedAt.Before(holders[j].AddedAt)
-			}
-			return holders[i].ID < holders[j].ID
-		})
+		slices.SortStableFunc(holders, byAddedThenID)
 		info := coverageInfo{Project: sp.project.Name}
 		for _, t := range holders {
 			info.Holders = append(info.Holders, t.ID)
@@ -311,7 +276,7 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 		if merr != nil {
 			return false, merr
 		}
-		if closed, err := post(store.Proposal{
+		if closed, err := b.insertAndPost(ctx, rev.DiscordThreadID, store.Proposal{
 			ReviewID: rev.ID, Kind: store.ProposalNextMultiple, TodoistProjectID: sp.project.ID,
 			RawContent: fmt.Sprintf("Project %s has %d next actions", sp.project.Name, len(holders)), Proposal: raw,
 		}); err != nil || closed {
@@ -320,7 +285,7 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 	}
 
 	var zombies []todoist.Task
-	for _, t := range counted {
+	for _, t := range sp.tasks {
 		if isZombie(now, t) {
 			zombies = append(zombies, t)
 		}
@@ -332,19 +297,7 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 		return zombies[i].ID < zombies[j].ID
 	})
 	for _, t := range zombies {
-		raw, merr := json.Marshal(zombieInfo{Project: sp.project.Name, Days: zombieDays(now, t)})
-		if merr != nil {
-			return false, merr
-		}
-		row := store.Proposal{
-			ReviewID: rev.ID, Kind: store.ProposalZombie, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
-		}
-		if !t.AddedAt.IsZero() {
-			added := t.AddedAt
-			row.TaskAddedAt = &added
-		}
-		if closed, err := post(row); err != nil || closed {
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalZombie, t, zombieInfo{Project: sp.project.Name, Days: zombieDays(now, t)}); err != nil || closed {
 			return closed, err
 		}
 	}

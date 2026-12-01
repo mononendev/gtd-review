@@ -62,8 +62,8 @@ func notesPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx conte
 			if merr != nil {
 				return merr
 			}
-			row := store.Proposal{ReviewID: rev.ID, Kind: store.ProposalNotesCandidate, RawContent: a.Text, Proposal: raw}
-			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
+			cand := store.Proposal{ReviewID: rev.ID, Kind: store.ProposalNotesCandidate, RawContent: a.Text, Proposal: raw}
+			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, cand)
 			if perr != nil || closed {
 				return perr
 			}

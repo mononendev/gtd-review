@@ -65,7 +65,7 @@ func TestWeeklyReviewThreadNameShowsSomedayAndWaitingCounts(t *testing.T) {
 		{ID: "b", Content: "b", ProjectID: "sd", AddedAt: day(11, 1)},
 		{ID: "c", Content: "c", ProjectID: "sd", AddedAt: day(11, 1), Checked: true},
 		{ID: "d", Content: "d", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
-		{ID: "e", Content: "e", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"@waiting_for"}},
+		{ID: "e", Content: "e", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
 	}
 	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
 	r := e.startWeekly()
@@ -142,4 +142,40 @@ type failingTasks struct{ *fakeTodo }
 
 func (failingTasks) ListTasks(context.Context, todoist.TaskQuery) ([]todoist.Task, error) {
 	return nil, errors.New("todoist down")
+}
+
+// The thread name counts what phases 3 and 4 post: a waiting task in Someday/Maybe belongs to phase 3, not phase 4.
+func TestThreadNameCountsMatchPhases(t *testing.T) {
+	e := newEnv(t)
+	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sd", Name: "Someday/Maybe"}, {ID: "sw", Name: "Software"}}
+	e.todo.open = []todoist.Task{
+		{ID: "a", Content: "a", ProjectID: "sd", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
+		{ID: "b", Content: "b", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
+		{ID: "c", Content: "c", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}, Checked: true},
+	}
+	e.todo.overdueTasks = []todoist.Task{
+		dueTask("o1", "late", "sw", "2026-11-10", day(11, 5)),
+		dueTask("o2", "late in someday", "sd", "2026-11-10", day(11, 5)),
+	}
+	e.startWeekly()
+	if got, want := e.dc.threads[0].Name, "🗓 Weekly review — Mon 30 Nov · Inbox 0 · Someday 1 · Waiting 1"; got != want {
+		t.Errorf("weekly name = %q, want %q", got, want)
+	}
+	d := newEnv(t)
+	d.todo.projects, d.todo.overdueTasks = e.todo.projects, e.todo.overdueTasks
+	d.command(testUser, cmdReview)
+	d.bot.Wait()
+	if got, want := d.dc.threads[0].Name, "📥 Review — Mon 30 Nov · Inbox 0 · Overdue 1"; got != want {
+		t.Errorf("manual name = %q, want %q", got, want)
+	}
+}
+
+func TestThreadNameSomedayMissingShowsQuestionMark(t *testing.T) {
+	e := newEnv(t)
+	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sw", Name: "Software"}}
+	e.todo.open = []todoist.Task{{ID: "b", Content: "b", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}}}
+	e.startWeekly()
+	if got, want := e.dc.threads[0].Name, "🗓 Weekly review — Mon 30 Nov · Inbox 0 · Someday ? · Waiting 1"; got != want {
+		t.Errorf("name = %q, want %q", got, want)
+	}
 }

@@ -19,6 +19,9 @@ type phase struct {
 	waitForDone bool
 	// beforeLeave, when non-nil, runs in onNextPhase (outside the lock) before the next phase starts.
 	beforeLeave func(b *Bot, ctx context.Context, rev store.Review)
+	// onMessage, when non-nil, takes the free-text messages Alex sends in the review thread while this phase is
+	// current, instead of the capture flow.
+	onMessage func(b *Bot, ctx context.Context, rev store.Review, m *discordgo.Message)
 
 	registered bool
 }
@@ -141,7 +144,7 @@ func (b *Bot) startPhase(ctx context.Context, reviewID int64, n int) (started bo
 	post, err := phases[n-1].prepare(b, ctx, rev)
 	if err != nil {
 		if cur, gerr := b.st.GetReview(ctx, reviewID); gerr == nil && cur.EndedAt == nil {
-			b.say(cur.DiscordThreadID, fmt.Sprintf("⚠️ Phase %d could not start: ", n)+truncate(err.Error(), 500))
+			b.say(cur.DiscordThreadID, fmt.Sprintf("⚠️ Phase %d could not start: ", n)+truncate(err.Error(), maxFailText))
 		}
 		return false, err
 	}
@@ -162,7 +165,9 @@ func (b *Bot) startPhase(ctx context.Context, reviewID int64, n int) (started bo
 	defer func() {
 		b.setPosting(reviewID, false)
 		if err != nil {
-			b.say(rev.DiscordThreadID, fmt.Sprintf("⚠️ Phase %d stopped: ", n)+truncate(err.Error(), 500))
+			b.refreshHeaderLocked(ctx, rev)
+			b.say(rev.DiscordThreadID, fmt.Sprintf("⚠️ Phase %d stopped: %s. Tap Next phase to continue; the rest of phase %d was not posted.",
+				n, truncate(err.Error(), maxFailText), n))
 			return
 		}
 		b.refreshHeaderLocked(ctx, rev)
@@ -183,6 +188,10 @@ func (b *Bot) onNextPhase(ctx context.Context, i *discordgo.Interaction, reviewI
 	}
 	if rev.EndedAt != nil {
 		b.followup(i, "That review is closed.")
+		return
+	}
+	if b.isPosting(reviewID) {
+		b.followup(i, fmt.Sprintf("Phase %d is still posting.", rev.Phase))
 		return
 	}
 	phases := phasesOf(rev.Kind)

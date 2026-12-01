@@ -15,14 +15,8 @@ var closeLines = map[string]string{
 	"":                   "✔ done",
 }
 
-// closeNone stands for the empty outcome in a custom ID.
-const closeNone = "none"
-
 // closeID is the custom ID of a button that closes an item with no Todoist write: "close:<proposalID>:<outcome>".
 func closeID(proposalID int64, outcome string) string {
-	if outcome == "" {
-		outcome = closeNone
-	}
 	return customID(verbClose, proposalID, outcome)
 }
 
@@ -56,12 +50,7 @@ func (b *Bot) closeLocked(ctx context.Context, i *discordgo.Interaction, proposa
 		b.log.Error("bot: get review", "review_id", p.ReviewID, "err", err)
 		return 0, false
 	}
-	if rev.DiscussProposalID != nil && *rev.DiscussProposalID == p.ID {
-		// The item is finished: a pending Discuss must not swallow the next message.
-		if err := b.st.SetDiscussProposal(ctx, rev.ID, nil); err != nil {
-			b.log.Warn("bot: clear discuss", "err", err)
-		}
-	}
+	b.clearDiscuss(ctx, rev, p.ID)
 	b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), line), nil)
 	b.refreshHeader(ctx, rev)
 	return p.ReviewID, true
@@ -69,15 +58,11 @@ func (b *Bot) closeLocked(ctx context.Context, i *discordgo.Interaction, proposa
 
 func init() {
 	registerComponent(verbClose, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, extra string) {
-		outcome := extra
-		if outcome == closeNone {
-			outcome = ""
-		}
-		line, ok := closeLines[outcome]
+		line, ok := closeLines[extra]
 		if !ok {
 			b.followup(i, "Unknown close action.")
 			return
 		}
-		b.closeItem(ctx, i, id, outcome, line)
+		b.closeItem(ctx, i, id, extra, line)
 	}})
 }

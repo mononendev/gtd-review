@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -21,8 +22,11 @@ const (
 	// maxCaptured cuts the original capture shown beside a changed task title.
 	maxCaptured = 120
 	maxReason   = 600
-	maxStepErr  = 160
-	maxSteps    = 400
+	// maxFailText caps an error text shown in a failure line; maxFieldText caps a title, path or request in an item line.
+	maxFailText  = 500
+	maxFieldText = 200
+	maxStepErr   = 160
+	maxSteps     = 400
 	// maxItemText leaves room under Discord's limit for the result lines that compose appends.
 	maxItemText = 1500
 	// maxSelectOptions is Discord's limit for the options of a select menu.
@@ -41,17 +45,29 @@ func truncate(s string, n int) string {
 // oneLine collapses whitespace runs, so a multi-line capture stays on the bold first line.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// parseProposal decodes the stored proposal of an Inbox item; nil when the row has none (the proposer failed), it is
-// unreadable, or it is a phase 2 row (their JSON is display data, not a proposal).
+// parseProposal decodes the stored proposal of an Inbox item; nil when the row has none (the proposer failed), it
+// does not decode (logged), or it is a phase 2 row (their JSON is display data, not a proposal).
 func parseProposal(p store.Proposal) *proposer.Proposal {
 	if len(p.Proposal) == 0 || !viewOf(p.Kind).proposal {
 		return nil
 	}
-	var out proposer.Proposal
-	if err := json.Unmarshal(p.Proposal, &out); err != nil {
+	out, err := proposer.ParseStored(p.Proposal)
+	if err != nil {
+		slog.Warn("bot: stored proposal does not decode", "proposal_id", p.ID, "err", err)
 		return nil
 	}
 	return &out
+}
+
+// parseProposalJSON decodes the display data of a row of the given kind; false for another kind, an empty column or
+// JSON that does not decode.
+func parseProposalJSON[T any](p store.Proposal, kind string) (T, bool) {
+	var v T
+	if p.Kind != kind || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &v) != nil {
+		var zero T
+		return zero, false
+	}
+	return v, true
 }
 
 func deref(s *string) string {
@@ -104,10 +120,10 @@ func actionLabel(a string) string {
 func proposalLine(prop proposer.Proposal) string {
 	parts := []string{actionLabel(prop.Action)}
 	if prop.Title != nil && *prop.Title != "" {
-		parts = append(parts, fmt.Sprintf("%q", truncate(oneLine(*prop.Title), 200)))
+		parts = append(parts, fmt.Sprintf("%q", truncate(oneLine(*prop.Title), maxFieldText)))
 	}
 	if prop.Action == proposer.ActionNote && prop.Note != nil {
-		parts = append(parts, prop.Note.Mode+" "+truncate(prop.Note.Path, 200))
+		parts = append(parts, prop.Note.Mode+" "+truncate(prop.Note.Path, maxFieldText))
 		return "→ " + strings.Join(parts, " · ")
 	}
 	if prop.Project != nil && *prop.Project != "" {
@@ -134,7 +150,7 @@ func proposalLine(prop proposer.Proposal) string {
 		parts = append(parts, "due "+*prop.Due)
 	}
 	if prop.Action == proposer.ActionTask && prop.Note != nil {
-		parts = append(parts, "+ note "+prop.Note.Mode+" "+truncate(prop.Note.Path, 200))
+		parts = append(parts, "+ note "+prop.Note.Mode+" "+truncate(prop.Note.Path, maxFieldText))
 	}
 	return "→ " + strings.Join(parts, " · ")
 }
@@ -187,7 +203,7 @@ func (b *Bot) inboxText(p store.Proposal) string {
 		fmt.Fprintf(&sb, "\n%s", proposalLine(*prop))
 		if prop.Action == proposer.ActionProject {
 			for _, a := range prop.FirstActions {
-				fmt.Fprintf(&sb, "\n• %s", truncate(oneLine(a), 200))
+				fmt.Fprintf(&sb, "\n• %s", truncate(oneLine(a), maxFieldText))
 			}
 		}
 	}

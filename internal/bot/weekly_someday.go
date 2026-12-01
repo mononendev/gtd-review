@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -37,19 +36,11 @@ type staleInfo struct {
 }
 
 func parseSomedayList(p store.Proposal) (somedayList, bool) {
-	var l somedayList
-	if p.Kind != store.ProposalSomedayList || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &l) != nil {
-		return somedayList{}, false
-	}
-	return l, true
+	return parseProposalJSON[somedayList](p, store.ProposalSomedayList)
 }
 
 func parseStale(p store.Proposal) (staleInfo, bool) {
-	var s staleInfo
-	if p.Kind != store.ProposalSomedayStale || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &s) != nil {
-		return staleInfo{}, false
-	}
-	return s, true
+	return parseProposalJSON[staleInfo](p, store.ProposalSomedayStale)
 }
 
 func somedayListText(p store.Proposal) string {
@@ -150,17 +141,13 @@ func staleInfoFor(now time.Time, t todoist.Task) staleInfo {
 
 // somedayPrepare reads the Someday/Maybe tasks; its post function posts the list and the stale items.
 func somedayPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx context.Context) error, error) {
-	projects, err := b.todo.ListProjects(ctx)
+	projects, all, err := b.readProjectsAndTasks(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read projects: %w", err)
+		return nil, err
 	}
 	sp, ok := somedayProject(projects)
 	if !ok {
 		return nil, errors.New("project Someday/Maybe not found")
-	}
-	all, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
-	if err != nil {
-		return nil, fmt.Errorf("read tasks: %w", err)
 	}
 	var tasks []todoist.Task
 	for _, t := range all {
@@ -168,12 +155,7 @@ func somedayPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx con
 			tasks = append(tasks, t)
 		}
 	}
-	sort.SliceStable(tasks, func(i, j int) bool {
-		if !tasks[i].AddedAt.Equal(tasks[j].AddedAt) {
-			return tasks[i].AddedAt.Before(tasks[j].AddedAt)
-		}
-		return tasks[i].ID < tasks[j].ID
-	})
+	slices.SortStableFunc(tasks, byAddedThenID)
 	return func(ctx context.Context) error {
 		return b.postSomeday(ctx, rev, tasks)
 	}, nil
@@ -223,16 +205,7 @@ func (b *Bot) postSomeday(ctx context.Context, rev store.Review, tasks []todoist
 		return nil
 	}
 	for _, t := range stale {
-		raw, err := json.Marshal(staleInfoFor(now, t))
-		if err != nil {
-			return err
-		}
-		added := t.AddedAt
-		closed, err := b.insertAndPost(ctx, rev.DiscordThreadID, store.Proposal{
-			ReviewID: rev.ID, Kind: store.ProposalSomedayStale, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw, TaskAddedAt: &added,
-		})
-		if err != nil || closed {
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalSomedayStale, t, staleInfoFor(now, t)); err != nil || closed {
 			return err
 		}
 	}
@@ -282,12 +255,11 @@ func (b *Bot) onActivate(ctx context.Context, i *discordgo.Interaction, proposal
 		return
 	}
 	b.followup(i, fmt.Sprintf("Proposing %s…", plural(len(todo), "activation")))
-	rc, err := b.rv.LoadContext(ctx)
+	rc, err := b.loadPrompt(ctx, false)
 	if err != nil {
 		b.followup(i, "Could not load the context: "+err.Error())
 		return
 	}
-	rc.Prompt.PlanDirs = b.planDirs(ctx)
 	state := rc.NewRuleState()
 	for _, id := range todo {
 		task, err := b.todo.GetTask(ctx, id)
@@ -300,23 +272,13 @@ func (b *Bot) onActivate(ctx context.Context, i *discordgo.Interaction, proposal
 			b.followup(i, fmt.Sprintf("Could not prepare task %s: %v", id, err))
 			continue
 		}
-		prop, problem, perr := b.rv.ProposeItem(ctx, rc, it, state)
-		var raw json.RawMessage
-		if perr != nil {
-			b.log.Warn("bot: propose activation", "task_id", id, "err", perr)
-			problem = "proposer error: " + perr.Error()
-		} else if raw, err = json.Marshal(prop); err != nil {
+		raw, _, problem, err := b.proposeRaw(ctx, rc, it, state)
+		if err != nil {
 			b.followup(i, "Could not store the proposal: "+err.Error())
 			continue
 		}
-		added := task.AddedAt
-		row := store.Proposal{
-			ReviewID: rev.ID, Kind: store.ProposalSomedayActivate, TodoistTaskID: task.ID, TodoistProjectID: task.ProjectID,
-			RawContent: task.Content, TaskContent: task.Content, Fingerprint: it.Fingerprint, Proposal: raw, Problem: problem,
-		}
-		if !added.IsZero() {
-			row.TaskAddedAt = &added
-		}
+		row := taskRow(rev.ID, store.ProposalSomedayActivate, task, raw)
+		row.Fingerprint, row.Problem = it.Fingerprint, problem
 		closed, err := b.insertAndPost(ctx, rev.DiscordThreadID, row)
 		if err != nil {
 			b.log.Error("bot: post activation", "task_id", id, "err", err)

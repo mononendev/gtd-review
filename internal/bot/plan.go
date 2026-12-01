@@ -26,24 +26,23 @@ type Planner interface {
 var _ Planner = (*plansession.Client)(nil)
 
 const (
-	maxOptionText  = 100 // Discord limit for select labels and values, and for autocomplete choices
-	maxLaunchTitle = 80
-	ternSession    = "gtd-review"
+	autocompleteBudget = 2 * time.Second // Discord wants the answer within 3 seconds
+	maxOptionText      = 100             // Discord limit for select labels and values, and for autocomplete choices
+	maxLaunchTitle     = 80
 	// Apply steps the bot records itself, next to the steps of internal/apply.
 	stepLaunch  = "launch"
 	stepComment = "comment"
 )
 
-// refreshPlanDirs asks the agents VM for the allowed directories and caches them. A failure is logged and leaves
-// the list empty: no plan buttons, no plan_dir in proposals.
+// refreshPlanDirs asks the agents VM for the allowed directories and caches them. A failure is logged and keeps the
+// last good list, so a short outage does not switch the plan buttons off.
 func (b *Bot) refreshPlanDirs(ctx context.Context) []string {
-	if b.cfg.Planner == nil {
-		return nil
-	}
 	dirs, err := b.cfg.Planner.ListDirs(ctx)
 	if err != nil {
 		b.log.Error("bot: list plan dirs", "err", err)
-		dirs = nil
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.dirs
 	}
 	return b.setPlanDirs(dirs)
 }
@@ -68,7 +67,7 @@ func (b *Bot) planDirs(ctx context.Context) []string {
 	b.mu.Lock()
 	dirs := b.dirs
 	b.mu.Unlock()
-	if len(dirs) > 0 || b.cfg.Planner == nil {
+	if len(dirs) > 0 {
 		return dirs
 	}
 	return b.refreshPlanDirs(ctx)
@@ -78,7 +77,7 @@ func (b *Bot) planDirs(ctx context.Context) []string {
 func (b *Bot) planOn() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.cfg.Planner != nil && len(b.dirs) > 0
+	return len(b.dirs) > 0
 }
 
 // buttons is itemButtons with the Plan button switched on when plan sessions work.
@@ -103,9 +102,9 @@ func planPicker(l store.Launch, dirs []string) (string, []discordgo.MessageCompo
 		add(d)
 	}
 	if len(opts) == 0 {
-		return "🧭 Plan session: **" + truncate(oneLine(l.Request), 200) + "**\nNo plan directories are available.", nil
+		return "🧭 Plan session: **" + truncate(oneLine(l.Request), maxFieldText) + "**\nNo plan directories are available.", nil
 	}
-	content := "🧭 Plan session: **" + truncate(oneLine(l.Request), 200) + "**\nPick a directory, then launch."
+	content := "🧭 Plan session: **" + truncate(oneLine(l.Request), maxFieldText) + "**\nPick a directory, then launch."
 	return content, []discordgo.MessageComponent{
 		row(discordgo.SelectMenu{MenuType: discordgo.StringSelectMenu, CustomID: customID(verbPlanDir, l.ID),
 			Placeholder: "Directory", Options: opts}),
@@ -115,10 +114,6 @@ func planPicker(l store.Launch, dirs []string) (string, []discordgo.MessageCompo
 
 // onPlan handles [🧭 Plan in omp]: it stores a pending launch and posts the directory picker in the review thread.
 func (b *Bot) onPlan(ctx context.Context, i *discordgo.Interaction, proposalID int64) {
-	if b.cfg.Planner == nil {
-		b.followup(i, "Plan sessions are not set up.")
-		return
-	}
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
 		b.lookupFailed(i, "item", err)
@@ -206,10 +201,6 @@ func (b *Bot) onPlanDir(ctx context.Context, i *discordgo.Interaction, launchID 
 // onLaunchTap handles [🚀 Launch] and [Retry]: it claims the launch (a second tap finds it taken), runs it and shows
 // the result on the tapped message.
 func (b *Bot) onLaunchTap(ctx context.Context, i *discordgo.Interaction, launchID int64) {
-	if b.cfg.Planner == nil {
-		b.followup(i, "Plan sessions are not set up.")
-		return
-	}
 	l, ok, err := b.st.ClaimLaunch(ctx, launchID)
 	if err != nil {
 		b.log.Error("bot: claim launch", "launch_id", launchID, "err", err)
@@ -241,7 +232,7 @@ func (b *Bot) onPlanCommand(ctx context.Context, i *discordgo.Interaction) {
 			dir = o.StringValue()
 		}
 	}
-	if b.cfg.Planner == nil || prompt == "" {
+	if prompt == "" {
 		b.respond(i, "🧭 /plan needs a prompt.", nil)
 		return
 	}
@@ -253,18 +244,18 @@ func (b *Bot) onPlanCommand(ctx context.Context, i *discordgo.Interaction) {
 	}
 	dirs = b.setPlanDirs(dirs)
 	if !slices.Contains(dirs, dir) {
-		b.respond(i, "🧭 unknown directory "+truncate(oneLine(dir), 200)+": pick one from the list.", nil)
+		b.respond(i, "🧭 unknown directory "+truncate(oneLine(dir), maxFieldText)+": pick one from the list.", nil)
 		return
 	}
-	l, err := b.st.InsertLaunch(ctx, store.Launch{Request: prompt, Dir: dir})
+	ins, err := b.st.InsertLaunch(ctx, store.Launch{Request: prompt, Dir: dir})
 	if err != nil {
 		b.log.Error("bot: insert launch", "err", err)
 		b.respond(i, "🧭 launch failed: "+err.Error(), nil)
 		return
 	}
-	l, ok, err := b.st.ClaimLaunch(ctx, l.ID)
+	l, ok, err := b.st.ClaimLaunch(ctx, ins.ID)
 	if err != nil || !ok {
-		b.log.Error("bot: claim launch", "launch_id", l.ID, "ok", ok, "err", err)
+		b.log.Error("bot: claim launch", "launch_id", ins.ID, "ok", ok, "err", err)
 		b.respond(i, "🧭 launch failed: could not claim the launch", nil)
 		return
 	}
@@ -279,14 +270,7 @@ func (b *Bot) onPlanCommand(ctx context.Context, i *discordgo.Interaction) {
 
 // respond sends a public message as the response of a deferred interaction.
 func (b *Bot) respond(i *discordgo.Interaction, content string, comps []discordgo.MessageComponent) *discordgo.Message {
-	m, err := b.dc.FollowupMessageCreate(i, true, &discordgo.WebhookParams{
-		Content: truncate(content, maxMessage), Components: comps, AllowedMentions: &discordgo.MessageAllowedMentions{},
-	})
-	if err != nil {
-		b.log.Warn("bot: reply", "err", err)
-		return nil
-	}
-	return m
+	return b.webhook(i, &discordgo.WebhookParams{Content: content, Components: comps})
 }
 
 // onAutocomplete answers the dir option of /plan: the allowed directories that contain what was typed.
@@ -297,7 +281,7 @@ func (b *Bot) onAutocomplete(i *discordgo.Interaction) {
 			typed = strings.ToLower(o.StringValue())
 		}
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(b.ctx, autocompleteBudget)
 	defer cancel()
 	choices := []*discordgo.ApplicationCommandOptionChoice{}
 	for _, d := range b.planDirs(ctx) {
@@ -381,19 +365,16 @@ func (b *Bot) launch(ctx context.Context, l store.Launch, dirs []string) (text s
 		return text, comps, filedIn
 	}
 	session := res.Session
-	if session == "" {
-		session = ternSession
-	}
-	bg := context.WithoutCancel(ctx)
-	if err := b.st.FinishLaunch(bg, l.ID, store.LaunchLaunched, "", session, res.TabNumber); err != nil {
+	if err := b.st.FinishLaunch(ctx, l.ID, store.LaunchLaunched, "", session, res.TabNumber); err != nil {
 		b.log.Error("bot: finish launch", "launch_id", l.ID, "err", err)
 	}
 	text = b.launchedText(l.Dir, session, res.TabNumber)
 	if l.ProposalID == nil {
 		return text, nil, filedIn
 	}
-	b.recordStep(bg, p.ID, stepLaunch, store.StepOK, "")
-	return compose(text, b.commentStep(bg, p, l.Dir, session, res.TabNumber)), nil, filedIn
+	b.recordStep(ctx, p.ID, stepLaunch, store.StepOK, "")
+	// The session exists now: the comment on the task must go out even when ctx is cancelled.
+	return compose(text, b.commentStep(context.WithoutCancel(ctx), p, l.Dir, session, res.TabNumber)), nil, filedIn
 }
 
 func (b *Bot) launchedText(dir, session string, tab int) string {
@@ -416,7 +397,7 @@ func (b *Bot) launchFailed(ctx context.Context, l store.Launch, err error) (stri
 	if l.ProposalID != nil {
 		b.recordStep(ctx, *l.ProposalID, stepLaunch, store.StepFailed, err.Error())
 	}
-	text := "🧭 launch failed: " + truncate(oneLine(err.Error()), 500)
+	text := "🧭 launch failed: " + truncate(oneLine(err.Error()), maxFailText)
 	if retryable(err) {
 		return text, []discordgo.MessageComponent{row(btn("Retry", customID(verbPlanRetry, l.ID), discordgo.PrimaryButton))}
 	}

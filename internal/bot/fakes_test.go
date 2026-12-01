@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -52,6 +53,9 @@ type fakeDiscord struct {
 	public    []string          // IDs of the public interaction responses
 	dmFor     []string          // recipients of UserChannelCreate
 	posted    map[string]string // the text each message had when it was sent
+	// editMentions is the allowed mentions of the last edit of each message; followupMentions that of every follow-up.
+	editMentions     map[string]*discordgo.MessageAllowedMentions
+	followupMentions []*discordgo.MessageAllowedMentions
 	// channelCalls counts GET channel calls: guild discovery runs in thread mode only.
 	channelCalls int
 	overwrites   []string          // the scope ("app/guild", guild empty = global) of every bulk overwrite, in order
@@ -63,6 +67,8 @@ type fakeDiscord struct {
 	reactions    map[string][]string // message ID -> the bot's reactions now
 	reactLog     []string            // "+emoji" and "-emoji" in call order
 	sendErr      error               // when set, every send fails with it
+	sendCalls    int                 // every send attempt so far
+	failSendAt   int                 // when > 0, the send attempt with that number (1-based) fails
 	appID        string
 	guild        string
 }
@@ -76,8 +82,12 @@ func (d *fakeDiscord) next(prefix string) string { d.n++; return fmt.Sprintf("%s
 func (d *fakeDiscord) ChannelMessageSendComplex(ch string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.sendCalls++
 	if d.sendErr != nil {
 		return nil, d.sendErr
+	}
+	if d.failSendAt > 0 && d.sendCalls == d.failSendAt {
+		return nil, errors.New("discord send failed")
 	}
 	id := d.next("msg")
 	d.msgs[id] = &shownMsg{Channel: ch, Content: data.Content, Comps: data.Components, Ref: data.Reference,
@@ -105,6 +115,10 @@ func (d *fakeDiscord) ChannelMessageEditComplex(m *discordgo.MessageEdit, _ ...d
 		cur.Comps = *m.Components
 	}
 	d.events = append(d.events, "edit")
+	if d.editMentions == nil {
+		d.editMentions = map[string]*discordgo.MessageAllowedMentions{}
+	}
+	d.editMentions[m.ID] = m.AllowedMentions
 	return &discordgo.Message{ID: m.ID}, nil
 }
 
@@ -152,6 +166,7 @@ func (d *fakeDiscord) InteractionRespond(_ *discordgo.Interaction, resp *discord
 func (d *fakeDiscord) FollowupMessageCreate(i *discordgo.Interaction, _ bool, data *discordgo.WebhookParams, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.followupMentions = append(d.followupMentions, data.AllowedMentions)
 	if data.Flags&discordgo.MessageFlagsEphemeral == 0 {
 		// Only the /plan result is public: it is the response of a non-ephemeral deferral.
 		if c, ok := i.Data.(discordgo.ApplicationCommandInteractionData); !ok || (c.Name != cmdPlan && c.Name != cmdNote) {
@@ -284,7 +299,11 @@ type fakeReviewer struct {
 	capProblem  string
 	capErr      error
 	revisePanic bool
-	captured    []string
+	// reviseStarted is closed on the first ReviseItem call; reviseGate, when set, blocks every call until closed.
+	reviseStarted chan struct{}
+	reviseGate    chan struct{}
+	reviseOnce    sync.Once
+	captured      []string
 	// weekly review: the daily-notes scan result and the vault note index.
 	scan      []proposer.ScannedAction
 	scanPaths []string
@@ -357,12 +376,19 @@ func (r *fakeReviewer) ProposeItem(_ context.Context, c *review.Context, it revi
 
 func (r *fakeReviewer) ReviseItem(_ context.Context, _ *review.Context, it review.Item, history []proposer.Turn, msg string, _ *proposer.RuleState) (proposer.Proposal, string, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.reviseCalls = append(r.reviseCalls, reviseCall{Task: it.Task.ID, History: history, Message: msg})
-	if r.revisePanic {
+	panics, rev, problem := r.revisePanic, r.revision, r.revProblem
+	r.mu.Unlock()
+	if panics {
 		panic("revise exploded")
 	}
-	return r.revision, r.revProblem, nil
+	if r.reviseStarted != nil {
+		r.reviseOnce.Do(func() { close(r.reviseStarted) })
+	}
+	if r.reviseGate != nil {
+		<-r.reviseGate
+	}
+	return rev, problem, nil
 }
 
 // ---- fake Todoist ----
@@ -474,6 +500,8 @@ type fakeApplier struct {
 	failure string
 	// Apply: failKind makes applies of that kind fail; dry makes the default result a dry run.
 	failKind apply.Kind
+	// afterApply runs at the end of every Apply, after the row was updated.
+	afterApply func()
 }
 
 func (a *fakeApplier) Comment(ctx context.Context, proposalID int64, text string) (apply.StepResult, bool, error) {
@@ -533,6 +561,9 @@ func (a *fakeApplier) Apply(ctx context.Context, req apply.Request) (apply.Resul
 	case apply.StatusGone:
 		err = a.st.MarkGone(ctx, req.ProposalID)
 	}
+	if a.afterApply != nil {
+		a.afterApply()
+	}
 	return res, err
 }
 
@@ -566,6 +597,15 @@ func newPlanEnv(t *testing.T) *env {
 	})
 }
 
+// testProjectRules are the project rules of production.
+var testProjectRules = ProjectRules{
+	CoverageExcluded:      []string{"Clients", "One-off tasks", "Focus - Personal", "Focus - Professional"},
+	SweepExcludedPrefixes: []string{"Focus - "},
+	SubtaskProjects:       []string{"Clients"},
+	OverviewProjects:      []string{"Clients", "Side Project"},
+	OverviewDir:           "10-Resources/Work",
+}
+
 func newEnvWith(t *testing.T, tune func(*Config)) *env {
 	t.Helper()
 	st := store.New(dbtest.New(t))
@@ -575,7 +615,7 @@ func newEnvWith(t *testing.T, tune func(*Config)) *env {
 	ap := &fakeApplier{st: st, results: map[int64]apply.Result{}}
 	loc, _ := time.LoadLocation("America/New_York")
 	cfg := Config{
-		UserID: testUser, ChannelID: testChannel, Location: loc,
+		UserID: testUser, ChannelID: testChannel, Location: loc, Planner: &fakePlanner{}, Projects: testProjectRules,
 		Now: func() time.Time { return time.Date(2026, 11, 30, 7, 30, 0, 0, loc) },
 	}
 	if tune != nil {

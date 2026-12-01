@@ -79,7 +79,7 @@ func (e *env) modalFields(user, customID string, fields map[string]string) {
 func (e *env) setupWaiting() {
 	e.todo.projects = []todoist.Project{{ID: "sw", Name: "Software"}, {ID: "sd", Name: "Someday/Maybe"}}
 	e.todo.open = []todoist.Task{
-		{ID: "w2", Content: "reply from vendor", ProjectID: "sw", AddedAt: day(11, 10), Labels: []string{"@waiting_for"},
+		{ID: "w2", Content: "reply from vendor", ProjectID: "sw", AddedAt: day(11, 10), Labels: []string{"waiting_for"},
 			Description: "sent quote\nasked twice", Due: &todoist.Due{Date: "2026-12-05"}},
 		{ID: "w1", Content: "invoice paid", ProjectID: "sw", AddedAt: day(11, 2), Labels: []string{"waiting_for", "en"}},
 		{ID: "ws", Content: "someday wait", ProjectID: "sd", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
@@ -397,7 +397,7 @@ func TestBrainDumpDryRunFailureAndLineCap(t *testing.T) {
 	}
 }
 
-func TestFreeTextIsStillACaptureBeforePhase6AndInDailyReviews(t *testing.T) {
+func TestFreeTextIsStillACaptureBeforePhase7AndInDailyReviews(t *testing.T) {
 	e := newEnv(t)
 	r := e.weeklyAt(5)
 	e.say(testUser, r.DiscordThreadID, "remember the milk", "")

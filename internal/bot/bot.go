@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +21,9 @@ import (
 	"github.com/mononendev/gtd-review/internal/todoist"
 	"github.com/mononendev/gtd-review/internal/vault"
 )
+
+// shutdownGrace is how long Run waits for running handlers after the session closes before it cancels them.
+const shutdownGrace = 10 * time.Second
 
 // Reviewer is the part of *review.Runner the bot uses.
 type Reviewer interface {
@@ -62,10 +67,39 @@ type Config struct {
 	Location    *time.Location
 	Logger      *slog.Logger
 	Now         func() time.Time
-	// Planner turns plan sessions on; nil leaves out the Plan button and /plan.
+	// Planner runs plan sessions on the agents VM. Required: Setup fails without it.
 	Planner        Planner
 	PlanPromptPath string // the prompt template, read on every launch
 	TernWebURL     string // shown in the launch result
+	// Projects are the project rules from the configuration; the zero value applies none.
+	Projects ProjectRules
+}
+
+// ProjectRules names the projects the review treats specially. Matching: coverage exclusions are exact and
+// case-insensitive; sweep prefixes are case-sensitive prefixes; subtask and overview projects are exact names.
+type ProjectRules struct {
+	CoverageExcluded      []string // projects the next-action coverage never reports (Inbox and Someday are always left out)
+	SweepExcludedPrefixes []string // projects with one of these name prefixes are left out of the weekly sweep
+	SubtaskProjects       []string // projects whose subtasks never hold next
+	OverviewProjects      []string // projects that must have an overview note under OverviewDir
+	OverviewDir           string   // vault directory of the overview notes, without a trailing slash
+}
+
+func (r ProjectRules) coverageExcluded(name string) bool {
+	return strings.EqualFold(name, proposer.InboxProject) || strings.EqualFold(name, proposer.SomedayProject) ||
+		slices.ContainsFunc(r.CoverageExcluded, func(e string) bool { return strings.EqualFold(e, name) })
+}
+
+func (r ProjectRules) sweepExcluded(name string) bool {
+	return slices.ContainsFunc(r.SweepExcludedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+}
+
+func (r ProjectRules) subtaskProject(name string) bool {
+	return slices.Contains(r.SubtaskProjects, name)
+}
+
+func (r ProjectRules) overviewProject(name string) bool {
+	return slices.Contains(r.OverviewProjects, name)
 }
 
 // Bot handles Discord events for one guild and one user.
@@ -116,6 +150,9 @@ func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap app
 // Setup reads the guild from the review channel and registers the guild commands (thread mode), or opens the DM and
 // registers global DM commands (DM mode), then reads the plan directories.
 func (b *Bot) Setup(ctx context.Context, appID string) error {
+	if b.cfg.Planner == nil {
+		return errors.New("bot: Config.Planner is required")
+	}
 	b.appID = appID
 	if b.cfg.DM {
 		dm, err := b.dc.UserChannelCreate(b.cfg.UserID)
@@ -201,6 +238,12 @@ func (b *Bot) lockReview(id int64) (unlock func()) {
 // edit replaces a message's text and buttons. A nil comps removes the buttons. Failures are logged: the store is
 // already right, and the next edit fixes the message.
 func (b *Bot) edit(channelID, messageID, content string, comps []discordgo.MessageComponent) {
+	b.editAllowing(channelID, messageID, content, comps, &discordgo.MessageAllowedMentions{})
+}
+
+// editAllowing is edit with the mentions that may resolve in the text. Only a header edit that keeps the mention
+// line passes a non-empty set (see withMention); Discord does not notify on edits.
+func (b *Bot) editAllowing(channelID, messageID, content string, comps []discordgo.MessageComponent, allowed *discordgo.MessageAllowedMentions) {
 	if channelID == "" || messageID == "" {
 		return
 	}
@@ -209,7 +252,7 @@ func (b *Bot) edit(channelID, messageID, content string, comps []discordgo.Messa
 	}
 	content = truncate(content, maxMessage)
 	if _, err := b.dc.ChannelMessageEditComplex(&discordgo.MessageEdit{
-		ID: messageID, Channel: channelID, Content: &content, Components: &comps,
+		ID: messageID, Channel: channelID, Content: &content, Components: &comps, AllowedMentions: allowed,
 	}); err != nil {
 		b.log.Warn("bot: edit message", "message_id", messageID, "err", err)
 	}
@@ -319,7 +362,7 @@ func Run(ctx context.Context, d Deps) error {
 	go func() { b.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(shutdownGrace):
 		b.log.Warn("bot: handlers still running at shutdown")
 		cancelHandlers()
 		<-done

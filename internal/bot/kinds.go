@@ -30,6 +30,9 @@ type kindView struct {
 	retryRequest func(p store.Proposal, req *apply.Request)
 }
 
+// leftAsItIs is the line under an item that Done leaves as it is.
+const leftAsItIs = "_left as it is_"
+
 var kinds = map[string]kindView{}
 
 // registerKind adds the view of a proposal kind; a duplicate is a programming error.
@@ -42,9 +45,6 @@ func registerKind(kind string, v kindView) {
 
 // viewOf returns the view of a proposal kind; "" is an Inbox row from before kinds existed.
 func viewOf(kind string) kindView {
-	if kind == "" {
-		kind = store.ProposalInbox
-	}
 	v, ok := kinds[kind]
 	if !ok {
 		panic(fmt.Sprintf("bot: unregistered proposal kind %s", kind))

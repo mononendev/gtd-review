@@ -118,11 +118,23 @@ it the bot logs `add reaction` warnings and works as before, without reactions.
 ## Write mode
 
 `GTD_REVIEW_WRITE_MODE` is `dry-run` (the default: every apply logs what it would do, no Todoist or vault writes) or
-`live`. Switch it by changing the value in `.ci/chart/values.yaml` and merging; CI deploys it. Production runs in
-`dry-run` during the maintenance refactor; the last refactor PR (bot) sets it back to `live`.
+`live`. Switch it by changing the value in `.ci/chart/values.yaml` and merging; CI deploys it.
 
 In `live` mode the bot @mentions the user on the review header when a review starts and on reminders (the nudge and
 the weekly-review reminder). Item messages, phase headings and replies never mention. In `dry-run` nothing mentions.
+
+## Project rules
+
+Five variables name the projects the review treats specially. They default to empty (no rules); the chart sets them.
+Lists are comma-separated, names trimmed.
+
+| Variable | Chart value | Effect |
+|---|---|---|
+| `GTD_REVIEW_COVERAGE_EXCLUDED_PROJECTS` | `Clients,One-off tasks,Focus - Personal,Focus - Professional` | the next-action coverage check never reports these (exact name, any case); Inbox and Someday/Maybe are always left out |
+| `GTD_REVIEW_SWEEP_EXCLUDED_PREFIXES` | `Focus - ` | the weekly project sweep skips projects whose name starts with one of these (case-sensitive; quote a prefix that ends in a space, it is not trimmed) |
+| `GTD_REVIEW_SUBTASK_PROJECTS` | `Clients` | subtasks in these projects never hold the project's `next` (in the review prompt, the apply rules and the sweep) |
+| `GTD_REVIEW_OVERVIEW_PROJECTS` | `Clients,Side Project` | the sweep warns when the project has no `*overview*` note under `GTD_REVIEW_OVERVIEW_DIR/<project>/` |
+| `GTD_REVIEW_OVERVIEW_DIR` | `10-Resources/Work` | vault directory of the overview notes |
 
 ## Plan sessions: the launcher on the agents VM
 

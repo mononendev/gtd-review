@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,12 +18,6 @@ import (
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/todoist"
 )
-
-// coverageExcluded are the projects the next-action coverage never reports. Clients customer builds are ordered
-// subtasks, so the first open subtask is the implicit next action.
-var coverageExcluded = []string{
-	proposer.InboxProject, proposer.SomedayProject, "Clients", "One-off tasks", "Focus - Personal", "Focus - Professional",
-}
 
 const supersededText = "Superseded by the next review"
 
@@ -49,19 +44,11 @@ type coverageInfo struct {
 }
 
 func parseOverdue(p store.Proposal) (overdueInfo, bool) {
-	var o overdueInfo
-	if p.Kind != store.ProposalOverdue || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &o) != nil {
-		return overdueInfo{}, false
-	}
-	return o, true
+	return parseProposalJSON[overdueInfo](p, store.ProposalOverdue)
 }
 
 func parseCoverage(p store.Proposal) (coverageInfo, bool) {
-	var c coverageInfo
-	if p.Kind != store.ProposalNextCoverage || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &c) != nil {
-		return coverageInfo{}, false
-	}
-	return c, true
+	return parseProposalJSON[coverageInfo](p, store.ProposalNextCoverage)
 }
 
 func projectNames(projects []todoist.Project) map[string]string {
@@ -77,35 +64,70 @@ func projectNames(projects []todoist.Project) map[string]string {
 
 func isOpenTask(t todoist.Task) bool { return !t.Checked && !t.IsDeleted }
 
+// somedayIDs is the set of IDs of every project named Someday/Maybe, archived or not. Tasks in an archived one still
+// stay out of the overdue and waiting lists.
+func somedayIDs(projects []todoist.Project) map[string]bool {
+	ids := map[string]bool{}
+	for _, p := range projects {
+		if strings.EqualFold(p.Name, proposer.SomedayProject) {
+			ids[p.ID] = true
+		}
+	}
+	return ids
+}
+
+// readProjectsAndTasks reads every project and every task of the account.
+func (b *Bot) readProjectsAndTasks(ctx context.Context) ([]todoist.Project, []todoist.Task, error) {
+	projects, err := b.todo.ListProjects(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read projects: %w", err)
+	}
+	tasks, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("read tasks: %w", err)
+	}
+	return projects, tasks, nil
+}
+
+// readOverdue reads the tasks Todoist's "overdue" filter returns.
+func (b *Bot) readOverdue(ctx context.Context) ([]todoist.Task, error) {
+	tasks, err := b.todo.ListTasksByFilter(ctx, "overdue")
+	if err != nil {
+		return nil, fmt.Errorf("read overdue tasks: %w", err)
+	}
+	return tasks, nil
+}
+
 // overdueOrder keeps the open overdue tasks that are not in Someday/Maybe and sorts them oldest due first, then
 // oldest added first.
 func overdueOrder(tasks []todoist.Task, projects []todoist.Project) []todoist.Task {
-	someday := map[string]bool{}
-	for _, p := range projects {
-		if strings.EqualFold(p.Name, proposer.SomedayProject) {
-			someday[p.ID] = true
-		}
-	}
+	someday := somedayIDs(projects)
 	var out []todoist.Task
 	for _, t := range tasks {
 		if isOpenTask(t) && !someday[t.ProjectID] {
 			out = append(out, t)
 		}
 	}
-	due := func(t todoist.Task) string {
-		if t.Due == nil || t.Due.Date == "" {
-			return "9999" // no date sorts last
+	dueDate := func(t todoist.Task) string {
+		if t.Due == nil {
+			return ""
 		}
 		return t.Due.Date
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if di, dj := due(out[i]), due(out[j]); di != dj {
-			return di < dj
+	undated := func(date string) int {
+		if date == "" {
+			return 1
 		}
-		if !out[i].AddedAt.Equal(out[j].AddedAt) {
-			return out[i].AddedAt.Before(out[j].AddedAt)
-		}
-		return out[i].ID < out[j].ID
+		return 0
+	}
+	slices.SortStableFunc(out, func(a, b todoist.Task) int {
+		da, db := dueDate(a), dueDate(b)
+		return cmp.Or(
+			cmp.Compare(undated(da), undated(db)), // no date sorts last
+			cmp.Compare(da, db),
+			a.AddedAt.Compare(b.AddedAt),
+			cmp.Compare(a.ID, b.ID),
+		)
 	})
 	return out
 }
@@ -126,13 +148,13 @@ type coverageGap struct {
 }
 
 func isNext(t todoist.Task) bool {
-	return slices.Contains(todoist.NormalizeLabels(t.Labels), proposer.LabelNext)
+	return slices.Contains(t.Labels, proposer.LabelNext)
 }
 
 // coverageGaps finds the projects to report, sorted by name. The select options are the project's open tasks, oldest
 // first, without the waiting_for ones, at most maxSelectOptions. A project whose open tasks are all waiting_for has
 // nothing to pick and is not reported.
-func coverageGaps(projects []todoist.Project, tasks []todoist.Task) []coverageGap {
+func coverageGaps(rules ProjectRules, projects []todoist.Project, tasks []todoist.Task) []coverageGap {
 	byProject := map[string][]todoist.Task{}
 	for _, t := range tasks {
 		if isOpenTask(t) {
@@ -141,25 +163,20 @@ func coverageGaps(projects []todoist.Project, tasks []todoist.Task) []coverageGa
 	}
 	var out []coverageGap
 	for _, p := range projects {
-		if p.IsArchived || p.IsDeleted || p.InboxProject || excluded(p.Name) {
+		if p.IsArchived || p.IsDeleted || p.InboxProject || rules.coverageExcluded(p.Name) {
 			continue
 		}
 		open := byProject[p.ID]
 		if len(open) == 0 || slices.ContainsFunc(open, isNext) {
 			continue
 		}
-		sort.SliceStable(open, func(i, j int) bool {
-			if !open[i].AddedAt.Equal(open[j].AddedAt) {
-				return open[i].AddedAt.Before(open[j].AddedAt)
-			}
-			return open[i].ID < open[j].ID
-		})
+		slices.SortStableFunc(open, byAddedThenID)
 		g := coverageGap{Project: p.Name, ID: p.ID}
 		for _, t := range open {
 			if len(g.Options) == maxSelectOptions {
 				break
 			}
-			if slices.Contains(todoist.NormalizeLabels(t.Labels), proposer.LabelWaitingFor) {
+			if slices.Contains(t.Labels, proposer.LabelWaitingFor) {
 				continue
 			}
 			g.Options = append(g.Options, pickOption{ID: t.ID, Label: truncate(oneLine(t.Content), 100)})
@@ -170,10 +187,6 @@ func coverageGaps(projects []todoist.Project, tasks []todoist.Task) []coverageGa
 	}
 	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Project) < strings.ToLower(out[j].Project) })
 	return out
-}
-
-func excluded(name string) bool {
-	return slices.ContainsFunc(coverageExcluded, func(e string) bool { return strings.EqualFold(e, name) })
 }
 
 // ---- phase 2 flow ----
@@ -187,17 +200,13 @@ func init() {
 
 // phase2Prepare reads what phase 2 shows; its post function posts the overdue tasks and the next-coverage gaps.
 func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx context.Context) error, error) {
-	projects, err := b.todo.ListProjects(ctx)
+	projects, tasks, err := b.readProjectsAndTasks(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read projects: %w", err)
+		return nil, err
 	}
-	overdue, err := b.todo.ListTasksByFilter(ctx, "overdue")
+	overdue, err := b.readOverdue(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read overdue tasks: %w", err)
-	}
-	tasks, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
-	if err != nil {
-		return nil, fmt.Errorf("read tasks: %w", err)
+		return nil, err
 	}
 	return func(ctx context.Context) error {
 		reviewID := rev.ID
@@ -206,7 +215,7 @@ func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx cont
 			return err
 		}
 
-		gaps := coverageGaps(projects, tasks)
+		gaps := coverageGaps(b.cfg.Projects, projects, tasks)
 		head := "**Phase 2 · Next actions** — every active project has one."
 		if len(gaps) > 0 {
 			head = fmt.Sprintf("**Phase 2 · Next actions** — %s without one.", plural(len(gaps), "project"))
@@ -215,17 +224,8 @@ func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx cont
 			return nil
 		}
 		for _, g := range gaps {
-			raw, merr := json.Marshal(coverageInfo{Project: g.Project, Options: g.Options})
-			if merr != nil {
-				return merr
-			}
-			row := store.Proposal{
-				ReviewID: reviewID, Kind: store.ProposalNextCoverage, TodoistProjectID: g.ID,
-				RawContent: fmt.Sprintf("Project %s has no next action", g.Project), Proposal: raw,
-			}
-			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
-			if perr != nil || closed {
-				return perr
+			if closed, err := b.postCoverageGap(ctx, rev, g); err != nil || closed {
+				return err
 			}
 		}
 		return nil
@@ -242,24 +242,24 @@ func (b *Bot) postOverdue(ctx context.Context, rev store.Review, ordered []todoi
 		return true, nil
 	}
 	for _, t := range ordered {
-		raw, merr := json.Marshal(overdueInfoFor(t, names))
-		if merr != nil {
-			return false, merr
-		}
-		added := t.AddedAt
-		row := store.Proposal{
-			ReviewID: rev.ID, Kind: store.ProposalOverdue, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
-		}
-		if !added.IsZero() {
-			row.TaskAddedAt = &added
-		}
-		closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
-		if perr != nil || closed {
-			return closed, perr
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalOverdue, t, overdueInfoFor(t, names)); err != nil || closed {
+			return closed, err
 		}
 	}
 	return false, nil
+}
+
+// postCoverageGap posts the next-coverage item of a project without a next action. closed is true when the review
+// ended meanwhile.
+func (b *Bot) postCoverageGap(ctx context.Context, rev store.Review, g coverageGap) (closed bool, err error) {
+	raw, err := json.Marshal(coverageInfo{Project: g.Project, Options: g.Options})
+	if err != nil {
+		return false, err
+	}
+	return b.insertAndPost(ctx, rev.DiscordThreadID, store.Proposal{
+		ReviewID: rev.ID, Kind: store.ProposalNextCoverage, TodoistProjectID: g.ID,
+		RawContent: fmt.Sprintf("Project %s has no next action", g.Project), Proposal: raw,
+	})
 }
 
 // say posts a plain message and logs a failure.
@@ -279,22 +279,11 @@ func (b *Bot) Remind(threadID, text string) error {
 // so. A review that is already closed is left alone.
 func (b *Bot) Supersede(ctx context.Context, reviewID int64) error {
 	defer b.lockReview(reviewID)()
-	left, err := b.st.CloseReview(ctx, reviewID, store.EndSuperseded)
-	if errors.Is(err, store.ErrNotFound) {
+	_, _, closed, err := b.closeAndStrip(ctx, reviewID, store.EndSuperseded, func(store.Proposal) string { return "_superseded by the next review_" })
+	if !closed && errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	rev, err := b.st.GetReview(ctx, reviewID)
-	if err != nil {
-		return err
-	}
-	for _, p := range left {
-		b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), "_superseded by the next review_"), nil)
-	}
-	b.refreshHeader(ctx, rev)
-	return nil
+	return err
 }
 
 // wrapUp posts the counts by outcome once per review. left is the number of items that were open when the review
@@ -517,8 +506,6 @@ func (b *Bot) restaleInfo(ctx context.Context, rev store.Review, old store.Propo
 		b.buttons(np, buttonOpts{}))
 	return nil
 }
-
-const leftAsItIs = "_left as it is_"
 
 func init() {
 	registerKind(store.ProposalOverdue, kindView{

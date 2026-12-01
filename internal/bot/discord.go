@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -140,24 +141,21 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 }
 
 func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
-	cmds := []*discordgo.ApplicationCommand{
+	return []*discordgo.ApplicationCommand{
 		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
 		{Name: cmdWeeklyReview, Description: "Start a weekly GTD review"},
 		{Name: cmdReviewStatus, Description: "Show the open review"},
 		{Name: cmdNote, Description: "Capture a note for the vault", Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: optText, Description: "What to note", Required: true, MaxLength: 4000},
 		}},
-	}
-	if b.cfg.Planner != nil {
-		cmds = append(cmds, &discordgo.ApplicationCommand{
+		{
 			Name: cmdPlan, Description: "Start an omp plan session on the agents VM",
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: discordgo.ApplicationCommandOptionString, Name: optPrompt, Description: "What to plan", Required: true, MaxLength: 4000},
 				{Type: discordgo.ApplicationCommandOptionString, Name: optDir, Description: "Project directory", Required: true, Autocomplete: true},
 			},
-		})
+		},
 	}
-	return cmds
 }
 
 // reviewLink points to a review: its thread, or in DM mode its header message in the DM.
@@ -166,4 +164,25 @@ func (b *Bot) reviewLink(r store.Review) string {
 		return fmt.Sprintf("https://discord.com/channels/@me/%s/%s", r.DiscordThreadID, r.HeaderMessageID)
 	}
 	return fmt.Sprintf("https://discord.com/channels/%s/%s", b.guildID, r.DiscordThreadID)
+}
+
+// discordCode returns the Discord JSON error code of err, if it is a REST error that carries one.
+func discordCode(err error) (int, bool) {
+	var rerr *discordgo.RESTError
+	if !errors.As(err, &rerr) || rerr.Message == nil {
+		return 0, false
+	}
+	return rerr.Message.Code, true
+}
+
+// deletedInDiscord reports Discord's "Unknown Channel" (10003) and "Unknown Message" (10008) errors.
+func deletedInDiscord(err error) bool {
+	code, ok := discordCode(err)
+	return ok && (code == discordgo.ErrCodeUnknownChannel || code == discordgo.ErrCodeUnknownMessage)
+}
+
+// cannotDM reports Discord's "cannot send messages to this user" (50007) and "missing access" (50001) errors.
+func cannotDM(err error) bool {
+	code, ok := discordCode(err)
+	return ok && (code == discordgo.ErrCodeCannotSendMessagesToThisUser || code == discordgo.ErrCodeMissingAccess)
 }

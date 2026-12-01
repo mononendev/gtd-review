@@ -2,7 +2,7 @@ package bot
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -68,18 +68,16 @@ func (b *Bot) newCapture(ctx context.Context, text string) (store.Proposal, stri
 	if err != nil {
 		return store.Proposal{}, "", err
 	}
-	rc, err := b.rv.LoadContext(ctx)
+	rc, err := b.loadPrompt(ctx, false)
 	if err != nil {
 		return store.Proposal{}, "", err
 	}
-	rc.Prompt.PlanDirs = b.planDirs(ctx)
-	prop, problem, err := b.rv.ProposeItem(ctx, rc, it, nil)
-	if err != nil {
-		return store.Proposal{}, "", fmt.Errorf("proposer error: %w", err)
-	}
-	raw, err := json.Marshal(prop)
+	raw, prop, problem, err := b.proposeRaw(ctx, rc, it, nil)
 	if err != nil {
 		return store.Proposal{}, "", err
+	}
+	if raw == nil {
+		return store.Proposal{}, "", errors.New(problem) // a capture without a proposal has nothing to show
 	}
 	p, err := b.st.InsertProposal(ctx, store.Proposal{
 		Kind: store.ProposalCapture, RawContent: strings.TrimSpace(text), Proposal: raw, Problem: problem,
@@ -94,9 +92,9 @@ func (b *Bot) shown(ctx context.Context, p store.Proposal, messageID string) {
 	}
 }
 
-// discard drops a capture that never reached Discord.
+// discard drops a capture that never reached Discord. It must finish even when ctx is cancelled.
 func (b *Bot) discard(ctx context.Context, p store.Proposal) {
-	if _, err := b.ap.Apply(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}); err != nil {
+	if _, err := b.ap.Apply(context.WithoutCancel(ctx), apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}); err != nil {
 		b.log.Error("bot: discard unposted capture", "proposal_id", p.ID, "err", err)
 	}
 }
@@ -168,34 +166,15 @@ func (b *Bot) reviseCapture(ctx context.Context, proposalID int64, channelID, te
 	if err != nil {
 		return "", err
 	}
-	rc, err := b.rv.LoadContext(ctx)
+	rv, err := b.reviseProposal(ctx, p, it, text, false)
 	if err != nil {
 		return "", err
 	}
-	rc.Prompt.PlanDirs = b.planDirs(ctx)
-	history, seed, err := b.conversation(ctx, p)
-	if err != nil {
-		return "", err
-	}
-	prop, problem, err := b.rv.ReviseItem(ctx, rc, it, history, text, nil)
-	if err != nil {
-		return "", err
-	}
-	raw, err := json.Marshal(prop)
-	if err != nil {
-		return "", err
-	}
-	if err := b.st.UpdateProposal(ctx, proposalID, raw, problem); err != nil {
-		return "", err
-	}
-	if err := b.recordTurns(ctx, proposalID, seed, text, raw); err != nil {
-		return "", err
-	}
-	if p, err = b.st.GetProposal(ctx, proposalID); err != nil {
+	if p, err = b.commitRevision(ctx, proposalID, text, rv); err != nil {
 		return "", err
 	}
 	b.edit(channelID, p.DiscordMessageID, b.itemText(p), b.buttons(p, buttonOpts{}))
-	return replyText(prop, problem), nil
+	return replyText(rv.prop, rv.problem), nil
 }
 
 // applyCapture runs ✅ Write, 🗑 Discard and Retry on a capture and shows the result on its message. It takes the
@@ -237,7 +216,7 @@ func captureResultLines(p store.Proposal, res apply.Result, kind apply.Kind) str
 	}
 	path := ""
 	if prop := parseProposal(p); prop != nil && prop.Note != nil {
-		path = truncate(prop.Note.Path, 200)
+		path = truncate(prop.Note.Path, maxFieldText)
 	}
 	switch res.Status {
 	case apply.StatusApplied:
@@ -282,9 +261,9 @@ func captureText(p store.Proposal) string {
 			fmt.Fprintf(&sb, "\n❓ %s", truncate(p.Problem, maxReason))
 		}
 		if prop.Note != nil {
-			fmt.Fprintf(&sb, "\n→ Note · %s %s", prop.Note.Mode, truncate(prop.Note.Path, 200))
+			fmt.Fprintf(&sb, "\n→ Note · %s %s", prop.Note.Mode, truncate(prop.Note.Path, maxFieldText))
 			if prop.Note.Mode == "create" && prop.Note.Title != "" {
-				fmt.Fprintf(&sb, " · %q", truncate(oneLine(prop.Note.Title), 200))
+				fmt.Fprintf(&sb, " · %q", truncate(oneLine(prop.Note.Title), maxFieldText))
 			}
 		} else {
 			fmt.Fprintf(&sb, "\n%s", proposalLine(*prop))

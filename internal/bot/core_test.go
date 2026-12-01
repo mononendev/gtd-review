@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"github.com/bwmarrin/discordgo"
 	"slices"
 	"strings"
 	"testing"
@@ -110,4 +111,36 @@ func TestPhasesOfPanicsOnGap(t *testing.T) {
 		}
 	}()
 	phasesOf(kind)
+}
+
+func noMentions(a *discordgo.MessageAllowedMentions) bool {
+	return a != nil && len(a.Users) == 0 && len(a.Roles) == 0 && len(a.Parse) == 0 && !a.RepliedUser
+}
+
+func TestEditsAndFollowupsNeverParseMentions(t *testing.T) {
+	e := newEnvWith(t, func(c *Config) { c.MentionUser = true })
+	e.addItem("t1", "@everyone <@999>", taskProp("@everyone <@999>"), "")
+	e.addItem("t2", "buy milk", taskProp("Buy milk"), "")
+	r := e.start()
+	p := e.proposals(r.ID)[0]
+
+	e.click(testUser, closeID(p.ID, store.OutcomeKept))
+	e.bot.Wait()
+	e.click(testUser, closeID(99999, store.OutcomeKept)) // an unknown item: the bot answers with a follow-up
+	e.bot.Wait()
+
+	if a := e.dc.editMentions[p.DiscordMessageID]; !noMentions(a) {
+		t.Errorf("item edit allowed mentions = %+v", a)
+	}
+	if a := e.dc.editMentions[r.HeaderMessageID]; a == nil || !slices.Equal(a.Users, []string{testUser}) || len(a.Parse) != 0 {
+		t.Errorf("header edit allowed mentions = %+v, want only the user", a)
+	}
+	if len(e.dc.followupMentions) == 0 {
+		t.Fatal("no follow-up was sent")
+	}
+	for _, a := range e.dc.followupMentions {
+		if !noMentions(a) {
+			t.Errorf("follow-up allowed mentions = %+v", a)
+		}
+	}
 }

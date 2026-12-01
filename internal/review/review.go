@@ -40,6 +40,8 @@ type Options struct {
 	// ExcludeTaskIDs lists open tasks that LoadContext leaves out of the example titles and next holders (the eval
 	// replays tasks that are still open; their own titles would leak the answer).
 	ExcludeTaskIDs []string
+	// SubtaskProjects names the projects whose subtasks never hold next (todoist.IsNextHolder).
+	SubtaskProjects []string
 }
 
 // Runner proposes for Inbox items.
@@ -146,11 +148,12 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 				info.Sections = append(info.Sections, s.Name)
 			}
 		}
+		subtask := slices.Contains(r.opts.SubtaskProjects, p.Name)
 		for _, t := range byProject[p.ID] {
 			if len(info.ExampleTasks) < maxExamples {
 				info.ExampleTasks = append(info.ExampleTasks, t.Content)
 			}
-			if slices.Contains(t.Labels, proposer.LabelNext) {
+			if todoist.IsNextHolder(t, subtask) {
 				info.NextHolders = append(info.NextHolders, proposer.TaskRef{
 					ID: t.ID, Content: t.Content, WaitingFor: slices.Contains(t.Labels, proposer.LabelWaitingFor),
 				})

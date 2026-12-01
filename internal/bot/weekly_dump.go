@@ -29,7 +29,7 @@ func dumpPrepare(b *Bot, _ context.Context, rev store.Review) (func(ctx context.
 func dumpLines(s string) (lines []string, more bool) {
 	for _, l := range strings.Split(s, "\n") {
 		l = strings.TrimSpace(l)
-		for _, pre := range []string{"- [ ] ", "- ", "* ", "• "} {
+		for _, pre := range []string{"- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "• "} {
 			if rest, ok := strings.CutPrefix(l, pre); ok {
 				l = strings.TrimSpace(rest)
 				break
@@ -75,14 +75,17 @@ func (b *Bot) brainDump(ctx context.Context, rev store.Review, m *discordgo.Mess
 				fail(err.Error())
 				continue
 			}
-			res, err := b.ap.Apply(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
+			req := apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox}
+			res, err := b.ap.Apply(ctx, req)
 			switch {
 			case err != nil:
 				b.log.Error("bot: apply brain dump line", "proposal_id", p.ID, "err", err)
 				fail(err.Error())
+				res = apply.Result{Status: apply.StatusFailed}
 			case res.Status == apply.StatusApplied:
 				added++
 				dry = dry || res.DryRun
+				continue
 			case res.Status == apply.StatusRefused:
 				fail(res.Problem)
 			default:
@@ -95,13 +98,8 @@ func (b *Bot) brainDump(ctx context.Context, rev store.Review, m *discordgo.Mess
 				}
 				fail(msg)
 			}
-		}
-		if failed > 0 { // failed rows stay open: the header counts them
-			if cur, err := b.st.GetReview(ctx, rev.ID); err != nil {
-				b.log.Warn("bot: refresh header", "err", err)
-			} else {
-				b.refreshHeader(ctx, cur)
-			}
+			// The row stays open until Retry or Skip, so it needs a message to tap.
+			b.postFailedRow(ctx, rev, p, req, res)
 		}
 	}()
 
@@ -113,18 +111,26 @@ func (b *Bot) brainDump(ctx context.Context, rev store.Review, m *discordgo.Mess
 		reply += fmt.Sprintf(" (only the first %d lines)", maxBrainDumpLines)
 	}
 	if failed > 0 {
-		reply += fmt.Sprintf(" · ❌ %d failed: %s", failed, truncate(oneLine(firstErr), 200))
+		reply += fmt.Sprintf(" · ❌ %d failed: %s", failed, truncate(oneLine(firstErr), maxFieldText))
 	}
 	b.reply(m, reply)
 	ok = failed == 0
 }
 
 func init() {
-	registerPhase(store.KindWeekly, 7, phase{name: "Brain dump", prepare: dumpPrepare, waitForDone: true})
-	// The rows have no message; the view exists for Done, which edits the messages of open items.
+	registerPhase(store.KindWeekly, 7, phase{name: "Brain dump", prepare: dumpPrepare, waitForDone: true, onMessage: (*Bot).brainDump})
+	// A line that was added has no message; one that failed gets its own, with Retry (when the apply can be repeated)
+	// and Skip.
 	registerKind(store.ProposalBrainDump, kindView{
-		text:    func(_ *Bot, p store.Proposal) string { return "📥 " + truncate(oneLine(p.RawContent), maxCapture) },
-		buttons: func(*Bot, store.Proposal, buttonOpts) []discordgo.MessageComponent { return nil },
-		left:    "_not added_",
+		text: func(_ *Bot, p store.Proposal) string { return "📥 " + truncate(oneLine(p.RawContent), maxCapture) },
+		buttons: func(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
+			var cs []discordgo.MessageComponent
+			if o.Retry {
+				cs = append(cs, retryBtn(p, o))
+			}
+			cs = append(cs, keepBtn(closeID(p.ID, store.OutcomeSkipped), "Skip"))
+			return []discordgo.MessageComponent{row(cs...)}
+		},
+		left: "_not added_",
 	})
 }

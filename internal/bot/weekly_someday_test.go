@@ -68,7 +68,7 @@ func TestSomedayPhaseListsInChunksOf25AndStaleItems(t *testing.T) {
 	if selectID(m.Comps) != customID("activate", lists[0].ID) || len(selectOptions(m.Comps)) != 25 {
 		t.Fatalf("select = %q with %d options", selectID(m.Comps), len(selectOptions(m.Comps)))
 	}
-	if got := customIDs(m.Comps[1:]); !slices.Equal(got, []string{"close:" + fmt.Sprint(lists[0].ID) + ":none"}) {
+	if got := customIDs(m.Comps[1:]); !slices.Equal(got, []string{"close:" + fmt.Sprint(lists[0].ID) + ":"}) {
 		t.Fatalf("row 2 ids = %v", got)
 	}
 	if got := labels(m.Comps[1:]); !slices.Equal(got, []string{"Done with list"}) {

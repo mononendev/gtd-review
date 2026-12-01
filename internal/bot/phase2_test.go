@@ -71,14 +71,13 @@ func TestCoverageGapsExclusionsAndNextDetection(t *testing.T) {
 	add("lower", "clients customer", todoist.Task{ID: "mc", Content: "t", AddedAt: day(11, 1)}) // only the exact name is excluded
 	add("gap", "Software", open)
 	add("has-next", "Garage", open, todoist.Task{ID: "n", Content: "n", Labels: []string{"next"}})
-	add("has-at-next", "Home", open, todoist.Task{ID: "n2", Content: "n", Labels: []string{"@next"}})
 	add("empty", "Empty")
 	add("waiting", "Waiting", todoist.Task{ID: "w", Content: "w", Labels: []string{"waiting_for"}})
 	projects = append(projects, todoist.Project{ID: "arch", Name: "Archived", IsArchived: true})
 	tasks = append(tasks, todoist.Task{ID: "at", ProjectID: "arch", Content: "t"})
 	add("checked", "Finished", todoist.Task{ID: "ct", Content: "t", Checked: true})
 
-	got := gapNames(coverageGaps(projects, tasks))
+	got := gapNames(coverageGaps(testProjectRules, projects, tasks))
 	if want := []string{"clients customer", "Software"}; !slices.Equal(got, want) {
 		t.Fatalf("gaps = %v, want %v", got, want)
 	}
@@ -93,7 +92,7 @@ func TestCoverageOptionsAreOldestFirstSkipWaitingForAndCapAt25(t *testing.T) {
 			AddedAt: day(10, 1).Add(time.Duration(30-i) * time.Hour)})
 	}
 	tasks[29].Labels = []string{"waiting_for"} // t01, the oldest
-	gaps := coverageGaps(projects, tasks)
+	gaps := coverageGaps(testProjectRules, projects, tasks)
 	if len(gaps) != 1 {
 		t.Fatalf("gaps = %+v", gaps)
 	}
@@ -182,7 +181,7 @@ func (e *env) setupPhase2Data() {
 		{ID: "s2", Content: "review PR", ProjectID: "sw", AddedAt: day(11, 2)},
 		{ID: "s3", Content: "wait for vendor", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
 		{ID: "m1", Content: "customer build", ProjectID: "mono", AddedAt: day(11, 1)},
-		{ID: "g1", Content: "sort screws", ProjectID: "gar", AddedAt: day(11, 1), Labels: []string{"@next"}},
+		{ID: "g1", Content: "sort screws", ProjectID: "gar", AddedAt: day(11, 1), Labels: []string{"next"}},
 	}
 }
 

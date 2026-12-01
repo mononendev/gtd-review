@@ -23,10 +23,9 @@ const (
 	verbUnlink   = "unlink"
 	verbLinkFrom = "linkfrom"
 
-	maxLinkRows       = 10 // dead-link rows, and orphan rows, per review
-	maxLinkSummary    = 15 // note lines in the summary
-	maxLinkItemEdits  = 10 // edit lines in a link_edit row
-	maxSelectOptLabel = 100
+	maxLinkRows      = 10 // dead-link rows, and orphan rows, per review
+	maxLinkSummary   = 15 // note lines in the summary
+	maxLinkItemEdits = 10 // edit lines in a link_edit row
 )
 
 // linkSelect builds the select of link options; the value of an option is its index, since a path can be longer than
@@ -34,33 +33,21 @@ const (
 func linkSelect(verb string, id int64, placeholder string, opts []vault.LinkOption) discordgo.MessageComponent {
 	menu := make([]discordgo.SelectMenuOption, 0, len(opts))
 	for i, o := range opts {
-		menu = append(menu, discordgo.SelectMenuOption{Label: truncate(o.Path, maxSelectOptLabel), Value: strconv.Itoa(i)})
+		menu = append(menu, discordgo.SelectMenuOption{Label: truncate(o.Path, maxOptionText), Value: strconv.Itoa(i)})
 	}
 	return row(discordgo.SelectMenu{CustomID: customID(verb, id), Placeholder: placeholder, Options: menu})
 }
 
 func parseNoteEdits(p store.Proposal) (vault.NoteEdits, bool) {
-	var n vault.NoteEdits
-	if p.Kind != store.ProposalLinkEdit || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &n) != nil {
-		return vault.NoteEdits{}, false
-	}
-	return n, true
+	return parseProposalJSON[vault.NoteEdits](p, store.ProposalLinkEdit)
 }
 
 func parseDeadLink(p store.Proposal) (vault.DeadLink, bool) {
-	var d vault.DeadLink
-	if p.Kind != store.ProposalDeadLink || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &d) != nil {
-		return vault.DeadLink{}, false
-	}
-	return d, true
+	return parseProposalJSON[vault.DeadLink](p, store.ProposalDeadLink)
 }
 
 func parseOrphan(p store.Proposal) (vault.Orphan, bool) {
-	var o vault.Orphan
-	if p.Kind != store.ProposalOrphanNote || len(p.Proposal) == 0 || json.Unmarshal(p.Proposal, &o) != nil {
-		return vault.Orphan{}, false
-	}
-	return o, true
+	return parseProposalJSON[vault.Orphan](p, store.ProposalOrphanNote)
 }
 
 func linkEditText(_ *Bot, p store.Proposal) string {
@@ -281,6 +268,7 @@ func (b *Bot) autoLinks(ctx context.Context, rev store.Review, rep vault.LinkRep
 			res, aerr := b.ap.Apply(ctx, req)
 			if aerr != nil {
 				b.log.Error("bot: apply link fix", "proposal_id", p.ID, "err", aerr)
+				res = apply.Result{Status: apply.StatusFailed}
 			}
 			if aerr == nil && res.Status == apply.StatusApplied {
 				dry = dry || res.DryRun
@@ -288,15 +276,7 @@ func (b *Bot) autoLinks(ctx context.Context, rev store.Review, rep vault.LinkRep
 			}
 			failed++
 			// The row stays open, so the phase waits for Retry or Skip.
-			msgID, perr := b.post(rev.DiscordThreadID, b.itemText(p),
-				b.buttons(p, buttonOpts{Retry: true, RetryKind: req.Kind}), nil)
-			if perr != nil {
-				b.log.Warn("bot: post failed link fix", "proposal_id", p.ID, "err", perr)
-				return false
-			}
-			if serr := b.st.SetProposalMessage(ctx, p.ID, msgID); serr != nil {
-				b.log.Warn("bot: set link fix message", "proposal_id", p.ID, "err", serr)
-			}
+			b.postFailedRow(ctx, rev, p, req, res)
 			return false
 		}
 		for _, n := range rep.Edits {
@@ -318,9 +298,6 @@ func (b *Bot) autoLinks(ctx context.Context, rev store.Review, rep vault.LinkRep
 			if run(store.ProposalOrphanNote, o.Path, o, apply.Request{Kind: apply.KindLinkFrom, NotePath: o.Hubs[0].Path}) {
 				orphans++
 			}
-		}
-		if failed > 0 { // failed rows stay open: the header counts them
-			b.refreshHeader(ctx, cur)
 		}
 	}()
 	if closed || err != nil {

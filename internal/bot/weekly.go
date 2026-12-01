@@ -3,7 +3,6 @@ package bot
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/mononendev/gtd-review/internal/proposer"
@@ -29,42 +28,42 @@ func inboxGate(b *Bot, ctx context.Context, rev store.Review) {
 	}
 }
 
-// weeklyHasLabel reports whether the task has the label, with or without a leading "@".
-func weeklyHasLabel(t todoist.Task, label string) bool {
-	return slices.ContainsFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool {
-		return strings.TrimPrefix(l, "@") == label
-	})
+// count is a number for the thread name; ok is false when it could not be read.
+type count struct {
+	n  int
+	ok bool
 }
 
-// weeklyCounts reads the Someday and waiting-for counts for the thread name; a failed read shows "?".
-func (b *Bot) weeklyCounts(ctx context.Context) (someday, waiting string) {
+func (c count) String() string {
+	if !c.ok {
+		return "?"
+	}
+	return fmt.Sprint(c.n)
+}
+
+// weeklyCounts reads the Someday and waiting-for counts for the thread name with the predicates of phases 3 and 4;
+// a count that cannot be read shows "?". A missing Someday/Maybe project is unreadable: phase 3 fails on it too.
+func (b *Bot) weeklyCounts(ctx context.Context) (someday, waiting count) {
 	projects, perr := b.todo.ListProjects(ctx)
+	if perr != nil {
+		b.log.Warn("bot: weekly counts", "err", perr)
+		return count{}, count{}
+	}
 	tasks, terr := b.todo.ListTasks(ctx, todoist.TaskQuery{})
 	if terr != nil {
 		b.log.Warn("bot: weekly counts", "err", terr)
-		return "?", "?"
+		return count{}, count{}
 	}
-	someday = "?"
-	if perr != nil {
-		b.log.Warn("bot: weekly counts", "err", perr)
-	} else if p, ok := somedayProject(projects); ok {
+	if p, ok := somedayProject(projects); ok {
 		n := 0
 		for _, t := range tasks {
 			if isOpenTask(t) && t.ProjectID == p.ID {
 				n++
 			}
 		}
-		someday = fmt.Sprint(n)
-	} else {
-		someday = "0"
+		someday = count{n, true}
 	}
-	n := 0
-	for _, t := range tasks {
-		if isOpenTask(t) && weeklyHasLabel(t, proposer.LabelWaitingFor) {
-			n++
-		}
-	}
-	return someday, fmt.Sprint(n)
+	return someday, count{len(waitingTasks(tasks, projects)), true}
 }
 
 func somedayProject(projects []todoist.Project) (todoist.Project, bool) {

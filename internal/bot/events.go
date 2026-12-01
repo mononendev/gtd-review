@@ -80,11 +80,20 @@ func (b *Bot) ack(i *discordgo.Interaction, t discordgo.InteractionResponseType,
 
 // followup sends an ephemeral message that only the user sees.
 func (b *Bot) followup(i *discordgo.Interaction, content string) {
-	if _, err := b.dc.FollowupMessageCreate(i, true, &discordgo.WebhookParams{
-		Content: truncate(content, maxMessage), Flags: discordgo.MessageFlagsEphemeral,
-	}); err != nil {
+	b.webhook(i, &discordgo.WebhookParams{Content: content, Flags: discordgo.MessageFlagsEphemeral})
+}
+
+// webhook sends a follow-up message of an interaction: the text is cut to Discord's limit and nothing in it
+// mentions anyone. It returns nil when Discord refuses.
+func (b *Bot) webhook(i *discordgo.Interaction, p *discordgo.WebhookParams) *discordgo.Message {
+	p.Content = truncate(p.Content, maxMessage)
+	p.AllowedMentions = &discordgo.MessageAllowedMentions{}
+	m, err := b.dc.FollowupMessageCreate(i, true, p)
+	if err != nil {
 		b.log.Warn("bot: follow-up", "err", err)
+		return nil
 	}
+	return m
 }
 
 func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name string) {
@@ -247,9 +256,11 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 					return
 				}
 			}
-			if inReview && rev.Kind == store.KindWeekly && rev.Phase == 7 {
-				b.brainDump(ctx, rev, m) // phase 7: every line is an Inbox task, no tap
-				return
+			if inReview {
+				if phs := phasesOf(rev.Kind); rev.Phase >= 1 && rev.Phase <= len(phs) && phs[rev.Phase-1].onMessage != nil {
+					phs[rev.Phase-1].onMessage(b, ctx, rev, m)
+					return
+				}
 			}
 			b.captureMessage(ctx, m)
 			return
@@ -274,8 +285,7 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 		b.reply(m, onlyInboxText)
 		return
 	}
-	unlock := b.lockReview(p.ReviewID)
-	defer unlock()
+	defer b.lockProposal(p.ID)()
 	done := b.working(m)
 	ok := false
 	defer func() { done(ok) }() // a panic still ends with ❌
@@ -283,20 +293,28 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 	if err == nil {
 		b.sayReply(m, reply)
 		ok = true
-	}
-	if err != nil {
+	} else {
 		b.log.Error("bot: revise", "proposal_id", p.ID, "err", err)
 		b.reply(m, "Could not revise that item: "+truncate(oneLine(err.Error()), maxErrReply))
 		if viaDiscuss { // keep Discuss armed so the next message is not lost, unless the item is no longer open
-			cur, gerr := b.st.GetProposal(ctx, p.ID)
-			if gerr == nil && open(cur.Status) {
-				if err := b.st.SetDiscussProposal(ctx, p.ReviewID, &p.ID); err != nil {
-					b.log.Warn("bot: re-arm discuss", "err", err)
-				}
-			} else if gerr != nil {
-				b.log.Warn("bot: re-arm discuss", "err", gerr)
-			}
+			b.rearmDiscuss(ctx, p)
 		}
+	}
+}
+
+// rearmDiscuss arms Discuss on an item again after a failed revision, when the item is still open.
+func (b *Bot) rearmDiscuss(ctx context.Context, p store.Proposal) {
+	defer b.lockReview(p.ReviewID)()
+	cur, err := b.st.GetProposal(ctx, p.ID)
+	if err != nil {
+		b.log.Warn("bot: re-arm discuss", "err", err)
+		return
+	}
+	if !open(cur.Status) {
+		return
+	}
+	if err := b.st.SetDiscussProposal(ctx, p.ReviewID, &p.ID); err != nil {
+		b.log.Warn("bot: re-arm discuss", "err", err)
 	}
 }
 

@@ -24,7 +24,7 @@ func (e *env) setupSweepData() {
 	e.todo.open = []todoist.Task{
 		// Software: 2 next
 		{ID: "s1", Content: "write spec", ProjectID: "sw", AddedAt: day(11, 3), Labels: []string{"next"}},
-		{ID: "s2", Content: "review PR", ProjectID: "sw", AddedAt: day(11, 2), Labels: []string{"@next", "en"}},
+		{ID: "s2", Content: "review PR", ProjectID: "sw", AddedAt: day(11, 2), Labels: []string{"next", "en"}},
 		{ID: "s3", Content: "wait for vendor", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
 		// Garage: 0 next; a 15-day zombie, a 13-day one, a labeled old one, a dated old one, an old unlabeled subtask
 		{ID: "g1", Content: "sort screws", ProjectID: "gar", AddedAt: day(11, 1), Labels: []string{"home"}},

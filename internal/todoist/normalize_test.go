@@ -98,3 +98,23 @@ func TestFingerprintChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestIsNextHolder(t *testing.T) {
+	tests := []struct {
+		name    string
+		task    Task
+		subtask bool
+		want    bool
+	}{
+		{"next", Task{Labels: []string{"next"}}, false, true},
+		{"no next", Task{Labels: []string{"home"}}, false, false},
+		{"subtask in a normal project", Task{Labels: []string{"next"}, ParentID: "p"}, false, true},
+		{"subtask in a subtask project", Task{Labels: []string{"next"}, ParentID: "p"}, true, false},
+		{"top-level in a subtask project", Task{Labels: []string{"next"}}, true, true},
+	}
+	for _, tt := range tests {
+		if got := IsNextHolder(tt.task, tt.subtask); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

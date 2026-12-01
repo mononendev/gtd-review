@@ -63,10 +63,10 @@ func serveCmd() *cobra.Command {
 			if _, err := plansession.LoadTemplate(cfg.PlanPromptPath); err != nil {
 				return err
 			}
-			runner := review.New(todo, v, newProposer(cfg), review.Options{Location: loc})
+			runner := review.New(todo, v, newProposer(cfg), review.Options{Location: loc, SubtaskProjects: cfg.SubtaskProjects})
 			applier := apply.New(apply.Deps{
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
-				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc,
+				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc, SubtaskProjects: cfg.SubtaskProjects,
 			})
 			// A bad schedule fails here, before the Discord session opens.
 			sched, err := scheduler.New(scheduler.Config{
@@ -82,6 +82,10 @@ func serveCmd() *cobra.Command {
 					MentionUser:    cfg.WriteMode == config.WriteLive,
 					Planner:        planner,
 					PlanPromptPath: cfg.PlanPromptPath, TernWebURL: cfg.TernWebURL,
+					Projects: bot.ProjectRules{
+						CoverageExcluded: cfg.CoverageExcludedProjects, SweepExcludedPrefixes: cfg.SweepExcludedPrefixes,
+						SubtaskProjects: cfg.SubtaskProjects, OverviewProjects: cfg.OverviewProjects, OverviewDir: cfg.OverviewDir,
+					},
 				},
 				Token:    cfg.DiscordToken,
 				Store:    st,

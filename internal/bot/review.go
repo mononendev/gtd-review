@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
 )
@@ -57,13 +59,31 @@ func (b *Bot) OpenReview(ctx context.Context) (store.Review, bool, error) {
 	return b.openReviewAlive(ctx)
 }
 
-// deletedInDiscord reports Discord's "Unknown Channel" (10003) and "Unknown Message" (10008) errors.
-func deletedInDiscord(err error) bool {
-	var rerr *discordgo.RESTError
-	if !errors.As(err, &rerr) || rerr.Message == nil {
-		return false
+// loadPrompt loads the review context with the allowed plan directories. refresh asks the agents VM for them again;
+// otherwise the cached list is used (and read from the VM only while it is empty).
+func (b *Bot) loadPrompt(ctx context.Context, refresh bool) (*review.Context, error) {
+	rc, err := b.rv.LoadContext(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return rerr.Message.Code == discordgo.ErrCodeUnknownChannel || rerr.Message.Code == discordgo.ErrCodeUnknownMessage
+	if refresh {
+		rc.Prompt.PlanDirs = b.refreshPlanDirs(ctx)
+	} else {
+		rc.Prompt.PlanDirs = b.planDirs(ctx)
+	}
+	return rc, nil
+}
+
+// proposeRaw asks the proposer about it and returns the proposal as stored JSON. A proposer failure is no error: raw is
+// nil and problem says so, so the row can still be shown. Only marshalling the proposal can fail.
+func (b *Bot) proposeRaw(ctx context.Context, rc *review.Context, it review.Item, state *proposer.RuleState) (json.RawMessage, proposer.Proposal, string, error) {
+	prop, problem, err := b.rv.ProposeItem(ctx, rc, it, state)
+	if err != nil {
+		b.log.Warn("bot: propose", "task_id", it.Task.ID, "err", err)
+		return nil, proposer.Proposal{}, "proposer error: " + err.Error(), nil
+	}
+	raw, err := json.Marshal(prop)
+	return raw, prop, problem, err
 }
 
 // WarmProposer loads the review prompt into the proposer's cache without starting a review. The scheduler calls it
@@ -72,11 +92,10 @@ func (b *Bot) WarmProposer(ctx context.Context) error {
 	if !b.rv.Warms() {
 		return nil
 	}
-	rc, err := b.rv.LoadContext(ctx)
+	rc, err := b.loadPrompt(ctx, true)
 	if err != nil {
 		return err
 	}
-	rc.Prompt.PlanDirs = b.refreshPlanDirs(ctx)
 	return b.rv.Warm(ctx, rc)
 }
 
@@ -84,7 +103,7 @@ func (b *Bot) WarmProposer(ctx context.Context) error {
 func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.Review)) (rev store.Review, err error) {
 	rev, err = b.st.StartReview(ctx, kind)
 	if err != nil {
-		if open, ok, oerr := b.st.OpenReview(ctx); err == store.ErrReviewOpen && oerr == nil && ok {
+		if open, ok, oerr := b.st.OpenReview(ctx); errors.Is(err, store.ErrReviewOpen) && oerr == nil && ok {
 			return open, err
 		}
 		return store.Review{}, err
@@ -109,16 +128,15 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		} else {
 			b.refreshHeaderLocked(bg, rev)
 		}
-		if _, perr := b.post(rev.DiscordThreadID, "⚠️ The review stopped early: "+truncate(err.Error(), 500), comps, nil); perr != nil {
+		if _, perr := b.post(rev.DiscordThreadID, "⚠️ The review stopped early: "+truncate(err.Error(), maxFailText), comps, nil); perr != nil {
 			b.log.Warn("bot: post review failure", "err", perr)
 		}
 	}()
 
-	rc, err := b.rv.LoadContext(ctx)
+	rc, err := b.loadPrompt(ctx, true)
 	if err != nil {
 		return rev, err
 	}
-	rc.Prompt.PlanDirs = b.refreshPlanDirs(ctx)
 	if b.rv.Warms() {
 		// rc is not changed after this point. The server queues the items behind the warm-up and then hits its cache.
 		b.spawn(func(ctx context.Context) {
@@ -171,13 +189,9 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		if err = ctx.Err(); err != nil {
 			return rev, err
 		}
-		prop, problem, perr := b.rv.ProposeItem(ctx, rc, it, state)
-		var raw json.RawMessage
+		raw, _, problem, perr := b.proposeRaw(ctx, rc, it, state)
 		if perr != nil {
-			b.log.Warn("bot: propose", "task_id", it.Task.ID, "err", perr)
-			problem = "proposer error: " + perr.Error()
-		} else if raw, err = json.Marshal(prop); err != nil {
-			return rev, err
+			return rev, perr
 		}
 		var closed bool
 		if closed, err = b.postItem(ctx, rev.ID, channelID, it, raw, problem); err != nil {
@@ -192,15 +206,6 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 	return rev, nil
 }
 
-// cannotDM reports Discord's "cannot send messages to this user" (50007) and "missing access" (50001) errors.
-func cannotDM(err error) bool {
-	var re *discordgo.RESTError
-	if !errors.As(err, &re) || re.Message == nil {
-		return false
-	}
-	return re.Message.Code == discordgo.ErrCodeCannotSendMessagesToThisUser || re.Message.Code == discordgo.ErrCodeMissingAccess
-}
-
 // threadName is the thread name of a review: the title and the counts that matter for its kind.
 func (b *Bot) threadName(ctx context.Context, kind string, inbox int) string {
 	title := b.reviewTitle(kind, b.cfg.Now())
@@ -208,11 +213,13 @@ func (b *Bot) threadName(ctx context.Context, kind string, inbox int) string {
 		someday, waiting := b.weeklyCounts(ctx)
 		return truncate(fmt.Sprintf("%s · Inbox %d · Someday %s · Waiting %s", title, inbox, someday, waiting), maxThreadName)
 	}
-	overdue := "?"
-	if tasks, err := b.todo.ListTasksByFilter(ctx, "overdue"); err != nil {
+	overdue := count{}
+	tasks, err := b.todo.ListTasksByFilter(ctx, "overdue")
+	projects, perr := b.todo.ListProjects(ctx)
+	if err = cmp.Or(err, perr); err != nil {
 		b.log.Warn("bot: overdue count", "err", err)
 	} else {
-		overdue = fmt.Sprint(len(tasks))
+		overdue = count{len(overdueOrder(tasks, projects)), true}
 	}
 	return truncate(fmt.Sprintf("%s · Inbox %d · Overdue %s", title, inbox, overdue), maxThreadName)
 }
@@ -265,9 +272,16 @@ func (b *Bot) insertAndPost(ctx context.Context, threadID string, row store.Prop
 	}
 	msgID, err := b.post(threadID, b.itemText(p), b.buttons(p, buttonOpts{}), nil)
 	if err != nil {
+		// A row without a message would count as an open item that nobody can see or tap.
+		if derr := b.st.DropProposal(ctx, p.ID); derr != nil {
+			b.log.Error("bot: drop unposted item", "proposal_id", p.ID, "err", derr)
+		}
 		return false, fmt.Errorf("post item %d: %w", p.ID, err)
 	}
-	return false, b.st.SetProposalMessage(ctx, p.ID, msgID)
+	if err := b.st.SetProposalMessage(ctx, p.ID, msgID); err != nil {
+		b.log.Error("bot: store item message", "proposal_id", p.ID, "err", err)
+	}
+	return false, nil
 }
 
 // refreshHeader rewrites the header with live counts and the review-level buttons.
@@ -325,8 +339,8 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 		} else {
 			text += "\nReview done."
 		}
-		text, _ = b.withMention(text) // the edit keeps the line; an edit sends no notification
-		b.edit(rev.DiscordThreadID, rev.HeaderMessageID, text, nil)
+		text, allowed := b.withMention(text) // the edit keeps the line; an edit sends no notification
+		b.editAllowing(rev.DiscordThreadID, rev.HeaderMessageID, text, nil, allowed)
 		return
 	}
 	text += phaseLine
@@ -338,6 +352,6 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 		btns = append(btns, btn("Next phase", customID(verbNextPhase, rev.ID), discordgo.PrimaryButton))
 	}
 	btns = append(btns, btn("Done", customID(verbDone, rev.ID), discordgo.SecondaryButton))
-	text, _ = b.withMention(text) // the edit keeps the line; an edit sends no notification
-	b.edit(rev.DiscordThreadID, rev.HeaderMessageID, text, []discordgo.MessageComponent{row(btns...)})
+	text, allowed := b.withMention(text) // the edit keeps the line; an edit sends no notification
+	b.editAllowing(rev.DiscordThreadID, rev.HeaderMessageID, text, []discordgo.MessageComponent{row(btns...)}, allowed)
 }

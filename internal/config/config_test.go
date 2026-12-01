@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -291,5 +292,37 @@ func TestLocalBaseURLErrorHidesCredentials(t *testing.T) {
 	_, err := load(env(map[string]string{EnvLocalBaseURL: "ftp://u:secret@h/v1"}), Needs{})
 	if err == nil || !strings.Contains(err.Error(), EnvLocalBaseURL) || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestProjectListsParse(t *testing.T) {
+	c, err := load(env(map[string]string{
+		EnvCoverageExcludedProjects: " a , ,b ",
+		EnvSweepExcludedPrefixes:    "Focus - ,, X",
+		EnvSubtaskProjects:          "Clients",
+		EnvOverviewProjects:         "Clients,Side Project,",
+		EnvOverviewDir:              "10-Resources/Work/",
+	}), Needs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a", "b"}; !slices.Equal(c.CoverageExcludedProjects, want) {
+		t.Errorf("coverage = %q, want %q", c.CoverageExcludedProjects, want)
+	}
+	if want := []string{"Focus - ", " X"}; !slices.Equal(c.SweepExcludedPrefixes, want) {
+		t.Errorf("prefixes = %q, want %q", c.SweepExcludedPrefixes, want)
+	}
+	if want := []string{"Clients"}; !slices.Equal(c.SubtaskProjects, want) {
+		t.Errorf("subtask = %q", c.SubtaskProjects)
+	}
+	if want := []string{"Clients", "Side Project"}; !slices.Equal(c.OverviewProjects, want) {
+		t.Errorf("overview = %q", c.OverviewProjects)
+	}
+	if c.OverviewDir != "10-Resources/Work" {
+		t.Errorf("dir = %q", c.OverviewDir)
+	}
+	d, err := load(env(nil), Needs{})
+	if err != nil || len(d.CoverageExcludedProjects)+len(d.SweepExcludedPrefixes)+len(d.SubtaskProjects)+len(d.OverviewProjects) != 0 || d.OverviewDir != "" {
+		t.Errorf("defaults not empty: %+v, %v", d, err)
 	}
 }

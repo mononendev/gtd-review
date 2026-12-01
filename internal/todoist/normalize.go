@@ -90,6 +90,12 @@ func Fingerprint(t Task) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// IsNextHolder reports whether t holds its project's next: it carries the next label, and it is not a subtask of a
+// project whose subtasks never hold next (subtaskProject).
+func IsNextHolder(t Task, subtaskProject bool) bool {
+	return slices.Contains(t.Labels, "next") && !(subtaskProject && t.ParentID != "")
+}
+
 // IsGone reports whether a GetTask result means the task no longer exists for review purposes: Todoist answered 404,
 // or the task is completed or deleted.
 func IsGone(t Task, err error) bool {

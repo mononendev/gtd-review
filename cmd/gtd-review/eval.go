@@ -103,7 +103,7 @@ func evalCmd() *cobra.Command {
 			if cfg.Proposer == config.ProposerLocal {
 				model = cfg.LocalModel
 			}
-			r := review.New(todoist.New(cfg.TodoistToken), v, newProposer(cfg), review.Options{Location: loc, ExcludeTaskIDs: ids})
+			r := review.New(todoist.New(cfg.TodoistToken), v, newProposer(cfg), review.Options{Location: loc, ExcludeTaskIDs: ids, SubtaskProjects: cfg.SubtaskProjects})
 			var jsonl io.Writer
 			if outPath != "" {
 				f, err := os.Create(outPath)

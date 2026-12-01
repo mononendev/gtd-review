@@ -130,9 +130,12 @@ func TestPlanButtonOnlyForTaskAndProjectWhenDirsExist(t *testing.T) {
 	}
 }
 
-func TestNoPlanButtonWhenDirsFailOrPlannerOff(t *testing.T) {
-	e := newPlanEnv(t)
-	e.pl.listErr = errors.New("ssh down")
+func TestNoPlanButtonWhenDirsFailOrAreEmpty(t *testing.T) {
+	// The VM is down from the start, so there is no cached list to keep.
+	e := newEnvWith(t, func(c *Config) {
+		c.Planner = &fakePlanner{dirs: []string{"/home/u/homelab"}, listErr: errors.New("ssh down")}
+		c.PlanPromptPath, c.TernWebURL = "../plansession/testdata/plan-prompt.md", "https://tern.example"
+	})
 	e.addItem("t1", "plan garden", taskProp("Plan garden"), "")
 	r := e.start()
 	got := buttonLabels(e.dc.msg(e.proposals(r.ID)[0].DiscordMessageID).Comps)
@@ -143,16 +146,18 @@ func TestNoPlanButtonWhenDirsFailOrPlannerOff(t *testing.T) {
 		t.Fatalf("proposer plan dirs = %v", e.rv.planDirs)
 	}
 
-	e = newEnv(t) // no planner
+	e = newEnv(t) // the default planner has no directories
 	e.addItem("t1", "plan garden", taskProp("Plan garden"), "")
 	r = e.start()
 	if got := buttonLabels(e.dc.msg(e.proposals(r.ID)[0].DiscordMessageID).Comps); slices.Contains(got, "🧭 Plan in omp") {
-		t.Fatalf("buttons without planner = %v", got)
+		t.Fatalf("buttons without directories = %v", got)
 	}
-	for _, c := range e.dc.cmds {
-		if c.Name == cmdPlan {
-			t.Fatal("/plan registered without a planner")
-		}
+}
+
+func TestSetupRequiresPlanner(t *testing.T) {
+	b := New(Config{UserID: testUser, ChannelID: testChannel}, newFakeDiscord(), nil, nil, nil, nil)
+	if err := b.Setup(context.Background(), "app-1"); err == nil || !strings.Contains(err.Error(), "Planner is required") {
+		t.Fatalf("Setup = %v", err)
 	}
 }
 

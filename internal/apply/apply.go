@@ -127,6 +127,7 @@ type Deps struct {
 	Now               func() time.Time
 	Location          *time.Location // zone of "today" for keep_today; default: the location of Now()
 	Logger            *slog.Logger
+	SubtaskProjects   []string // projects whose subtasks never hold next (todoist.IsNextHolder)
 }
 
 type service struct {
@@ -644,15 +645,16 @@ func projectName(projects []todoist.Project, id string) string {
 	return ""
 }
 
-// liveHolders lists the open tasks of a project that carry next, other than self.
-func (s *service) liveHolders(ctx context.Context, projectID, self string) ([]proposer.TaskRef, error) {
+// liveHolders lists the open tasks of the project (name as projectName returns it) that hold next, other than self.
+func (s *service) liveHolders(ctx context.Context, projectID, name, self string) ([]proposer.TaskRef, error) {
 	tasks, err := s.Todoist.ListTasks(ctx, todoist.TaskQuery{ProjectID: projectID})
 	if err != nil {
 		return nil, err
 	}
+	subtask := slices.Contains(s.SubtaskProjects, name)
 	var out []proposer.TaskRef
 	for _, t := range tasks {
-		if t.ID == self || t.Checked || t.IsDeleted || !slices.Contains(t.Labels, proposer.LabelNext) {
+		if t.ID == self || t.Checked || t.IsDeleted || !todoist.IsNextHolder(t, subtask) {
 			continue
 		}
 		out = append(out, proposer.TaskRef{ID: t.ID, Content: t.Content, WaitingFor: slices.Contains(t.Labels, proposer.LabelWaitingFor)})
@@ -707,7 +709,7 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 		return refuse(problem), nil
 	}
 	if prop.Next {
-		holders, err := s.liveHolders(ctx, targetID, task.ID)
+		holders, err := s.liveHolders(ctx, targetID, projectName(projects, targetID), task.ID)
 		if err != nil {
 			return plan{}, err
 		}
@@ -865,7 +867,7 @@ func (s *service) planSetNext(ctx context.Context, p store.Proposal, task todois
 		return plan{}, err
 	}
 	name := projectName(projects, task.ProjectID)
-	holders, err := s.liveHolders(ctx, task.ProjectID, task.ID)
+	holders, err := s.liveHolders(ctx, task.ProjectID, name, task.ID)
 	if err != nil {
 		return plan{}, err
 	}
@@ -971,11 +973,12 @@ func (s *service) planFollowUp(ctx context.Context, req Request, task todoist.Ta
 		if err != nil {
 			return plan{}, err
 		}
-		holders, err := s.liveHolders(ctx, task.ProjectID, "")
+		name := projectName(projects, task.ProjectID)
+		holders, err := s.liveHolders(ctx, task.ProjectID, name, "")
 		if err != nil {
 			return plan{}, err
 		}
-		if problem := proposer.CheckNext(projectName(projects, task.ProjectID), false, holders); problem != "" {
+		if problem := proposer.CheckNext(name, false, holders); problem != "" {
 			return refuse(problem), nil
 		}
 	}

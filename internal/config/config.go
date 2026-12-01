@@ -43,6 +43,12 @@ const (
 	EnvLocalTimeout      = "GTD_REVIEW_LOCAL_TIMEOUT"
 	EnvLocalThinking     = "GTD_REVIEW_LOCAL_THINKING"
 	EnvProposerFallback  = "GTD_REVIEW_PROPOSER_FALLBACK"
+
+	EnvCoverageExcludedProjects = "GTD_REVIEW_COVERAGE_EXCLUDED_PROJECTS"
+	EnvSweepExcludedPrefixes    = "GTD_REVIEW_SWEEP_EXCLUDED_PREFIXES"
+	EnvSubtaskProjects          = "GTD_REVIEW_SUBTASK_PROJECTS"
+	EnvOverviewProjects         = "GTD_REVIEW_OVERVIEW_PROJECTS"
+	EnvOverviewDir              = "GTD_REVIEW_OVERVIEW_DIR"
 )
 
 // Needs says what a command requires. An empty value counts as missing.
@@ -133,6 +139,13 @@ type Config struct {
 	LocalTimeout      time.Duration // per HTTP attempt
 	LocalThinking     bool
 	ProposerFallback  FallbackKind // asked when the local endpoint is unavailable; local proposer only
+
+	// Project rules (comma-separated in the environment; names and prefixes are matched as the bot documents).
+	CoverageExcludedProjects []string // projects the coverage check never flags
+	SweepExcludedPrefixes    []string // projects whose names start with one of these are left out of the weekly sweep; not trimmed
+	SubtaskProjects          []string // projects whose subtasks never hold the project's next
+	OverviewProjects         []string // projects with an overview note
+	OverviewDir              string   // vault directory of the overview notes, without a trailing slash
 }
 
 // Location returns the time zone named by TZ.
@@ -187,6 +200,12 @@ func load(getenv func(string) string, n Needs) (Config, error) {
 		LocalAPIKey:       getenv(EnvLocalAPIKey),
 		LocalTimeout:      10 * time.Minute,
 		ProposerFallback:  FallbackKind(get(EnvProposerFallback, string(FallbackNone))),
+
+		CoverageExcludedProjects: splitList(getenv(EnvCoverageExcludedProjects)),
+		SweepExcludedPrefixes:    splitPrefixes(getenv(EnvSweepExcludedPrefixes)),
+		SubtaskProjects:          splitList(getenv(EnvSubtaskProjects)),
+		OverviewProjects:         splitList(getenv(EnvOverviewProjects)),
+		OverviewDir:              strings.TrimRight(getenv(EnvOverviewDir), "/"),
 	}
 
 	values := map[string]string{
@@ -277,6 +296,28 @@ func load(getenv func(string) string, n Needs) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", EnvTZ, err)
 	}
 	return c, nil
+}
+
+// splitList splits a comma-separated list, trimming each element and dropping empty ones.
+func splitList(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// splitPrefixes is splitList without trimming: a prefix may end in a space ("Focus - "). Blank elements are dropped.
+func splitPrefixes(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // echoURL returns raw for an error message, or a placeholder when it may carry credentials.

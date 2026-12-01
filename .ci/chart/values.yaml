@@ -11,7 +11,7 @@ mononen-library-chart:
 
   components:
     gtd-review:
-      # GTD_REVIEW_WRITE_MODE below is dry-run during the maintenance refactor.
+      # Live writes to Todoist and the vault (GTD_REVIEW_WRITE_MODE below).
       enabled: true
       primaryComponent: true
       replicaCount: 1
@@ -134,7 +134,17 @@ mononen-library-chart:
             - name: TZ
               value: America/New_York
             - name: GTD_REVIEW_WRITE_MODE
-              value: dry-run   # dry-run during the maintenance refactor; PR "Bot: …" restores live
+              value: live
+            - name: GTD_REVIEW_COVERAGE_EXCLUDED_PROJECTS
+              value: Clients,One-off tasks,Focus - Personal,Focus - Professional
+            - name: GTD_REVIEW_SWEEP_EXCLUDED_PREFIXES
+              value: "Focus - "
+            - name: GTD_REVIEW_SUBTASK_PROJECTS
+              value: Clients
+            - name: GTD_REVIEW_OVERVIEW_PROJECTS
+              value: Clients,Side Project
+            - name: GTD_REVIEW_OVERVIEW_DIR
+              value: 10-Resources/Work
             - name: GTD_REVIEW_OBSIDIAN_VAULT_NAME
               value: Vault
             - name: GTD_REVIEW_AGENTS_SSH_ADDR

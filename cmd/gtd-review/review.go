@@ -40,7 +40,7 @@ func reviewCmd() *cobra.Command {
 				return err
 			}
 			p := newProposer(cfg)
-			r := review.New(todoist.New(cfg.TodoistToken), v, p, review.Options{Location: loc})
+			r := review.New(todoist.New(cfg.TodoistToken), v, p, review.Options{Location: loc, SubtaskProjects: cfg.SubtaskProjects})
 			return runReview(cmd.Context(), r, cmd.OutOrStdout())
 		},
 	}
