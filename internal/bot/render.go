@@ -37,7 +37,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // parseProposal decodes the stored proposal of an Inbox item; nil when the row has none (the proposer failed), it is
 // unreadable, or it is a phase 2 row (their JSON is display data, not a proposal).
 func parseProposal(p store.Proposal) *proposer.Proposal {
-	if len(p.Proposal) == 0 || (p.Kind != store.ProposalInbox && p.Kind != "") {
+	if len(p.Proposal) == 0 || (p.Kind != store.ProposalInbox && p.Kind != store.ProposalCapture && p.Kind != "") {
 		return nil
 	}
 	var out proposer.Proposal
@@ -138,6 +138,8 @@ func (b *Bot) itemText(p store.Proposal) string {
 		return b.overdueText(p)
 	case store.ProposalNextCoverage:
 		return coverageText(p)
+	case store.ProposalCapture:
+		return captureText(p)
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "**%s**", truncate(oneLine(p.RawContent), maxCapture))
@@ -200,6 +202,8 @@ func itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 		return overdueButtons(p, o)
 	case store.ProposalNextCoverage:
 		return coverageButtons(p)
+	case store.ProposalCapture:
+		return captureButtons(p, o)
 	}
 	var cs []discordgo.MessageComponent
 	prop := parseProposal(p)

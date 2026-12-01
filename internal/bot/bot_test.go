@@ -23,7 +23,7 @@ func TestSetupReadsGuildAndRegistersCommands(t *testing.T) {
 	for _, c := range e.dc.cmds {
 		names = append(names, c.Name)
 	}
-	if !slices.Equal(names, []string{"review", "review-status"}) {
+	if !slices.Equal(names, []string{"review", "review-status", "note"}) {
 		t.Fatalf("commands = %v", names)
 	}
 }
@@ -354,7 +354,7 @@ func TestDiscussThenNextMessageRevises(t *testing.T) {
 		t.Fatal("discuss pointer not cleared")
 	}
 
-	// the pointer is spent: a plain message gets the hint
+	// the pointer is spent: a plain message is a capture, not a revision
 	e.say(testUser, r.DiscordThreadID, "and another thing", "")
 	e.bot.Wait()
 	if len(e.rv.reviseCalls) != 1 {
@@ -400,29 +400,6 @@ func TestSecondRevisionKeepsConversation(t *testing.T) {
 	if len(h) != 3 || h[0].Role != "assistant" || h[1].Role != "user" || h[1].Content != "oat" || h[2].Role != "assistant" ||
 		!strings.Contains(h[2].Content, "Buy oat milk") {
 		t.Fatalf("history = %+v", h)
-	}
-}
-
-func TestFreeTextGetsHint(t *testing.T) {
-	e := newEnv(t)
-	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
-	r := e.start()
-	e.say(testUser, r.DiscordThreadID, "what about the dentist?", "")
-	e.bot.Wait()
-
-	if len(e.rv.reviseCalls) != 0 {
-		t.Fatal("free text was sent to the proposer")
-	}
-	last := e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1])
-	if last.Content != "Reply to an item message (or tap ✏️ Discuss first) so I know which item you mean." || last.Ref == nil {
-		t.Fatalf("hint = %+v", last)
-	}
-	// a message outside the review thread is not ours
-	n := len(e.dc.sentOrder)
-	e.say(testUser, "some-other-channel", "hi", "")
-	e.bot.Wait()
-	if len(e.dc.sentOrder) != n {
-		t.Fatal("answered outside the review thread")
 	}
 }
 

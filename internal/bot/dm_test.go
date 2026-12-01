@@ -36,7 +36,7 @@ func TestDMSetupOpensDMAndRegistersGlobalDMCommands(t *testing.T) {
 	if e.dc.appID != "app-1/" {
 		t.Fatalf("commands registered for %q, want the global scope", e.dc.appID)
 	}
-	if len(e.dc.cmds) != 2 {
+	if len(e.dc.cmds) != 3 {
 		t.Fatalf("commands = %+v", e.dc.cmds)
 	}
 	for _, c := range e.dc.cmds {
@@ -129,7 +129,7 @@ func TestDMReviewPostsHeaderAndItemsInTheDM(t *testing.T) {
 	}
 }
 
-func TestDMRepliesRouteAndFreeTextGetsTheHint(t *testing.T) {
+func TestDMRepliesRoute(t *testing.T) {
 	e := newDMEnv(t)
 	e.addItem("t1", "call dentist", taskProp("Call dentist"), "")
 	e.rv.revision = taskProp("Call the dentist")
@@ -142,17 +142,6 @@ func TestDMRepliesRouteAndFreeTextGetsTheHint(t *testing.T) {
 		t.Fatalf("revise calls = %+v", e.rv.reviseCalls)
 	}
 
-	before := len(e.dc.sentOrder)
-	e.say(testUser, testDM, "hello", "")
-	e.bot.Wait()
-	if len(e.dc.sentOrder) != before+1 {
-		t.Fatalf("no hint for free text in the DM")
-	}
-	hint := e.dc.msg(e.dc.sentOrder[before])
-	if hint.Channel != testDM || hint.Content != freeTextHint {
-		t.Fatalf("hint = %+v", hint)
-	}
-
 	// Discuss arms the next free message
 	e.click(testUser, customID(verbDiscuss, p.ID))
 	e.bot.Wait()
@@ -161,7 +150,7 @@ func TestDMRepliesRouteAndFreeTextGetsTheHint(t *testing.T) {
 	if len(e.rv.reviseCalls) != 2 {
 		t.Fatalf("revise calls after Discuss = %d", len(e.rv.reviseCalls))
 	}
-	// a message in some other channel is not a review message
+	// a message in some other channel is not ours
 	n := len(e.dc.sentOrder)
 	e.say(testUser, "elsewhere", "hello", "")
 	e.bot.Wait()

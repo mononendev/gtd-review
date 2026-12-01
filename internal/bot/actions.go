@@ -47,6 +47,10 @@ func (b *Bot) applyTap(ctx context.Context, i *discordgo.Interaction, req apply.
 		b.lookupFailed(i, "item", err)
 		return 0, false
 	}
+	if p.Kind == store.ProposalCapture {
+		b.applyCapture(ctx, i, req)
+		return 0, false // a capture belongs to no review
+	}
 	defer b.lockReview(p.ReviewID)()
 	res, err := b.applyLocked(ctx, req)
 	if err != nil {
@@ -171,6 +175,14 @@ func (b *Bot) onDiscuss(ctx context.Context, i *discordgo.Interaction, proposalI
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
 		b.lookupFailed(i, "item", err)
+		return
+	}
+	if p.Kind == store.ProposalCapture {
+		if !open(p.Status) {
+			b.followup(i, "That capture is already "+p.Status+".")
+			return
+		}
+		b.followup(i, captureDiscussPrompt)
 		return
 	}
 	defer b.lockReview(p.ReviewID)()
@@ -302,25 +314,9 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
 		return err
 	}
 	rc.Prompt.PlanDirs = b.planDirs(ctx)
-	turns, err := b.st.Turns(ctx, proposalID)
+	history, seed, err := b.conversation(ctx, p)
 	if err != nil {
 		return err
-	}
-	var history []proposer.Turn
-	var seed *proposer.Turn
-	if len(turns) == 0 {
-		// The conversation starts with the proposal on screen, as the assistant's turn.
-		if cur := parseProposal(p); cur != nil {
-			t, err := proposer.AssistantTurn(*cur)
-			if err != nil {
-				return err
-			}
-			seed = &t
-			history = append(history, t)
-		}
-	}
-	for _, t := range turns {
-		history = append(history, proposer.Turn{Role: t.Role, Content: t.Content})
 	}
 	prop, problem, err := b.rv.ReviseItem(ctx, rc, it, history, text, rc.NewRuleState())
 	if err != nil {
@@ -333,15 +329,7 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
 	if err := b.st.UpdateProposal(ctx, proposalID, raw, problem); err != nil {
 		return err
 	}
-	if seed != nil {
-		if err := b.st.AddTurn(ctx, proposalID, seed.Role, seed.Content); err != nil {
-			return err
-		}
-	}
-	if err := b.st.AddTurn(ctx, proposalID, "user", text); err != nil {
-		return err
-	}
-	if err := b.st.AddTurn(ctx, proposalID, "assistant", string(raw)); err != nil {
+	if err := b.recordTurns(ctx, proposalID, seed, text, raw); err != nil {
 		return err
 	}
 	p, err = b.st.GetProposal(ctx, proposalID)
@@ -355,4 +343,40 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
 	b.edit(rev.DiscordThreadID, p.DiscordMessageID, b.itemText(p), b.buttons(p, buttonOpts{}))
 	b.refreshHeader(ctx, rev)
 	return nil
+}
+
+// conversation returns the stored turns of a proposal as proposer history. Before the first correction the history
+// is the proposal on screen as the assistant's turn; seed is that turn, to be stored with the first correction.
+func (b *Bot) conversation(ctx context.Context, p store.Proposal) (history []proposer.Turn, seed *proposer.Turn, err error) {
+	turns, err := b.st.Turns(ctx, p.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(turns) == 0 {
+		if cur := parseProposal(p); cur != nil {
+			t, err := proposer.AssistantTurn(*cur)
+			if err != nil {
+				return nil, nil, err
+			}
+			seed = &t
+			history = append(history, t)
+		}
+	}
+	for _, t := range turns {
+		history = append(history, proposer.Turn{Role: t.Role, Content: t.Content})
+	}
+	return history, seed, nil
+}
+
+// recordTurns stores the seed (when there is one), the correction and the new proposal.
+func (b *Bot) recordTurns(ctx context.Context, proposalID int64, seed *proposer.Turn, text string, raw json.RawMessage) error {
+	if seed != nil {
+		if err := b.st.AddTurn(ctx, proposalID, seed.Role, seed.Content); err != nil {
+			return err
+		}
+	}
+	if err := b.st.AddTurn(ctx, proposalID, "user", text); err != nil {
+		return err
+	}
+	return b.st.AddTurn(ctx, proposalID, "assistant", string(raw))
 }

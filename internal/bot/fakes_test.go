@@ -50,9 +50,11 @@ type fakeDiscord struct {
 	posted    map[string]string // the text each message had when it was sent
 	// channelCalls counts GET channel calls: guild discovery runs in thread mode only.
 	channelCalls int
-	overwrites   []string // the scope ("app/guild", guild empty = global) of every bulk overwrite, in order
-	cleared      []string // the scopes overwritten with no commands
-	sendErr      error    // when set, every send fails with it
+	overwrites   []string          // the scope ("app/guild", guild empty = global) of every bulk overwrite, in order
+	cleared      []string          // the scopes overwritten with no commands
+	parent       map[string]string // channel ID -> parent channel ID, for threads
+	channelErr   error
+	sendErr      error // when set, every send fails with it
 	appID        string
 	guild        string
 }
@@ -118,7 +120,7 @@ func (d *fakeDiscord) FollowupMessageCreate(i *discordgo.Interaction, _ bool, da
 	defer d.mu.Unlock()
 	if data.Flags&discordgo.MessageFlagsEphemeral == 0 {
 		// Only the /plan result is public: it is the response of a non-ephemeral deferral.
-		if c, ok := i.Data.(discordgo.ApplicationCommandInteractionData); !ok || c.Name != cmdPlan {
+		if c, ok := i.Data.(discordgo.ApplicationCommandInteractionData); !ok || (c.Name != cmdPlan && c.Name != cmdNote) {
 			return nil, fmt.Errorf("follow-up is not ephemeral")
 		}
 		id := d.next("pub")
@@ -143,7 +145,10 @@ func (d *fakeDiscord) Channel(id string, _ ...discordgo.RequestOption) (*discord
 	d.mu.Lock()
 	d.channelCalls++
 	d.mu.Unlock()
-	return &discordgo.Channel{ID: id, GuildID: d.guild}, nil
+	if d.channelErr != nil {
+		return nil, d.channelErr
+	}
+	return &discordgo.Channel{ID: id, GuildID: d.guild, ParentID: d.parent[id]}, nil
 }
 
 func (d *fakeDiscord) ApplicationCommandBulkOverwrite(appID, guildID string, cmds []*discordgo.ApplicationCommand, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {
@@ -231,6 +236,21 @@ type fakeReviewer struct {
 	proposed    []string
 	planDirs    [][]string // the plan dirs of each ProposeItem call's context
 	onPropose   func()
+	// captures: the proposal and problem every capture gets, and the texts Capture was asked about.
+	capProp    proposer.Proposal
+	capProblem string
+	capErr     error
+	captured   []string
+}
+
+func (r *fakeReviewer) Capture(_ context.Context, text string) (review.Item, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.capErr != nil {
+		return review.Item{}, r.capErr
+	}
+	r.captured = append(r.captured, text)
+	return review.Item{Capture: text, Input: proposer.ProposalInput{Source: proposer.SourceCapture, Content: text}}, nil
 }
 
 func (r *fakeReviewer) LoadContext(context.Context) (*review.Context, error) {
@@ -247,6 +267,9 @@ func (r *fakeReviewer) ProposeItem(_ context.Context, c *review.Context, it revi
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.planDirs = append(r.planDirs, c.Prompt.PlanDirs)
+	if it.IsCapture() {
+		return r.capProp, r.capProblem, nil
+	}
 	r.proposed = append(r.proposed, it.Task.ID)
 	if r.onPropose != nil {
 		r.onPropose()

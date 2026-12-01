@@ -54,6 +54,18 @@ commands can take a while to appear after the first start. A bot that cannot DM 
 fails the review with "bot cannot DM user <id>: share a server with the bot (guild install) and allow DMs from server
 members" and closes it as `superseded`. The user-install-only route is checked at the step 9 manual check. `reviews.discord_thread_id` holds the DM channel ID in `dm` mode.
 
+## Slash commands
+
+| Command | Does |
+|---|---|
+| `/review` | start a review of the Todoist Inbox |
+| `/review-status` | show the open review |
+| `/plan prompt:<text> dir:<dir>` | start an omp plan session (only when plan sessions are configured) |
+| `/note text:<text>` | capture a note for the vault: the bot proposes a note write, `✅ Write` needs a tap (dry-run makes no vault write) |
+
+Free text from the configured user in the review channel and its threads (`thread` mode) or in the DM (`dm` mode) is a
+`/note` too, unless it is a reply to an item message, an item waits for its `✏️ Discuss` message, or it starts with `//`. A message that starts with `//` is always ignored, even as a reply to an item or capture message and even while a `✏️ Discuss` is pending (the Discuss stays armed for the next message).
+
 ## Write mode
 
 `GTD_REVIEW_WRITE_MODE` is `dry-run` (the default: every apply logs what it would do, no Todoist or vault writes) or

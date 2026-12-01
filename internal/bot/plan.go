@@ -284,7 +284,7 @@ func (b *Bot) onPlanCommand(ctx context.Context, i *discordgo.Interaction) {
 // respond sends a public message as the response of a deferred interaction.
 func (b *Bot) respond(i *discordgo.Interaction, content string, comps []discordgo.MessageComponent) *discordgo.Message {
 	m, err := b.dc.FollowupMessageCreate(i, true, &discordgo.WebhookParams{
-		Content: truncate(content, maxMessage), Components: comps,
+		Content: truncate(content, maxMessage), Components: comps, AllowedMentions: &discordgo.MessageAllowedMentions{},
 	})
 	if err != nil {
 		b.log.Warn("bot: reply", "err", err)

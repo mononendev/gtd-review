@@ -24,6 +24,7 @@ type Reviewer interface {
 	LoadContext(ctx context.Context) (*review.Context, error)
 	Inbox(ctx context.Context) ([]review.Item, error)
 	Item(ctx context.Context, t todoist.Task) (review.Item, error)
+	Capture(ctx context.Context, text string) (review.Item, error)
 	ProposeItem(ctx context.Context, c *review.Context, it review.Item, state *proposer.RuleState) (proposer.Proposal, string, error)
 	ReviseItem(ctx context.Context, c *review.Context, it review.Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error)
 }
@@ -69,6 +70,10 @@ type Bot struct {
 	wg    sync.WaitGroup
 	mu    sync.Mutex
 	locks map[int64]*sync.Mutex
+	// propLocks serialize the work on one capture (guarded by mu).
+	propLocks map[int64]*sync.Mutex
+	// parents caches the parent channel of every channel a message came from (guarded by mu).
+	parents map[string]string
 	// posting marks reviews whose phase 2 is still posting.
 	posting map[int64]bool
 	// dirs are the allowed plan directories, read from the agents VM at each review start (guarded by mu).
@@ -91,7 +96,7 @@ func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap app
 		cfg.Location = time.UTC
 	}
 	return &Bot{cfg: cfg, dc: dc, st: st, rv: rv, todo: todo, ap: ap, log: cfg.Logger,
-		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, posting: map[int64]bool{}}
+		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, propLocks: map[int64]*sync.Mutex{}, parents: map[string]string{}, posting: map[int64]bool{}}
 }
 
 // Setup reads the guild from the review channel and registers the guild commands (thread mode), or opens the DM and
@@ -118,6 +123,11 @@ func (b *Bot) Setup(ctx context.Context, appID string) error {
 		return fmt.Errorf("bot: register commands: %w", err)
 	}
 	b.clearOtherScope(ctx)
+	if caps, err := b.st.OpenCaptures(ctx); err != nil {
+		b.log.Warn("bot: count open captures", "err", err)
+	} else if len(caps) > 0 {
+		b.log.Info("bot: open captures", "count", len(caps))
+	}
 	b.refreshPlanDirs(ctx)
 	return nil
 }

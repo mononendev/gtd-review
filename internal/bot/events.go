@@ -16,8 +16,6 @@ const discussPrompt = "Send your correction as your next message in this thread.
 
 const onlyInboxText = "Only Inbox items take corrections; use the buttons."
 
-const freeTextHint = "Reply to an item message (or tap ✏️ Discuss first) so I know which item you mean."
-
 func interactionUser(i *discordgo.Interaction) string {
 	switch {
 	case i.Member != nil && i.Member.User != nil:
@@ -42,8 +40,8 @@ func (b *Bot) HandleInteraction(e *discordgo.InteractionCreate) {
 	case discordgo.InteractionApplicationCommand:
 		name := i.ApplicationCommandData().Name
 		var flags discordgo.MessageFlags = discordgo.MessageFlagsEphemeral
-		if name == cmdPlan {
-			flags = 0 // the plan result is shown in the channel
+		if name == cmdPlan || name == cmdNote {
+			flags = 0 // the plan launch and the capture are shown in the channel
 		}
 		if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, flags) {
 			return
@@ -123,6 +121,8 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 		}
 	case cmdPlan:
 		b.onPlanCommand(ctx, i)
+	case cmdNote:
+		b.onNoteCommand(ctx, i)
 	default:
 		b.log.Warn("bot: unknown command", "name", name)
 		b.followup(i, "Unknown command.")
@@ -171,8 +171,10 @@ func (b *Bot) onComponent(ctx context.Context, i *discordgo.Interaction, customI
 	}
 }
 
-// HandleMessage routes a thread message: a reply to an item message, or the next message after ✏️ Discuss, revises
-// that item. Messages from any user other than the configured one are ignored and logged.
+// HandleMessage routes a message from Alex: a reply to an item or capture message, or the next message after
+// ✏️ Discuss, revises that item; any other free text in the capture channels is a vault capture, unless it starts
+// with "//". A message that starts with "//" is ignored first: it beats a reply and a pending Discuss (the Discuss
+// pointer stays armed). Messages from any user other than the configured one are ignored and logged.
 func (b *Bot) HandleMessage(e *discordgo.MessageCreate) {
 	m := e.Message
 	if m.Author == nil || m.Author.Bot {
@@ -185,7 +187,7 @@ func (b *Bot) HandleMessage(e *discordgo.MessageCreate) {
 	if m.Type != discordgo.MessageTypeDefault && m.Type != discordgo.MessageTypeReply {
 		return
 	}
-	if strings.TrimSpace(m.Content) == "" {
+	if text := strings.TrimSpace(m.Content); text == "" || strings.HasPrefix(text, "//") {
 		return
 	}
 	b.spawn(func(ctx context.Context) { b.onMessage(ctx, m) })
@@ -212,23 +214,44 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 			b.log.Error("bot: open review", "err", err)
 			return
 		}
-		if !ok || rev.DiscordThreadID != m.ChannelID {
-			return // not a message in a review thread
+		inReview := ok && rev.DiscordThreadID == m.ChannelID
+		if inReview {
+			id, taken, err := b.st.TakeDiscussProposal(ctx, rev.ID)
+			if err != nil {
+				b.log.Error("bot: take discuss proposal", "err", err)
+				return
+			}
+			if taken {
+				if p, err = b.st.GetProposal(ctx, id); err != nil {
+					b.log.Error("bot: discuss proposal", "err", err)
+					return
+				}
+				viaDiscuss = true
+			}
 		}
-		id, ok, err := b.st.TakeDiscussProposal(ctx, rev.ID)
-		if err != nil {
-			b.log.Error("bot: take discuss proposal", "err", err)
+		if !viaDiscuss {
+			if !inReview {
+				ours, err := b.captureChannel(m.ChannelID)
+				if err != nil {
+					b.log.Warn("bot: look up channel of a message", "channel_id", m.ChannelID, "err", err)
+					b.reply(m, "Could not read this channel; capture not made.")
+					return
+				}
+				if !ours {
+					return
+				}
+			}
+			b.captureMessage(ctx, m)
 			return
 		}
-		if !ok {
-			b.reply(m, freeTextHint)
-			return
+	}
+	if p.Kind == store.ProposalCapture {
+		defer b.lockProposal(p.ID)()
+		if err := b.reviseCapture(ctx, p.ID, m.ChannelID, m.Content); err != nil {
+			b.log.Error("bot: revise capture", "proposal_id", p.ID, "err", err)
+			b.reply(m, "Could not revise that capture: "+err.Error())
 		}
-		if p, err = b.st.GetProposal(ctx, id); err != nil {
-			b.log.Error("bot: discuss proposal", "err", err)
-			return
-		}
-		viaDiscuss = true
+		return
 	}
 	if p.Kind != store.ProposalInbox {
 		b.reply(m, onlyInboxText)

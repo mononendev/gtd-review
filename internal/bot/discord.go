@@ -83,9 +83,11 @@ const (
 	cmdReview       = "review"
 	cmdReviewStatus = "review-status"
 	cmdPlan         = "plan"
+	cmdNote         = "note"
 
 	optPrompt = "prompt"
 	optDir    = "dir"
+	optText   = "text"
 )
 
 // commands returns the slash commands. In DM mode they are global commands that work in the DM with the bot, for a
@@ -106,6 +108,9 @@ func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
 	cmds := []*discordgo.ApplicationCommand{
 		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
 		{Name: cmdReviewStatus, Description: "Show the open review"},
+		{Name: cmdNote, Description: "Capture a note for the vault", Options: []*discordgo.ApplicationCommandOption{
+			{Type: discordgo.ApplicationCommandOptionString, Name: optText, Description: "What to note", Required: true, MaxLength: 4000},
+		}},
 	}
 	if b.cfg.Planner != nil {
 		cmds = append(cmds, &discordgo.ApplicationCommand{
