@@ -9,6 +9,7 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mononendev/gtd-review/internal/config"
 	"github.com/mononendev/gtd-review/internal/proposer"
@@ -34,6 +36,10 @@ const (
 	KindKeepToday  Kind = "keep_today" // phase 2 overdue
 	KindReschedule Kind = "reschedule" // phase 2 overdue; Request.DueDate YYYY-MM-DD
 	KindSetNext    Kind = "set_next"   // phase 2 next coverage; Request.NextTaskID
+	KindResolve    Kind = "resolve"    // weekly waiting-for: the thing came, close the task
+	KindFollowUp   Kind = "follow_up"  // weekly waiting-for: create Request.Text as a task beside it, close it
+	KindKeepNext   Kind = "keep_next"  // weekly next_multiple: Request.NextTaskID keeps next, the other holders lose it
+	KindToInbox    Kind = "to_inbox"   // weekly notes candidate or brain dump line: create an Inbox task
 )
 
 // Request is one apply call. Retry is informational for the caller; with Retry set, steps already ok for this
@@ -43,6 +49,8 @@ type Request struct {
 	Kind       Kind
 	DueDate    string
 	NextTaskID string
+	Text       string   // follow_up: the new task's title
+	Labels     []string // follow_up: the new task's labels
 	Retry      bool
 }
 
@@ -68,6 +76,7 @@ const (
 	StepDelete    = "delete"
 	StepClose     = "close"
 	StepUpdateDue = "update_due"
+	StepCreate    = "create"
 )
 
 // ProblemRecurring is the refusal text for a date change on a recurring task.
@@ -198,20 +207,17 @@ func (s *service) record(ctx context.Context, p store.Proposal, name, status, er
 }
 
 func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Result, error) {
-	if p.Kind == store.ProposalCapture {
-		return s.runCapture(ctx, p, req)
+	if noTask[p.Kind] {
+		return s.runNoTask(ctx, p, req)
 	}
 	// What to do, decided from the request and the stored proposal; no reads yet.
 	var prop proposer.Proposal
 	action := ""
 	switch req.Kind {
 	case KindApply:
-		if len(p.Proposal) == 0 {
-			return s.refused(ctx, p, nil, "proposal has no stored action")
-		}
-		var err error
-		if prop, err = proposer.ParseProposal(p.Proposal); err != nil {
-			return s.refused(ctx, p, nil, "stored proposal is invalid: "+err.Error())
+		var problem string
+		if prop, problem = storedProposal(p); problem != "" {
+			return s.refused(ctx, p, nil, problem)
 		}
 		action = prop.Action
 		switch action {
@@ -229,15 +235,25 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 				return s.refused(ctx, p, nil, fmt.Sprintf("due date %q is not YYYY-MM-DD", req.DueDate))
 			}
 		}
-	case KindSetNext:
+	case KindResolve:
+	case KindFollowUp:
+		switch n := utf8.RuneCountInString(strings.TrimSpace(req.Text)); {
+		case n == 0:
+			return s.refused(ctx, p, nil, "next step is empty")
+		case n > maxFollowUpText:
+			return s.refused(ctx, p, nil, fmt.Sprintf("next step is longer than %d characters", maxFollowUpText))
+		}
+	case KindSetNext, KindKeepNext:
 		if req.NextTaskID == "" {
 			return s.refused(ctx, p, nil, "no task chosen")
 		}
 	default:
 		return s.refused(ctx, p, nil, fmt.Sprintf("unknown kind %q", req.Kind))
 	}
+	// set_next and keep_next act on the task the user picked, not on the row's own task.
+	chosen := req.Kind == KindSetNext || req.Kind == KindKeepNext
 	taskID := p.TodoistTaskID
-	if req.Kind == KindSetNext {
+	if chosen {
 		taskID = req.NextTaskID
 	}
 	if taskID == "" {
@@ -248,7 +264,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	task, err := s.Todoist.GetTask(ctx, taskID)
 	switch {
 	case errors.Is(err, todoist.ErrNotFound) || (err == nil && (task.Checked || task.IsDeleted)):
-		if req.Kind == KindSetNext {
+		if chosen {
 			return s.refused(ctx, p, nil, "the chosen task is gone")
 		}
 		if err := s.Store.MarkGone(context.WithoutCancel(ctx), p.ID); err != nil {
@@ -271,7 +287,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	if req.Kind == KindSetNext {
+	if chosen {
 		// The proposal's fingerprint is not the chosen task's; only a step of this proposal left one.
 		expected = ""
 		for _, st := range steps {
@@ -280,7 +296,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 			}
 		}
 	}
-	if (expected != "" || req.Kind != KindSetNext) && todoist.Fingerprint(task) != expected {
+	if (expected != "" || !chosen) && todoist.Fingerprint(task) != expected {
 		fresh := task
 		return Result{Status: StatusStale, Task: &fresh, DryRun: s.dry()}, nil
 	}
@@ -288,10 +304,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	// Plan.
 	pl, err := s.plan(ctx, p, req, prop, action, task)
 	if err != nil {
-		if err := s.record(ctx, p, StepPlan, store.StepFailed, err.Error(), "", ""); err != nil {
-			return Result{}, err
-		}
-		return s.failed(ctx, p, []StepResult{{Step: StepPlan, Status: store.StepFailed, Error: err.Error()}})
+		return s.planFailed(ctx, p, err)
 	}
 	if pl.problem != "" {
 		return s.refused(ctx, p, nil, pl.problem)
@@ -300,35 +313,122 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	return s.execute(ctx, p, steps, pl, task)
 }
 
-// runCapture applies a vault capture. There is no task: no Todoist call, no fingerprint guard. Apply writes the
-// proposal's note; the trash button discards the capture. Nothing else applies.
-func (s *service) runCapture(ctx context.Context, p store.Proposal, req Request) (Result, error) {
+// maxFollowUpText is the longest follow-up title, in runes.
+const maxFollowUpText = 500
+
+// noTask lists the row kinds that have no Todoist task: no fetch, no fingerprint guard.
+var noTask = map[string]bool{
+	store.ProposalCapture:        true,
+	store.ProposalNotesCandidate: true,
+	store.ProposalBrainDump:      true,
+}
+
+// storedProposal decodes the proposal stored in the row. The string is the refusal text, "" when the proposal is
+// usable.
+func storedProposal(p store.Proposal) (proposer.Proposal, string) {
+	if len(p.Proposal) == 0 {
+		return proposer.Proposal{}, "proposal has no stored action"
+	}
+	prop, err := proposer.ParseProposal(p.Proposal)
+	if err != nil {
+		return proposer.Proposal{}, "stored proposal is invalid: " + err.Error()
+	}
+	return prop, ""
+}
+
+// planFailed records a failed read while planning and ends the apply as failed.
+func (s *service) planFailed(ctx context.Context, p store.Proposal, err error) (Result, error) {
+	if err := s.record(ctx, p, StepPlan, store.StepFailed, err.Error(), "", ""); err != nil {
+		return Result{}, err
+	}
+	return s.failed(ctx, p, []StepResult{{Step: StepPlan, Status: store.StepFailed, Error: err.Error()}})
+}
+
+// runNoTask applies a row that has no task: a vault capture, a notes candidate or a brain dump line. A capture's
+// apply writes the proposal's note and its trash button discards it; the others only add an Inbox task.
+func (s *service) runNoTask(ctx context.Context, p store.Proposal, req Request) (Result, error) {
 	var pl plan
-	switch req.Kind {
-	case KindApply:
-		if len(p.Proposal) == 0 {
-			return s.refused(ctx, p, nil, "proposal has no stored action")
+	if p.Kind == store.ProposalCapture {
+		switch req.Kind {
+		case KindApply:
+			prop, problem := storedProposal(p)
+			if problem != "" {
+				return s.refused(ctx, p, nil, problem)
+			}
+			if prop.Action != proposer.ActionNote {
+				return s.refused(ctx, p, nil, fmt.Sprintf("action %q cannot be applied to a vault capture", prop.Action))
+			}
+			var err error
+			if pl, err = s.planCapture(p, prop); err != nil {
+				return s.refused(ctx, p, nil, err.Error())
+			}
+		case KindTrash:
+			pl = plan{outcome: store.OutcomeDiscarded}
+		default:
+			return s.refused(ctx, p, nil, fmt.Sprintf("%q does not apply to a vault capture", req.Kind))
 		}
-		prop, err := proposer.ParseProposal(p.Proposal)
-		if err != nil {
-			return s.refused(ctx, p, nil, "stored proposal is invalid: "+err.Error())
+	} else {
+		if req.Kind != KindToInbox {
+			return s.refused(ctx, p, nil, fmt.Sprintf("%q does not apply to this item", req.Kind))
 		}
-		if prop.Action != proposer.ActionNote {
-			return s.refused(ctx, p, nil, fmt.Sprintf("action %q cannot be applied to a vault capture", prop.Action))
+		var err error
+		if pl, err = s.planToInbox(ctx, p); err != nil {
+			return s.planFailed(ctx, p, err)
 		}
-		if pl, err = s.planCapture(p, prop); err != nil {
-			return s.refused(ctx, p, nil, err.Error())
+		if pl.problem != "" {
+			return s.refused(ctx, p, nil, pl.problem)
 		}
-	case KindTrash:
-		pl = plan{outcome: store.OutcomeDiscarded}
-	default:
-		return s.refused(ctx, p, nil, fmt.Sprintf("%q does not apply to a vault capture", req.Kind))
 	}
 	steps, err := s.Store.ApplySteps(ctx, p.ID)
 	if err != nil {
 		return Result{}, err
 	}
 	return s.execute(ctx, p, steps, pl, todoist.Task{})
+}
+
+// scannedAction is the stored JSON of a notes candidate (proposer.ScannedAction).
+type scannedAction struct {
+	NotePath string `json:"note_path"`
+	Quote    string `json:"quote"`
+}
+
+// planToInbox builds the create step of a notes candidate or brain dump line: a task in the Inbox project whose
+// title is the row's raw text. A candidate links its daily note and quotes the source line.
+func (s *service) planToInbox(ctx context.Context, p store.Proposal) (plan, error) {
+	projects, err := s.Todoist.ListProjects(ctx)
+	if err != nil {
+		return plan{}, err
+	}
+	inboxID := ""
+	for _, pr := range projects {
+		if pr.InboxProject && !pr.IsArchived && !pr.IsDeleted {
+			inboxID = pr.ID
+		}
+	}
+	if inboxID == "" {
+		return refuse("Inbox project not found"), nil
+	}
+	content := strings.TrimSpace(p.RawContent)
+	if content == "" {
+		return refuse("nothing to add"), nil
+	}
+	desc := ""
+	if p.Kind == store.ProposalNotesCandidate {
+		if len(p.Proposal) == 0 {
+			return refuse("proposal has no stored action"), nil
+		}
+		var a scannedAction
+		if err := json.Unmarshal(p.Proposal, &a); err != nil {
+			return refuse("stored proposal is invalid: " + err.Error()), nil
+		}
+		desc = "From daily note: " + s.noteURI(a.NotePath)
+		if a.Quote != "" {
+			desc += "\n> " + a.Quote
+		}
+	}
+	return plan{outcome: store.OutcomeCaptured, steps: []step{s.createStep(todoist.CreateParams{
+		Content: content, Description: desc, ProjectID: inboxID,
+	})}}, nil
 }
 
 // planCapture builds the single write_note step of a capture. The body is the proposal's body and, when it adds
@@ -365,18 +465,19 @@ func (s *service) planCapture(p store.Proposal, prop proposer.Proposal) (plan, e
 // execute runs the planned steps in order, records them and finishes the claimed row.
 func (s *service) execute(ctx context.Context, p store.Proposal, steps []store.ApplyStep, pl plan, task todoist.Task) (Result, error) {
 	// Steps are re-planned from the live task, so a retry repeats nothing that already took effect (a move is only
-	// planned when the location differs). The one write that is not idempotent is a note append, so a note write
-	// that was already recorded ok for the same mode and path is not repeated.
-	noteDone := map[string]bool{}
+	// planned when the location differs). The writes that are not idempotent carry a detail (a note append: mode
+	// and path; a create: "create"), so a step with the same name and detail that was already recorded ok is not
+	// repeated.
+	done := map[[2]string]bool{}
 	for _, st := range steps {
-		if st.Step == StepWriteNote && st.Status == store.StepOK && st.Detail != "" {
-			noteDone[st.Detail] = true
+		if st.Status == store.StepOK && st.Detail != "" {
+			done[[2]string{st.Step, st.Detail}] = true
 		}
 	}
 	var results []StepResult
 	cur := task
 	for _, st := range pl.steps {
-		if st.name == StepWriteNote && noteDone[st.detail] {
+		if st.detail != "" && done[[2]string{st.name, st.detail}] {
 			results = append(results, StepResult{Step: st.name, Status: store.StepOK})
 			continue
 		}
@@ -432,23 +533,53 @@ func (s *service) plan(ctx context.Context, p store.Proposal, req Request, prop 
 		return s.planDue(task, req.DueDate, "rescheduled"), nil
 	case KindSetNext:
 		return s.planSetNext(ctx, p, task)
+	case KindKeepNext:
+		return s.planKeepNext(ctx, p, task)
+	case KindResolve:
+		return plan{outcome: store.OutcomeResolved, steps: []step{s.closeStep()}}, nil
+	case KindFollowUp:
+		return s.planFollowUp(ctx, req, task)
 	}
 	switch action {
 	case proposer.ActionTrash:
 		return plan{outcome: "deleted", steps: []step{s.deleteStep()}}, nil
 	case proposer.ActionDoNow:
-		return plan{outcome: "done_now", steps: []step{{
-			name: StepClose, request: map[string]any{"task_id": task.ID},
-			run: func(ctx context.Context, cur todoist.Task) (*todoist.Task, error) {
-				return nil, s.Todoist.CloseTask(ctx, cur.ID)
-			},
-		}}}, nil
+		return plan{outcome: "done_now", steps: []step{s.closeStep()}}, nil
 	case proposer.ActionNote:
 		return s.planNote(ctx, p, prop, task)
 	case proposer.ActionSomeday:
 		return s.planSomeday(ctx, task)
 	default:
-		return s.planTask(ctx, p, prop, task)
+		pl, err := s.planTask(ctx, p, prop, task)
+		if err == nil && pl.problem == "" && p.Kind == store.ProposalSomedayActivate {
+			pl.outcome = store.OutcomeActivated
+		}
+		return pl, err
+	}
+}
+
+func (s *service) closeStep() step {
+	return step{
+		name: StepClose,
+		run: func(ctx context.Context, cur todoist.Task) (*todoist.Task, error) {
+			return nil, s.Todoist.CloseTask(ctx, cur.ID)
+		},
+	}
+}
+
+// createStep creates a task. It returns no task, so the steps after it still see the task they started from. Its
+// detail makes a retry skip it once it succeeded (a second create would duplicate the task).
+func (s *service) createStep(params todoist.CreateParams) step {
+	return step{
+		name: StepCreate, detail: "create",
+		request: map[string]any{
+			"content": params.Content, "description": params.Description, "project_id": params.ProjectID,
+			"section_id": params.SectionID, "labels": params.Labels,
+		},
+		run: func(ctx context.Context, _ todoist.Task) (*todoist.Task, error) {
+			_, err := s.Todoist.CreateTask(ctx, params)
+			return nil, err
+		},
 	}
 }
 
@@ -591,7 +722,7 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 	var pl plan
 	pl.outcome = "filed"
 	// The note goes first: when the write fails nothing in Todoist changes, and when a later Todoist step fails the
-	// retry does not repeat the write (see the noteDone skip in execute).
+	// retry does not repeat the write (see the skip by detail in execute).
 	var links []string
 	if prop.RelatedNote != nil {
 		if err := vault.CheckPath(*prop.RelatedNote); err != nil {
@@ -714,7 +845,7 @@ func (s *service) planSomeday(ctx context.Context, task todoist.Task) (plan, err
 }
 
 func (s *service) planSetNext(ctx context.Context, p store.Proposal, task todoist.Task) (plan, error) {
-	if p.Kind != "next_coverage" || p.TodoistProjectID == "" {
+	if p.Kind != store.ProposalNextCoverage || p.TodoistProjectID == "" {
 		return refuse("set_next needs a next-coverage item with a project"), nil
 	}
 	if task.ProjectID != p.TodoistProjectID {
@@ -731,16 +862,114 @@ func (s *service) planSetNext(ctx context.Context, p store.Proposal, task todois
 	}
 	labels := append(slices.Clone(todoist.NormalizeLabels(task.Labels)), proposer.LabelNext)
 	labels = slices.DeleteFunc(labels, func(l string) bool { return l == proposer.LabelEn })
-	if problem := proposer.CheckRules(proposer.Proposal{
-		Action: proposer.ActionTask, Project: &name, Labels: slices.DeleteFunc(slices.Clone(labels), func(l string) bool { return l == proposer.LabelNext }), Next: true,
-	}, proposer.RuleState{NextHolders: map[string][]proposer.TaskRef{name: holders}}); problem != "" {
+	if problem := nextRuleProblem(name, labels, holders); problem != "" {
 		return refuse(problem), nil
 	}
 	labels = todoist.NormalizeLabels(labels)
-	return plan{outcome: "next_set", steps: []step{s.updateStep(
+	return plan{outcome: store.OutcomeNextSet, steps: []step{s.updateStep(
 		todoist.UpdateParams{Labels: &labels},
 		map[string]any{"task_id": task.ID, "labels": labels},
 	)}}, nil
+}
+
+// nextRuleProblem re-runs the next rules for a task that is about to carry next (labels may include it) in a
+// project, against the live holders. "" means the rules pass.
+func nextRuleProblem(projectName string, labels []string, holders []proposer.TaskRef) string {
+	return proposer.CheckRules(proposer.Proposal{
+		Action: proposer.ActionTask, Project: &projectName, Labels: slices.DeleteFunc(slices.Clone(labels), func(l string) bool { return l == proposer.LabelNext }), Next: true,
+	}, proposer.RuleState{NextHolders: map[string][]proposer.TaskRef{projectName: holders}})
+}
+
+// planKeepNext keeps next on the chosen task of a next_multiple row and takes it off every other holder.
+func (s *service) planKeepNext(ctx context.Context, p store.Proposal, task todoist.Task) (plan, error) {
+	if p.Kind != store.ProposalNextMultiple || p.TodoistProjectID == "" {
+		return refuse("keep_next needs a next-multiple item with a project"), nil
+	}
+	if task.ProjectID != p.TodoistProjectID {
+		return refuse("the chosen task is not in the project"), nil
+	}
+	if !hasLabel(task.Labels, proposer.LabelNext) {
+		return refuse("the chosen task no longer has next"), nil
+	}
+	holders, err := s.liveHolders(ctx, task.ProjectID, task.ID)
+	if err != nil {
+		return plan{}, err
+	}
+	pl := plan{outcome: store.OutcomeNextSet}
+	for _, h := range holders {
+		pl.steps = append(pl.steps, s.unNextStep(h.ID))
+	}
+	return pl, nil
+}
+
+// unNextStep takes next off a task. The task is read again first: a holder that is gone or lost next meanwhile
+// needs no write. It returns no task, so the keeper stays the current task.
+func (s *service) unNextStep(id string) step {
+	return step{
+		name: StepUpdate, detail: "unnext " + id,
+		request: map[string]any{"task_id": id, "remove_label": proposer.LabelNext},
+		run: func(ctx context.Context, _ todoist.Task) (*todoist.Task, error) {
+			t, err := s.Todoist.GetTask(ctx, id)
+			if errors.Is(err, todoist.ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			if t.Checked || t.IsDeleted || !hasLabel(t.Labels, proposer.LabelNext) {
+				return nil, nil
+			}
+			labels := slices.DeleteFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool {
+				return l == proposer.LabelNext || l == proposer.LabelEn
+			})
+			_, err = s.Todoist.UpdateTask(ctx, t, todoist.UpdateParams{Labels: &labels})
+			return nil, err
+		},
+	}
+}
+
+// planFollowUp creates req.Text as a task next to the waiting task, in its project and section, then closes the
+// waiting task.
+func (s *service) planFollowUp(ctx context.Context, req Request, task todoist.Task) (plan, error) {
+	labels := todoist.NormalizeLabels(req.Labels)
+	if slices.Contains(labels, proposer.LabelEn) {
+		return refuse("label en is not allowed"), nil
+	}
+	known, err := s.Todoist.ListLabels(ctx)
+	if err != nil {
+		return plan{}, err
+	}
+	for _, l := range labels {
+		if !slices.ContainsFunc(known, func(k todoist.Label) bool { return k.Name == l }) {
+			return refuse("unknown label " + l), nil
+		}
+	}
+	if slices.Contains(labels, proposer.LabelNext) {
+		if slices.Contains(labels, proposer.LabelWaitingFor) {
+			return refuse("next and waiting_for cannot go together"), nil
+		}
+		projects, err := s.Todoist.ListProjects(ctx)
+		if err != nil {
+			return plan{}, err
+		}
+		holders, err := s.liveHolders(ctx, task.ProjectID, "")
+		if err != nil {
+			return plan{}, err
+		}
+		if problem := nextRuleProblem(projectName(projects, task.ProjectID), labels, holders); problem != "" {
+			return refuse(problem), nil
+		}
+	}
+	desc := "Follow-up of: " + task.Content
+	if task.Description != "" {
+		desc += "\n\n" + task.Description
+	}
+	return plan{outcome: store.OutcomeFollowedUp, steps: []step{
+		s.createStep(todoist.CreateParams{
+			Content: strings.TrimSpace(req.Text), Description: desc, ProjectID: task.ProjectID, SectionID: task.SectionID, Labels: labels,
+		}),
+		s.closeStep(),
+	}}, nil
 }
 
 func (s *service) planNote(ctx context.Context, p store.Proposal, prop proposer.Proposal, task todoist.Task) (plan, error) {

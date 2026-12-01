@@ -32,6 +32,7 @@ type fakeTodoist struct {
 	sections   []todoist.Section
 	writes     []string
 	created    []todoist.CreateParams
+	labels     []todoist.Label
 	getErr     error
 	failOn     map[string]error // write call name -> error (consumed once)
 	onGet      func()           // called by GetTask
@@ -185,6 +186,7 @@ func (f *fakeTodoist) CreateTask(_ context.Context, p todoist.CreateParams) (tod
 	f.created = append(f.created, p)
 	return todoist.Task{ID: fmt.Sprintf("new-%d", len(f.created)), Content: p.Content, ProjectID: p.ProjectID}, nil
 }
+func (f *fakeTodoist) ListLabels(context.Context) ([]todoist.Label, error) { return f.labels, nil }
 func (f *fakeTodoist) CreateComment(_ context.Context, id, _ string) (todoist.Comment, error) {
 	f.writes = append(f.writes, "comment")
 	if err := f.fail("comment"); err != nil {
@@ -1132,4 +1134,271 @@ func TestCaptureRefusals(t *testing.T) {
 		eq(t, string(k), res.Status, apply.StatusRefused)
 	}
 	eq(t, "vault calls", len(e.v.calls), 0)
+}
+
+// addRow inserts a row of the given kind for task (nil: no task) with an optional stored proposal JSON.
+func (e *env) addRow(kind string, task *todoist.Task, project, raw string, stored any) store.Proposal {
+	e.t.Helper()
+	p := store.Proposal{ReviewID: e.rev.ID, Kind: kind, TodoistProjectID: project, RawContent: raw}
+	if task != nil {
+		e.td.tasks[task.ID] = *task
+		p.TodoistTaskID, p.Fingerprint = task.ID, todoist.Fingerprint(*task)
+		if project == "" {
+			p.TodoistProjectID = task.ProjectID
+		}
+	}
+	if stored != nil {
+		b, err := json.Marshal(stored)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		p.Proposal = b
+	}
+	got, err := e.st.InsertProposal(context.Background(), p)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return got
+}
+
+func waiting() todoist.Task {
+	return todoist.Task{ID: "w", Content: "wait for Bob", Description: "details", ProjectID: "pSoft", SectionID: "sec1", Labels: []string{"waiting_for"}}
+}
+
+func TestResolve(t *testing.T) {
+	e := newEnv(t)
+	w := waiting()
+	p := e.addRow(store.ProposalWaitingFor, &w, "", "wait for Bob", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindResolve})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "resolved")
+	eq(t, "writes", e.td.writes, []string{"close w"})
+}
+
+func TestFollowUp(t *testing.T) {
+	e := newEnv(t)
+	e.td.labels = []todoist.Label{{Name: "next"}, {Name: "calls"}, {Name: "waiting_for"}, {Name: "en"}}
+	w := waiting()
+	p := e.addRow(store.ProposalWaitingFor, &w, "", "wait for Bob", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindFollowUp, Text: "  call Bob  ", Labels: []string{"@next", "calls"}})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "followed_up")
+	eq(t, "steps", stepNames(res), "create:ok,close:ok")
+	eq(t, "writes", e.td.writes, []string{"create", "close w"})
+	eq(t, "created", e.td.created, []todoist.CreateParams{{
+		Content: "call Bob", Description: "Follow-up of: wait for Bob\n\ndetails", ProjectID: "pSoft", SectionID: "sec1", Labels: []string{"calls", "next"},
+	}})
+}
+
+func TestFollowUpNoLabelsNoDescription(t *testing.T) {
+	e := newEnv(t)
+	w := waiting()
+	w.Description = ""
+	p := e.addRow(store.ProposalWaitingFor, &w, "", "x", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindFollowUp, Text: "ping"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "desc", e.td.created[0].Description, "Follow-up of: wait for Bob")
+	eq(t, "labels", len(e.td.created[0].Labels), 0)
+}
+
+func TestFollowUpRefusals(t *testing.T) {
+	cases := []struct {
+		name    string
+		req     apply.Request
+		problem string
+	}{
+		{"empty", apply.Request{Text: "  "}, "next step is empty"},
+		{"too long", apply.Request{Text: strings.Repeat("x", 501)}, "next step is longer than 500 characters"},
+		{"en", apply.Request{Text: "a", Labels: []string{"en"}}, "label en is not allowed"},
+		{"unknown", apply.Request{Text: "a", Labels: []string{"nope"}}, "unknown label nope"},
+		{"next+waiting", apply.Request{Text: "a", Labels: []string{"next", "waiting_for"}}, "next and waiting_for cannot go together"},
+		{"next rule", apply.Request{Text: "a", Labels: []string{"next"}}, "project Software already has next: holder"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.td.labels = []todoist.Label{{Name: "next"}, {Name: "waiting_for"}}
+			e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"next"}}
+			w := waiting()
+			p := e.addRow(store.ProposalWaitingFor, &w, "", "x", nil)
+			c.req.ProposalID, c.req.Kind = p.ID, apply.KindFollowUp
+			res := e.apply(config.WriteLive, c.req)
+			eq(t, "status", res.Status, apply.StatusRefused)
+			eq(t, "problem", res.Problem, c.problem)
+			eq(t, "writes", len(e.td.writes), 0)
+		})
+	}
+}
+
+func TestFollowUpRetryDoesNotCreateTwice(t *testing.T) {
+	e := newEnv(t)
+	w := waiting()
+	p := e.addRow(store.ProposalWaitingFor, &w, "", "x", nil)
+	e.td.failOn["close"] = errors.New("HTTP 503")
+	req := apply.Request{ProposalID: p.ID, Kind: apply.KindFollowUp, Text: "call Bob"}
+	res := e.apply(config.WriteLive, req)
+	eq(t, "first", stepNames(res), "create:ok,close:failed")
+	req.Retry = true
+	res = e.apply(config.WriteLive, req)
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "retry", stepNames(res), "create:ok,close:ok")
+	eq(t, "created", len(e.td.created), 1)
+}
+
+func TestKeepNext(t *testing.T) {
+	e := newEnv(t)
+	k := todoist.Task{ID: "k", Content: "keeper", ProjectID: "pSoft", Labels: []string{"next", "en"}}
+	e.td.tasks["h1"] = todoist.Task{ID: "h1", ProjectID: "pSoft", Labels: []string{"next", "work", "en"}}
+	e.td.tasks["h2"] = todoist.Task{ID: "h2", ProjectID: "pSoft", Labels: []string{"@next"}}
+	e.td.tasks["o"] = todoist.Task{ID: "o", ProjectID: "pSoft", Labels: []string{"work"}}
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "Project Software has 3 next actions", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "next_set")
+	eq(t, "steps", stepNames(res), "update:ok,update:ok")
+	eq(t, "h1", e.td.tasks["h1"].Labels, []string{"en", "work"})
+	eq(t, "h2", len(e.td.tasks["h2"].Labels), 0)
+	eq(t, "keeper", e.td.tasks["k"].Labels, []string{"next", "en"})
+	eq(t, "other", e.td.tasks["o"].Labels, []string{"work"})
+	eq(t, "writes", len(e.td.writes), 2)
+}
+
+func TestKeepNextHolderLostNextSkipped(t *testing.T) {
+	e := newEnv(t)
+	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
+	e.td.tasks["h"] = todoist.Task{ID: "h", ProjectID: "pSoft", Labels: []string{"next"}}
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", nil)
+	// GetTask 1 is the keeper fetch; GetTask 2 is the holder step's own re-read. The holder loses next in between.
+	gets := 0
+	e.td.onGet = func() {
+		gets++
+		if gets == 2 {
+			h := e.td.tasks["h"]
+			h.Labels = nil
+			e.td.tasks["h"] = h
+		}
+	}
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "update:ok")
+	eq(t, "writes", len(e.td.writes), 0)
+}
+
+func TestKeepNextNoHolders(t *testing.T) {
+	e := newEnv(t)
+	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
+	p := e.addRow(store.ProposalNextMultiple, &k, "", "x", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindKeepNext, NextTaskID: "k"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", len(res.Steps), 0)
+	eq(t, "row", e.status(p.ID), "applied")
+}
+
+func TestKeepNextRefusals(t *testing.T) {
+	e := newEnv(t)
+	k := todoist.Task{ID: "k", ProjectID: "pSoft", Labels: []string{"next"}}
+	e.td.tasks["z"] = todoist.Task{ID: "z", ProjectID: "pPrint", Labels: []string{"next"}}
+	e.td.tasks["n"] = todoist.Task{ID: "n", ProjectID: "pSoft"}
+	row := e.addRow(store.ProposalNextMultiple, &k, "", "x", nil)
+	cover := e.addRow(store.ProposalNextCoverage, &k, "", "x", nil)
+	for _, c := range []struct {
+		name, problem string
+		id            int64
+		task          string
+	}{
+		{"other kind", "keep_next needs a next-multiple item with a project", cover.ID, "k"},
+		{"other project", "the chosen task is not in the project", row.ID, "z"},
+		{"no next", "the chosen task no longer has next", row.ID, "n"},
+	} {
+		res := e.apply(config.WriteLive, apply.Request{ProposalID: c.id, Kind: apply.KindKeepNext, NextTaskID: c.task})
+		eq(t, c.name, res.Status, apply.StatusRefused)
+		eq(t, c.name+" problem", res.Problem, c.problem)
+	}
+	eq(t, "writes", len(e.td.writes), 0)
+}
+
+func TestToInboxNotesCandidate(t *testing.T) {
+	e := newEnv(t)
+	p := e.addRow(store.ProposalNotesCandidate, nil, "", "Call the dentist",
+		map[string]string{"text": "Call the dentist", "note_path": "Daily Notes/11-29-2026.md", "quote": "- [ ] dentist?"})
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "captured")
+	eq(t, "steps", stepNames(res), "create:ok")
+	eq(t, "created", len(e.td.created), 1)
+	c := e.td.created[0]
+	eq(t, "content", c.Content, "Call the dentist")
+	eq(t, "project", c.ProjectID, "pInbox")
+	want := "From daily note: obsidian://open?vault=My%20Vault&file=Daily%20Notes%2F11-29-2026\n> - [ ] dentist?"
+	eq(t, "description", c.Description, want)
+}
+
+func TestToInboxBrainDump(t *testing.T) {
+	e := newEnv(t)
+	p := e.addRow(store.ProposalBrainDump, nil, "", "  buy coffee filters ", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "captured")
+	eq(t, "created", e.td.created, []todoist.CreateParams{{Content: "buy coffee filters", ProjectID: "pInbox"}})
+}
+
+func TestToInboxDryRun(t *testing.T) {
+	e := newEnv(t)
+	p := e.addRow(store.ProposalBrainDump, nil, "", "buy coffee filters", nil)
+	res := e.apply(config.WriteDryRun, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	if !res.DryRun {
+		t.Error("DryRun = false")
+	}
+	eq(t, "steps", stepNames(res), "create:dry_run")
+	eq(t, "writes", len(e.td.writes), 0)
+	rows, _ := e.st.ApplySteps(context.Background(), p.ID)
+	eq(t, "row", rows[0].Status, "dry_run")
+}
+
+func TestToInboxRetryDoesNotCreateTwice(t *testing.T) {
+	e := newEnv(t)
+	p := e.addRow(store.ProposalBrainDump, nil, "", "x", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	// An applied row cannot be claimed again, so the duplicate tap creates nothing.
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox, Retry: true})
+	eq(t, "dup", res.Status, apply.StatusDuplicate)
+	eq(t, "created", len(e.td.created), 1)
+}
+
+func TestToInboxRefusals(t *testing.T) {
+	e := newEnv(t)
+	blank := e.addRow(store.ProposalBrainDump, nil, "", "   ", nil)
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: blank.ID, Kind: apply.KindToInbox})
+	eq(t, "blank", res.Problem, "nothing to add")
+
+	trash := e.addRow(store.ProposalBrainDump, nil, "", "x", nil)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: trash.ID, Kind: apply.KindTrash})
+	eq(t, "trash status", res.Status, apply.StatusRefused)
+	eq(t, "trash", res.Problem, `"trash" does not apply to this item`)
+
+	noProp := e.addRow(store.ProposalNotesCandidate, nil, "", "x", nil)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: noProp.ID, Kind: apply.KindToInbox})
+	eq(t, "no proposal", res.Problem, "proposal has no stored action")
+
+	e.td.projects = nil
+	noInbox := e.addRow(store.ProposalBrainDump, nil, "", "x", nil)
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: noInbox.ID, Kind: apply.KindToInbox})
+	eq(t, "no inbox", res.Problem, "Inbox project not found")
+	eq(t, "writes", len(e.td.writes), 0)
+}
+
+func TestSomedayActivateOutcome(t *testing.T) {
+	e := newEnv(t)
+	task := todoist.Task{ID: "s1", Content: "learn lute", ProjectID: "pSome", Labels: []string{"en"}}
+	p := e.addRow(store.ProposalSomedayActivate, &task, "", "learn lute", prop("task", func(p *proposer.Proposal) {
+		p.Project = new("Software")
+		p.Next = true
+	}))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "outcome", res.Outcome, "activated")
+	eq(t, "project", e.td.tasks["s1"].ProjectID, "pSoft")
+	eq(t, "labels", e.td.tasks["s1"].Labels, []string{"en", "next"})
 }
