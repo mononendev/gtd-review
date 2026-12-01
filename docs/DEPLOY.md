@@ -54,6 +54,22 @@ commands can take a while to appear after the first start. A bot that cannot DM 
 fails the review with "bot cannot DM user <id>: share a server with the bot (guild install) and allow DMs from server
 members" and closes it as `superseded`. The user-install-only route is checked at the step 9 manual check. `reviews.discord_thread_id` holds the DM channel ID in `dm` mode.
 
+## Proposer
+
+`GTD_REVIEW_PROPOSER` says which model proposes: `claude` (default, the Anthropic API) or `local` (an OpenAI-compatible
+server). The local server needs `/v1/chat/completions` with `json_schema` response format, as llama.cpp's
+`llama-server` serves it.
+
+| Variable | Default | Required when |
+|---|---|---|
+| `GTD_REVIEW_PROPOSER` | `claude` | never (`claude` or `local`) |
+| `GTD_REVIEW_ANTHROPIC_API_KEY` | none | `GTD_REVIEW_PROPOSER=claude` (`serve`, `review`) |
+| `GTD_REVIEW_LOCAL_BASE_URL` | none | `GTD_REVIEW_PROPOSER=local` (`serve`, `review`); an `http(s)` URL ending in `/v1`; a trailing `/` is dropped |
+| `GTD_REVIEW_LOCAL_MODEL` | none | `GTD_REVIEW_PROPOSER=local` (`serve`, `review`) |
+| `GTD_REVIEW_LOCAL_API_KEY` | none | never; sent as `Authorization: Bearer` when set |
+| `GTD_REVIEW_LOCAL_TIMEOUT` | `10m` | never; positive duration per HTTP attempt |
+| `GTD_REVIEW_LOCAL_THINKING` | `false` | never; `true` or `false`, turns model thinking on |
+
 ## Slash commands
 
 | Command | Does |

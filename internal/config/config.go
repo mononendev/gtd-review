@@ -3,9 +3,11 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // so TZ resolves in the minimal production image
@@ -34,15 +36,23 @@ const (
 	EnvAgentsKnownHosts  = "GTD_REVIEW_AGENTS_KNOWN_HOSTS_PATH"
 	EnvPlanPromptPath    = "GTD_REVIEW_PLAN_PROMPT_PATH"
 	EnvTernWebURL        = "GTD_REVIEW_TERN_WEB_URL"
+	EnvProposer          = "GTD_REVIEW_PROPOSER"
+	EnvLocalBaseURL      = "GTD_REVIEW_LOCAL_BASE_URL"
+	EnvLocalModel        = "GTD_REVIEW_LOCAL_MODEL"
+	EnvLocalAPIKey       = "GTD_REVIEW_LOCAL_API_KEY"
+	EnvLocalTimeout      = "GTD_REVIEW_LOCAL_TIMEOUT"
+	EnvLocalThinking     = "GTD_REVIEW_LOCAL_THINKING"
 )
 
 // Per-command required variables. An empty value counts as missing.
 var (
-	// ServeRequired: every secret, the Discord user ID and the database. In thread mode (the default) the channel ID
+	// ServeRequired: every secret, the Discord user ID and the database. The proposer decides its own variables: the
+	// Anthropic key for claude, the base URL and model for local. In thread mode (the default) the channel ID
 	// is required too: load adds it for any command that requires the Discord user ID.
-	ServeRequired = []string{EnvDB, EnvTodoistToken, EnvAnthropicAPIKey, EnvDiscordToken, EnvDiscordUserID, EnvVaultPath}
-	// ReviewRequired: what `review --dry-run --stdout` reads (no Discord, no database).
-	ReviewRequired = []string{EnvTodoistToken, EnvAnthropicAPIKey, EnvVaultPath}
+	ServeRequired = []string{EnvDB, EnvTodoistToken, EnvProposer, EnvDiscordToken, EnvDiscordUserID, EnvVaultPath}
+	// ReviewRequired: what `review --dry-run --stdout` reads (no Discord, no database). The proposer decides its own
+	// variables, as in ServeRequired.
+	ReviewRequired = []string{EnvTodoistToken, EnvProposer, EnvVaultPath}
 	// MigrateRequired: the database only.
 	MigrateRequired = []string{EnvDB}
 )
@@ -61,6 +71,14 @@ type DiscordMode string
 const (
 	DiscordThread DiscordMode = "thread"
 	DiscordDM     DiscordMode = "dm"
+)
+
+// ProposerKind says which proposer answers: Claude through the Anthropic API, or a local OpenAI-compatible server.
+type ProposerKind string
+
+const (
+	ProposerClaude ProposerKind = "claude"
+	ProposerLocal  ProposerKind = "local"
 )
 
 // Config holds every setting. Secrets are plain strings: never log a Config.
@@ -86,6 +104,12 @@ type Config struct {
 	AgentsKnownHosts  string
 	PlanPromptPath    string
 	TernWebURL        string
+	Proposer          ProposerKind
+	LocalBaseURL      string // OpenAI-compatible root, ending in /v1, no trailing slash
+	LocalModel        string
+	LocalAPIKey       string
+	LocalTimeout      time.Duration // per HTTP attempt
+	LocalThinking     bool
 }
 
 // Location returns the time zone named by TZ.
@@ -124,9 +148,15 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		AgentsKnownHosts:  get(EnvAgentsKnownHosts, "/etc/gtd-review/ssh/agents-known-hosts"),
 		PlanPromptPath:    get(EnvPlanPromptPath, "/etc/gtd-review/prompt/plan-prompt.md"),
 		TernWebURL:        get(EnvTernWebURL, "https://tern.example.com"),
+		Proposer:          ProposerKind(get(EnvProposer, string(ProposerClaude))),
+		LocalBaseURL:      strings.TrimRight(getenv(EnvLocalBaseURL), "/"),
+		LocalModel:        getenv(EnvLocalModel),
+		LocalAPIKey:       getenv(EnvLocalAPIKey),
+		LocalTimeout:      10 * time.Minute,
 	}
 
 	values := map[string]string{
+		EnvProposer: string(c.Proposer), EnvLocalBaseURL: c.LocalBaseURL, EnvLocalModel: c.LocalModel,
 		EnvDB: c.DB, EnvTodoistToken: c.TodoistToken, EnvAnthropicAPIKey: c.AnthropicAPIKey,
 		EnvDiscordMode: string(c.DiscordMode), EnvDiscordToken: c.DiscordToken, EnvDiscordUserID: c.DiscordUserID, EnvDiscordChannelID: c.DiscordChannelID,
 		EnvVaultPath: c.VaultPath, EnvModel: c.Model, EnvObsidianVaultName: c.ObsidianVaultName,
@@ -134,8 +164,21 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		EnvAgentsSSHAddr: c.AgentsSSHAddr, EnvAgentsSSHUser: c.AgentsSSHUser, EnvAgentsSSHKeyPath: c.AgentsSSHKeyPath,
 		EnvAgentsKnownHosts: c.AgentsKnownHosts, EnvPlanPromptPath: c.PlanPromptPath, EnvTernWebURL: c.TernWebURL,
 	}
+	switch c.Proposer {
+	case ProposerClaude, ProposerLocal:
+	default:
+		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvProposer, ProposerClaude, ProposerLocal, c.Proposer)
+	}
 	var missing []string
-	for _, name := range required {
+	names := required
+	if slices.Contains(required, EnvProposer) {
+		if c.Proposer == ProposerLocal {
+			names = append(slices.Clone(required), EnvLocalBaseURL, EnvLocalModel)
+		} else {
+			names = append(slices.Clone(required), EnvAnthropicAPIKey)
+		}
+	}
+	for _, name := range names {
 		if values[name] == "" {
 			missing = append(missing, name)
 		}
@@ -157,6 +200,26 @@ func load(getenv func(string) string, required []string) (Config, error) {
 	case DiscordThread, DiscordDM:
 	default:
 		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvDiscordMode, DiscordThread, DiscordDM, c.DiscordMode)
+	}
+	if v := getenv(EnvLocalTimeout); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("%s must be a positive duration, got %q", EnvLocalTimeout, v)
+		}
+		c.LocalTimeout = d
+	}
+	if v := getenv(EnvLocalThinking); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s must be true or false, got %q", EnvLocalThinking, v)
+		}
+		c.LocalThinking = b
+	}
+	if c.LocalBaseURL != "" {
+		u, err := url.Parse(c.LocalBaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return Config{}, fmt.Errorf("%s must be an http(s) URL, got %q", EnvLocalBaseURL, getenv(EnvLocalBaseURL))
+		}
 	}
 	if _, err := c.Location(); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", EnvTZ, err)

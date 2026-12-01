@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -145,5 +146,71 @@ func TestDiscordModeDecidesWhetherTheChannelIsRequired(t *testing.T) {
 	// commands without Discord do not need the channel
 	if _, err = load(env(map[string]string{EnvTodoistToken: "t", EnvAnthropicAPIKey: "a"}), ReviewRequired); err != nil {
 		t.Fatalf("review: %v", err)
+	}
+}
+
+func TestProposerDefaults(t *testing.T) {
+	c, err := load(env(nil), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Proposer != ProposerClaude || c.LocalTimeout != 10*time.Minute || c.LocalThinking {
+		t.Errorf("defaults = %q, %s, %v", c.Proposer, c.LocalTimeout, c.LocalThinking)
+	}
+}
+
+func TestProposerDecidesRequiredVariables(t *testing.T) {
+	base := map[string]string{EnvTodoistToken: "t"}
+	_, err := load(env(base), ReviewRequired)
+	if err == nil || !strings.Contains(err.Error(), EnvAnthropicAPIKey) {
+		t.Errorf("claude default must require the Anthropic key: %v", err)
+	}
+	local := map[string]string{EnvTodoistToken: "t", EnvProposer: "local"}
+	_, err = load(env(local), ReviewRequired)
+	if err == nil || err.Error() != "missing required environment variables: "+EnvLocalBaseURL+", "+EnvLocalModel {
+		t.Errorf("local without endpoint: %v", err)
+	}
+	local[EnvLocalBaseURL] = "http://llama:8080/v1/"
+	local[EnvLocalModel] = "qwen"
+	local[EnvLocalAPIKey] = "k"
+	c, err := load(env(local), ReviewRequired)
+	if err != nil {
+		t.Fatalf("local must not need the Anthropic key: %v", err)
+	}
+	if c.LocalBaseURL != "http://llama:8080/v1" || c.LocalModel != "qwen" || c.LocalAPIKey != "k" {
+		t.Errorf("local config = %+v", c)
+	}
+	// Commands that do not ask for the proposer do not require its variables.
+	if _, err := load(env(map[string]string{EnvProposer: "local"}), MigrateRequired); err == nil || strings.Contains(err.Error(), EnvLocalModel) {
+		t.Errorf("migrate: %v", err)
+	}
+}
+
+func TestProposerInvalidValues(t *testing.T) {
+	ok := map[string]string{EnvProposer: "local", EnvLocalBaseURL: "http://h/v1", EnvLocalModel: "m"}
+	for name, tc := range map[string]struct {
+		key, val, want string
+	}{
+		"proposer":    {EnvProposer, "gpt", `GTD_REVIEW_PROPOSER must be "claude" or "local", got "gpt"`},
+		"timeout 0":   {EnvLocalTimeout, "0s", `GTD_REVIEW_LOCAL_TIMEOUT must be a positive duration, got "0s"`},
+		"timeout x":   {EnvLocalTimeout, "x", `GTD_REVIEW_LOCAL_TIMEOUT must be a positive duration, got "x"`},
+		"timeout neg": {EnvLocalTimeout, "-1m", `GTD_REVIEW_LOCAL_TIMEOUT must be a positive duration, got "-1m"`},
+		"thinking":    {EnvLocalThinking, "maybe", `GTD_REVIEW_LOCAL_THINKING must be true or false, got "maybe"`},
+		"url":         {EnvLocalBaseURL, "localhost:8080", `GTD_REVIEW_LOCAL_BASE_URL must be an http(s) URL, got "localhost:8080"`},
+		"url scheme":  {EnvLocalBaseURL, "ftp://h/v1", `GTD_REVIEW_LOCAL_BASE_URL must be an http(s) URL, got "ftp://h/v1"`},
+	} {
+		m := map[string]string{}
+		for k, v := range ok {
+			m[k] = v
+		}
+		m[tc.key] = tc.val
+		if _, err := load(env(m), nil); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+	m := map[string]string{EnvLocalTimeout: "90s", EnvLocalThinking: "true"}
+	c, err := load(env(m), nil)
+	if err != nil || c.LocalTimeout != 90*time.Second || !c.LocalThinking {
+		t.Errorf("valid timeout/thinking: %+v, %v", c, err)
 	}
 }
