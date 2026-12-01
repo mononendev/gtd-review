@@ -39,7 +39,10 @@ type NoteScanner interface {
 	ScanNotes(ctx context.Context, in ScanInput) ([]ScannedAction, error)
 }
 
-var _ NoteScanner = (*Claude)(nil)
+var (
+	_ NoteScanner = (*Claude)(nil)
+	_ NoteScanner = (*Local)(nil)
+)
 
 const scanLogID = "notes-scan"
 

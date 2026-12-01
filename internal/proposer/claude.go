@@ -96,24 +96,13 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 	if !ok {
 		return Proposal{}, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
 	}
-	// The whole conversation is one user message. With the earlier proposal as a real assistant turn (JSON), live
-	// Revise calls collapsed into an empty proposal (all null, reason "" or "x") in 7 of 16 runs; with the
-	// proposal as text inside the user message it was 0 of 16 (2026-12-01).
-	blocks := []anthropic.ContentBlockParamUnion{anthropic.NewTextBlock(BuildUserMessage(in))}
-	for _, t := range history {
-		switch t.Role {
-		case RoleUser:
-			blocks = append(blocks, anthropic.NewTextBlock(reviseMessage(t.Content)))
-		case RoleAssistant:
-			blocks = append(blocks, anthropic.NewTextBlock(previousProposalMessage(t.Content)))
-		case RoleRejected:
-			blocks = append(blocks, anthropic.NewTextBlock(rejectedMessage(t.Content)))
-		default:
-			return Proposal{}, fmt.Errorf("proposer: unknown turn role %q", t.Role)
-		}
+	texts, err := conversationTexts(in, history, correction)
+	if err != nil {
+		return Proposal{}, err
 	}
-	if correction != "" {
-		blocks = append(blocks, anthropic.NewTextBlock(reviseMessage(correction)))
+	blocks := make([]anthropic.ContentBlockParamUnion, len(texts))
+	for i, t := range texts {
+		blocks[i] = anthropic.NewTextBlock(t)
 	}
 	params := anthropic.MessageNewParams{
 		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(blocks...)},
@@ -142,6 +131,31 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		return Proposal{}, fmt.Errorf("claude response for task %s: %w", in.TaskID, err)
 	}
 	return p, nil
+}
+
+// conversationTexts returns the text blocks of the single user message: the item, then the history, then the correction.
+//
+// The whole conversation is one user message. With the earlier proposal as a real assistant turn (JSON), live
+// Revise calls collapsed into an empty proposal (all null, reason "" or "x") in 7 of 16 runs; with the
+// proposal as text inside the user message it was 0 of 16 (2026-12-01).
+func conversationTexts(in ProposalInput, history []Turn, correction string) ([]string, error) {
+	texts := []string{BuildUserMessage(in)}
+	for _, t := range history {
+		switch t.Role {
+		case RoleUser:
+			texts = append(texts, reviseMessage(t.Content))
+		case RoleAssistant:
+			texts = append(texts, previousProposalMessage(t.Content))
+		case RoleRejected:
+			texts = append(texts, rejectedMessage(t.Content))
+		default:
+			return nil, fmt.Errorf("proposer: unknown turn role %q", t.Role)
+		}
+	}
+	if correction != "" {
+		texts = append(texts, reviseMessage(correction))
+	}
+	return texts, nil
 }
 
 // send runs params and returns the answer text: the last

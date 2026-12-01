@@ -11,7 +11,6 @@ import (
 	"github.com/mononendev/gtd-review/internal/config"
 	"github.com/mononendev/gtd-review/internal/db"
 	"github.com/mononendev/gtd-review/internal/plansession"
-	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/scheduler"
 	"github.com/mononendev/gtd-review/internal/store"
@@ -59,7 +58,7 @@ func serveCmd() *cobra.Command {
 			if _, err := plansession.LoadTemplate(cfg.PlanPromptPath); err != nil {
 				return err
 			}
-			runner := review.New(todo, v, proposer.NewClaude(cfg.AnthropicAPIKey, cfg.Model), review.Options{Location: loc})
+			runner := review.New(todo, v, newProposer(cfg), review.Options{Location: loc})
 			applier := apply.New(apply.Deps{
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
 				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc,

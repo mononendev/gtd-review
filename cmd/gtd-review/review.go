@@ -39,8 +39,8 @@ func reviewCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			claude := proposer.NewClaude(cfg.AnthropicAPIKey, cfg.Model)
-			r := review.New(todoist.New(cfg.TodoistToken), v, claude, review.Options{Location: loc})
+			p := newProposer(cfg)
+			r := review.New(todoist.New(cfg.TodoistToken), v, p, review.Options{Location: loc})
 			return runReview(cmd.Context(), r, cmd.OutOrStdout())
 		},
 	}
