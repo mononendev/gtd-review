@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"time"
 
@@ -82,9 +81,44 @@ const (
 	LaunchFailed    = "failed"
 )
 
-// Store wraps the pool.
+// Store wraps the pool. The methods that finish or close work already done elsewhere (FinishApply, MarkStale, MarkGone,
+// RecordApplyStep, CloseItem, CloseReview, FinishLaunch, SetReviewPhase, MarkWrapped, DropProposal, FailInterrupted)
+// ignore cancellation of their context, bounded by finalizeTimeout, so a shutdown cannot leave a row half-finished.
+// Callers pass their own context.
 type Store struct {
 	pool *pgxpool.Pool
+}
+
+// finalizeTimeout bounds a finalizing write that runs after its caller's context was cancelled.
+const finalizeTimeout = 10 * time.Second
+
+// detach returns a context that ignores cancellation of ctx but ends after finalizeTimeout.
+func detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
+}
+
+// openStatuses is the SQL set of statuses of an item still awaiting Alex.
+const openStatuses = "('proposed','applying','failed')"
+
+// found maps ErrNotFound to ok=false with no error.
+func found[T any](v T, err error) (T, bool, error) {
+	if errors.Is(err, ErrNotFound) {
+		var zero T
+		return zero, false, nil
+	}
+	return v, err == nil, err
+}
+
+// execOne runs a statement that must change exactly the row it names; no row changed is ErrNotFound.
+func (s *Store) execOne(ctx context.Context, sql string, args ...any) error {
+	tag, err := s.pool.Exec(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // New returns a Store on pool.
@@ -192,21 +226,13 @@ func (s *Store) StartReview(ctx context.Context, kind string) (Review, error) {
 }
 
 // OpenReview returns the open review; ok is false when none is open.
-func (s *Store) OpenReview(ctx context.Context) (r Review, ok bool, err error) {
-	r, err = scanReview(s.pool.QueryRow(ctx, `select `+reviewCols+` from reviews where ended_at is null`))
-	if errors.Is(err, ErrNotFound) {
-		return Review{}, false, nil
-	}
-	return r, err == nil, err
+func (s *Store) OpenReview(ctx context.Context) (Review, bool, error) {
+	return found(scanReview(s.pool.QueryRow(ctx, `select `+reviewCols+` from reviews where ended_at is null`)))
 }
 
 // LastReview returns the most recently started review; ok is false when there is none.
-func (s *Store) LastReview(ctx context.Context) (r Review, ok bool, err error) {
-	r, err = scanReview(s.pool.QueryRow(ctx, `select `+reviewCols+` from reviews order by id desc limit 1`))
-	if errors.Is(err, ErrNotFound) {
-		return Review{}, false, nil
-	}
-	return r, err == nil, err
+func (s *Store) LastReview(ctx context.Context) (Review, bool, error) {
+	return found(scanReview(s.pool.QueryRow(ctx, `select `+reviewCols+` from reviews order by id desc limit 1`)))
 }
 
 // LatestWeeklyStart returns when the latest weekly review that was not superseded started (open or done); ok is false
@@ -229,6 +255,8 @@ func (s *Store) GetReview(ctx context.Context, id int64) (Review, error) {
 // CloseReview ends an open review with reason ("done" or "superseded") and moves its proposed and failed items to
 // superseded. It returns those items so the caller can remove their buttons. A review that is not open is ErrNotFound.
 func (s *Store) CloseReview(ctx context.Context, id int64, reason string) ([]Proposal, error) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -251,18 +279,14 @@ func (s *Store) CloseReview(ctx context.Context, id int64, reason string) ([]Pro
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) setReview(ctx context.Context, id int64, set string, args ...any) error {
-	tag, err := s.pool.Exec(ctx, `update reviews set `+set+` where id = $1`, append([]any{id}, args...)...)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.execOne(ctx, `update reviews set `+set+` where id = $1`, append([]any{id}, args...)...)
 }
 
 // SetReviewThread stores the Discord thread ID.
@@ -275,8 +299,10 @@ func (s *Store) SetReviewHeaderMessage(ctx context.Context, id int64, messageID 
 	return s.setReview(ctx, id, `header_message_id = $2`, messageID)
 }
 
-// SetReviewPhase sets the phase (1 or 2).
+// SetReviewPhase sets the review's current phase; the bot owns the range (the database only requires phase >= 1).
 func (s *Store) SetReviewPhase(ctx context.Context, id int64, phase int) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	return s.setReview(ctx, id, `phase = $2`, phase)
 }
 
@@ -300,6 +326,8 @@ func (s *Store) TakeDiscussProposal(ctx context.Context, reviewID int64) (id int
 
 // MarkWrapped records that the wrap-up was posted. ok is false when it was already recorded.
 func (s *Store) MarkWrapped(ctx context.Context, id int64) (ok bool, err error) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	tag, err := s.pool.Exec(ctx, `update reviews set wrapped_at = now() where id = $1 and wrapped_at is null`, id)
 	if err != nil {
 		return false, err
@@ -365,10 +393,14 @@ func nullJSON(j json.RawMessage) any {
 	return []byte(j)
 }
 
-// InsertProposal inserts p (ID and timestamps ignored). An empty Status means "proposed".
+// InsertProposal inserts p (ID and timestamps ignored). An empty Status means "proposed". A task row with no
+// TaskContent stores RawContent as its task content.
 func (s *Store) InsertProposal(ctx context.Context, p Proposal) (Proposal, error) {
 	if p.Status == "" {
 		p.Status = StatusProposed
+	}
+	if p.TodoistTaskID != "" && p.TaskContent == "" {
+		p.TaskContent = p.RawContent
 	}
 	return scanProposal(s.pool.QueryRow(ctx, `insert into proposals
 		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at, task_content)
@@ -391,7 +423,7 @@ func (s *Store) ProposalByMessage(ctx context.Context, messageID string) (Propos
 // OpenCaptures returns the captures still awaiting Alex (proposed, applying or failed), oldest first.
 func (s *Store) OpenCaptures(ctx context.Context) ([]Proposal, error) {
 	rows, err := s.pool.Query(ctx, `select `+proposalCols+` from proposals
-		where kind = 'capture' and status in ('proposed','applying','failed') order by id`)
+		where kind = 'capture' and status in `+openStatuses+` order by id`)
 	if err != nil {
 		return nil, err
 	}
@@ -419,66 +451,75 @@ func (s *Store) UpdateProposal(ctx context.Context, id int64, proposal json.RawM
 }
 
 func (s *Store) setProposal(ctx context.Context, id int64, set, cond string, args ...any) error {
-	tag, err := s.pool.Exec(ctx, `update proposals set `+set+`, updated_at = now() where id = $1`+cond, append([]any{id}, args...)...)
+	return s.execOne(ctx, `update proposals set `+set+`, updated_at = now() where id = $1`+cond, append([]any{id}, args...)...)
+}
+
+// DropProposal deletes a proposed item that was never shown in Discord. Any other row is ErrNotFound.
+func (s *Store) DropProposal(ctx context.Context, id int64) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `delete from proposals where id = $1 and status = 'proposed' and discord_message_id is null`, id)
+}
+
+// FailInterrupted ends the work a restart cut off: applies still applying become failed (Retry works), launches
+// still launching become failed with a note to check Tern first. It returns how many of each.
+func (s *Store) FailInterrupted(ctx context.Context) (applies, launches int64, err error) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	tag, err := s.pool.Exec(ctx, `update proposals set status = 'failed', updated_at = now() where status = 'applying'`)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	applies = tag.RowsAffected()
+	tag, err = s.pool.Exec(ctx, `update plan_launches set status = 'failed',
+		error = 'interrupted by a restart; check Tern before launching again' where status = 'launching'`)
+	if err != nil {
+		return applies, 0, err
 	}
-	return nil
+	return applies, tag.RowsAffected(), nil
 }
 
 // ClaimForApply moves a proposed or failed item to applying. ok is false when it was in another state: the tap is a
 // duplicate and the caller does nothing.
-func (s *Store) ClaimForApply(ctx context.Context, id int64) (p Proposal, ok bool, err error) {
-	p, err = scanProposal(s.pool.QueryRow(ctx, `update proposals set status = 'applying', updated_at = now()
-		where id = $1 and status in ('proposed','failed') returning `+proposalCols, id))
-	if errors.Is(err, ErrNotFound) {
-		return Proposal{}, false, nil
-	}
-	return p, err == nil, err
+func (s *Store) ClaimForApply(ctx context.Context, id int64) (Proposal, bool, error) {
+	return found(scanProposal(s.pool.QueryRow(ctx, `update proposals set status = 'applying', updated_at = now()
+		where id = $1 and status in ('proposed','failed') returning `+proposalCols, id)))
 }
 
 // CloseItem closes a proposed or failed item with no Todoist write (Keep, Still blocked, Skip, list done). An empty
 // outcome is stored as NULL. ok is false when the item was in another state: the tap is a duplicate.
-func (s *Store) CloseItem(ctx context.Context, id int64, outcome string) (p Proposal, ok bool, err error) {
-	p, err = scanProposal(s.pool.QueryRow(ctx, `update proposals set status = 'applied', outcome = $2, updated_at = now()
-		where id = $1 and status in ('proposed','failed') returning `+proposalCols, id, nullText(outcome)))
-	if errors.Is(err, ErrNotFound) {
-		return Proposal{}, false, nil
-	}
-	return p, err == nil, err
+func (s *Store) CloseItem(ctx context.Context, id int64, outcome string) (Proposal, bool, error) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return found(scanProposal(s.pool.QueryRow(ctx, `update proposals set status = 'applied', outcome = $2, updated_at = now()
+		where id = $1 and status in ('proposed','failed') returning `+proposalCols, id, nullText(outcome))))
 }
 
 // FinishApply ends an apply: status is applied or failed (or another terminal status), outcome may be empty.
 // The row must be applying. A failure on an item whose review has since closed is stored as superseded, because
 // nobody can retry it.
 func (s *Store) FinishApply(ctx context.Context, id int64, status, outcome string) error {
-	tag, err := s.pool.Exec(ctx, `update proposals set outcome = $3, updated_at = now(),
-		status = case when $2::text = 'failed' and exists (select 1 from reviews r where r.id = review_id and r.ended_at is not null)
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `update proposals p set outcome = $3, updated_at = now(),
+		status = case when $2::text = 'failed' and exists (select 1 from reviews r where r.id = p.review_id and r.ended_at is not null)
 			then 'superseded' else $2::text end
-		where id = $1 and status = 'applying'`, id, status, nullText(outcome))
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+		where p.id = $1 and p.status = 'applying'`, id, status, nullText(outcome))
 }
 
 // MarkStale marks an in-flight item stale and inserts a new proposed row for the changed task with the same review,
 // kind, task, raw content, task_added_at and Discord message. The new row carries newTaskContent, newProposal and problem. The
 // review's discuss pointer and the item's turns move to the new row. It returns the new row.
 func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTaskContent string, newProposal json.RawMessage, problem string) (Proposal, error) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Proposal{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	old, err := scanProposal(tx.QueryRow(ctx, `update proposals set status = 'stale', updated_at = now()
-		where id = $1 and status in ('proposed','applying','failed') returning `+proposalCols, id))
+		where id = $1 and status in `+openStatuses+` returning `+proposalCols, id))
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -496,41 +537,35 @@ func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTask
 	if _, err := tx.Exec(ctx, `update turns set proposal_id = $2 where proposal_id = $1`, id, np.ID); err != nil {
 		return Proposal{}, err
 	}
-	return np, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return Proposal{}, err
+	}
+	return np, nil
 }
 
 // MarkGone marks an in-flight item gone (task completed, deleted, or 404).
 func (s *Store) MarkGone(ctx context.Context, id int64) error {
-	tag, err := s.pool.Exec(ctx, `update proposals set status = 'gone', updated_at = now()
-		where id = $1 and status in ('proposed','applying','failed')`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `update proposals set status = 'gone', updated_at = now()
+		where id = $1 and status in `+openStatuses, id)
 }
 
 // OpenItemCount counts items still awaiting Alex: proposed, applying, or failed.
 func (s *Store) OpenItemCount(ctx context.Context, reviewID int64) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `select count(*) from proposals
-		where review_id = $1 and status in ('proposed','applying','failed')`, reviewID).Scan(&n)
+		where review_id = $1 and status in `+openStatuses, reviewID).Scan(&n)
 	return n, err
 }
 
 // OldestOpenItem returns the open item whose task was added first (else created first); ok is false when none is open.
-func (s *Store) OldestOpenItem(ctx context.Context, reviewID int64) (p Proposal, ok bool, err error) {
-	p, err = scanProposal(s.pool.QueryRow(ctx, `select `+proposalCols+` from proposals
-		where review_id = $1 and status in ('proposed','applying','failed') order by coalesce(task_added_at, created_at), id limit 1`, reviewID))
-	if errors.Is(err, ErrNotFound) {
-		return Proposal{}, false, nil
-	}
-	return p, err == nil, err
+func (s *Store) OldestOpenItem(ctx context.Context, reviewID int64) (Proposal, bool, error) {
+	return found(scanProposal(s.pool.QueryRow(ctx, `select `+proposalCols+` from proposals
+		where review_id = $1 and status in `+openStatuses+` order by coalesce(task_added_at, created_at), id limit 1`, reviewID)))
 }
 
-// OutcomeCounts counts applied items by outcome (noted, filed, someday, deleted, done_now, kept, rescheduled, next_set; captures belong to no review and are not counted).
+// OutcomeCounts counts applied items by outcome (see the Outcome constants; captures belong to no review and are not counted).
 func (s *Store) OutcomeCounts(ctx context.Context, reviewID int64) (map[string]int, error) {
 	rows, err := s.pool.Query(ctx, `select outcome, count(*) from proposals
 		where review_id = $1 and status = 'applied' and outcome is not null group by outcome`, reviewID)
@@ -555,6 +590,8 @@ func (s *Store) OutcomeCounts(ctx context.Context, reviewID int64) (map[string]i
 // RecordApplyStep appends a step to the proposal's list; ProposalID, Step and Status are required, Seq is assigned.
 // Allocation runs under a row lock on the proposal, so concurrent writers get distinct seq values.
 func (s *Store) RecordApplyStep(ctx context.Context, st ApplyStep) (ApplyStep, error) {
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ApplyStep{}, err
@@ -574,7 +611,10 @@ func (s *Store) RecordApplyStep(ctx context.Context, st ApplyStep) (ApplyStep, e
 	if err != nil {
 		return ApplyStep{}, err
 	}
-	return st, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return ApplyStep{}, err
+	}
+	return st, nil
 }
 
 // ApplySteps returns the steps of a proposal in order.
@@ -660,31 +700,22 @@ func (s *Store) GetLaunch(ctx context.Context, id int64) (Launch, error) {
 }
 
 // ClaimLaunch moves a pending or failed launch to launching. ok is false for a duplicate tap.
-func (s *Store) ClaimLaunch(ctx context.Context, id int64) (l Launch, ok bool, err error) {
-	l, err = scanLaunch(s.pool.QueryRow(ctx, `update plan_launches set status = 'launching', error = null
-		where id = $1 and status in ('pending','failed') returning `+launchCols, id))
-	if errors.Is(err, ErrNotFound) {
-		return Launch{}, false, nil
-	}
-	return l, err == nil, err
+func (s *Store) ClaimLaunch(ctx context.Context, id int64) (Launch, bool, error) {
+	return found(scanLaunch(s.pool.QueryRow(ctx, `update plan_launches set status = 'launching', error = null
+		where id = $1 and status in ('pending','failed') returning `+launchCols, id)))
 }
 
 // FinishLaunch ends a launching launch with status launched or failed. Empty errMsg / ternSession and tab 0 store NULL.
 func (s *Store) FinishLaunch(ctx context.Context, id int64, status, errMsg, ternSession string, tabNumber int) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
 	var tab any
 	if tabNumber != 0 {
 		tab = tabNumber
 	}
-	tag, err := s.pool.Exec(ctx, `update plan_launches set status = $2, error = $3, tern_session = $4, tern_tab_number = $5,
+	return s.execOne(ctx, `update plan_launches set status = $2, error = $3, tern_session = $4, tern_tab_number = $5,
 		launched_at = case when $2 = 'launched' then now() else launched_at end
 		where id = $1 and status = 'launching'`, id, status, nullText(errMsg), nullText(ternSession), tab)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // SetLaunchDir changes the directory of a launch that has not launched yet.
@@ -698,12 +729,5 @@ func (s *Store) SetLaunchMessage(ctx context.Context, id int64, messageID string
 }
 
 func (s *Store) setLaunch(ctx context.Context, id int64, set, cond string, args ...any) error {
-	tag, err := s.pool.Exec(ctx, `update plan_launches set `+set+` where id = $1`+cond, append([]any{id}, args...)...)
-	if err != nil {
-		return fmt.Errorf("update launch %d: %w", id, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.execOne(ctx, `update plan_launches set `+set+` where id = $1`+cond, append([]any{id}, args...)...)
 }

@@ -87,7 +87,7 @@ func TestSchedulesRunInTheConfiguredZone(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			daily, nudge := s.Next(JobDaily, c.from), s.Next(JobNudge, c.from)
+			daily, nudge := s.next(JobDaily, c.from), s.next(JobNudge, c.from)
 			if !daily.Equal(c.daily) || !nudge.Equal(c.nudge) {
 				t.Fatalf("next = %s, %s; want %s, %s", daily.UTC(), nudge.UTC(), c.daily, c.nudge)
 			}
@@ -115,7 +115,7 @@ func TestWeeklyRunsSundayEveningInTheConfiguredZone(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := s.Next(JobWeekly, c.from); !got.Equal(c.want) {
+			if got := s.next(JobWeekly, c.from); !got.Equal(c.want) {
 				t.Fatalf("next = %s, want %s", got.UTC(), c.want)
 			}
 		})
@@ -134,6 +134,10 @@ type fakeReviews struct {
 	sayErr error
 	// openErr fails OpenReview when set.
 	openErr error
+	// phases is what PhaseCount returns; 7 when zero.
+	phases int
+	// warmBlocks makes WarmProposer wait for its context to end.
+	warmBlocks bool
 	// gone closes the open review as superseded and reports none, like a review whose Discord thread was deleted.
 	gone bool
 }
@@ -176,7 +180,18 @@ func (f *fakeReviews) Supersede(ctx context.Context, id int64) error {
 
 func (f *fakeReviews) WarmProposer(ctx context.Context) error {
 	f.record("warm")
+	if f.warmBlocks {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return nil
+}
+
+func (f *fakeReviews) PhaseCount(string) int {
+	if f.phases != 0 {
+		return f.phases
+	}
+	return 7
 }
 
 func (f *fakeReviews) Remind(threadID, text string) error {
@@ -726,4 +741,47 @@ func TestWarmLoopStopsWithContext(t *testing.T) {
 		t.Fatal("warm loop kept running after ctx was cancelled")
 	}
 	s.Stop()
+}
+
+func TestPesterUsesPhaseCount(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	r := f.openReview(store.KindWeekly)
+	if err := f.st.SetReviewPhase(ctx, r.ID, 3); err != nil {
+		t.Fatal(err)
+	}
+	f.rv.phases = 5
+	if err := f.s.Nudge(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, f.rv.said[0], "phase 3 of 5")
+}
+
+func TestStopCancelsABlockedWarmUp(t *testing.T) {
+	f := newFixture(t, func(c *Config) {
+		slot := time.Date(2026, 11, 30, 7, 30, 0, 0, c.Location)
+		c.Now = func() time.Time { return slot.Add(-time.Minute) }
+	})
+	f.rv.warmBlocks = true
+	f.s.Start(context.Background(), f.rv)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.rv.mu.Lock()
+		warmed := slices.Contains(f.rv.calls, "warm")
+		f.rv.mu.Unlock()
+		if warmed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("warm-up never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() { f.s.Stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return while the warm-up was blocked")
+	}
 }

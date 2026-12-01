@@ -300,36 +300,37 @@ func TestLaunchAfterTernNewNeverFails(t *testing.T) {
 	}
 }
 
-func TestLaunchSessionRace(t *testing.T) {
+func TestLaunchWaitsForLaunchLock(t *testing.T) {
 	root := realTemp(t)
 	mkdirs(t, root, "proj")
-	l := newLauncher(t, nil, root)
-	var news [][]string
-	lsCalls := 0
-	l.Tern = ternFunc(func(args ...string) ([]byte, error) {
-		switch args[0] {
-		case "ls":
-			lsCalls++
-			if lsCalls == 1 {
-				return []byte(`{"sessions":[]}`), nil // before the other launch created it
-			}
-			return []byte(lsOne), nil
-		case "new":
-			news = append(news, args)
-			if args[1] == "session" {
-				return nil, errors.New("session exists")
-			}
-			return []byte(`{"session":1,"tab":9,"block":10}`), nil
-		}
-		return nil, nil
-	})
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
-	res, err := l.Launch(context.Background(), bytes.NewReader(req))
-	if err != nil || res.TabNumber != 2 {
-		t.Fatalf("res %+v err %v", res, err)
+	tern := &fakeTern{sessions: lsOne, newOut: `{"session":1,"tab":9,"block":10}`}
+	l := newLauncher(t, tern, root)
+	if err := os.MkdirAll(l.StateDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if len(news) != 2 || news[0][1] != "session" || news[1][1] != "tab" {
-		t.Fatalf("new calls %v", news)
+	unlock, err := lockLaunch(filepath.Join(l.StateDir, "launch.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.Launch(context.Background(), bytes.NewReader(req))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("launch finished while the lock was held: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("launch did not finish after the lock was released")
 	}
 }
 
@@ -414,5 +415,24 @@ func TestLaunchTernFailureRemovesPrompt(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(l.StateDir, "prompts"))
 	if len(entries) != 0 {
 		t.Fatalf("leftover prompt files: %v", entries)
+	}
+}
+
+// A failed rename must not leave the temp file behind: the state directory is listed by prune and sessions.
+func TestWriteFileRenameFailureRemovesTemp(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "state.json")
+	if err := os.MkdirAll(filepath.Join(target, "busy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(target, []byte("{}"), false); err == nil {
+		t.Fatal("rename over a non-empty directory succeeded")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "state.json" {
+		t.Errorf("dir holds %v, want only state.json", entries)
 	}
 }

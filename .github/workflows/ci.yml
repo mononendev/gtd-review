@@ -24,15 +24,13 @@ jobs:
       - name: Start Postgres
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 gcc >/dev/null
           sudo pg_ctlcluster 16 main status >/dev/null || sudo pg_ctlcluster 16 main start
           sudo -u postgres psql -q -c "ALTER USER postgres PASSWORD 'postgres'" -c "CREATE DATABASE gtd_review"
       - name: Vet
         run: go vet ./...
       - name: Test
-        # The race detector needs cgo, and so a C compiler; the homelab runners don't all have one.
-        run: |
-          if command -v gcc >/dev/null; then CGO_ENABLED=1 go test -race ./...; else go test ./...; fi
+        run: CGO_ENABLED=1 go test -race ./...
 
   version:
     runs-on: [homelab]

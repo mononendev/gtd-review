@@ -187,7 +187,7 @@ func (s *service) dry() bool { return s.Mode != config.WriteLive }
 
 // finish ends the claimed apply.
 func (s *service) finish(ctx context.Context, p store.Proposal, status, outcome string) error {
-	return s.Store.FinishApply(context.WithoutCancel(ctx), p.ID, status, outcome)
+	return s.Store.FinishApply(ctx, p.ID, status, outcome)
 }
 
 func (s *service) refused(ctx context.Context, p store.Proposal, steps []StepResult, problem string) (Result, error) {
@@ -204,9 +204,9 @@ func (s *service) failed(ctx context.Context, p store.Proposal, steps []StepResu
 	return Result{Status: StatusFailed, Steps: steps, DryRun: s.dry()}, nil
 }
 
-// record persists a step. It ignores cancellation of ctx: what already happened in Todoist must be stored.
+// record persists a step.
 func (s *service) record(ctx context.Context, p store.Proposal, name, status, errText, fp, detail string) error {
-	_, err := s.Store.RecordApplyStep(context.WithoutCancel(ctx), store.ApplyStep{
+	_, err := s.Store.RecordApplyStep(ctx, store.ApplyStep{
 		ProposalID: p.ID, Step: name, Status: status, Error: errText, TaskFingerprintAfter: fp, Detail: detail,
 	})
 	return err
@@ -273,7 +273,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 		if chosen {
 			return s.refused(ctx, p, nil, "the chosen task is gone")
 		}
-		if err := s.Store.MarkGone(context.WithoutCancel(ctx), p.ID); err != nil {
+		if err := s.Store.MarkGone(ctx, p.ID); err != nil {
 			return Result{}, err
 		}
 		return Result{Status: StatusGone, DryRun: s.dry()}, nil

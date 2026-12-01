@@ -53,6 +53,11 @@ func phasesOf(reviewKind string) []phase {
 	return ps
 }
 
+// PhaseCount returns the number of phases of a review kind.
+func (b *Bot) PhaseCount(kind string) int {
+	return len(phasesOf(kind))
+}
+
 func (b *Bot) setPosting(reviewID int64, on bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

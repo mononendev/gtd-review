@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"io/fs"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +30,27 @@ func TestMigrateIdempotent(t *testing.T) {
 	}
 	if n != len(files) {
 		t.Errorf("schema_migrations rows = %d, want %d", n, len(files))
+	}
+}
+
+func TestMigrationVersionsUnique(t *testing.T) {
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, f := range files {
+		version, _, ok := strings.Cut(f, "_")
+		if !ok {
+			t.Fatalf("migration %s has no NNNN_ prefix", f)
+		}
+		if _, err := strconv.Atoi(version); err != nil {
+			t.Fatalf("migration %s: prefix %q is not a number", f, version)
+		}
+		if other, dup := seen[version]; dup {
+			t.Errorf("migrations %s and %s share version %s", other, f, version)
+		}
+		seen[version] = f
 	}
 }
 

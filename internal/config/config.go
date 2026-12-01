@@ -45,20 +45,30 @@ const (
 	EnvProposerFallback  = "GTD_REVIEW_PROPOSER_FALLBACK"
 )
 
-// Per-command required variables. An empty value counts as missing.
+// Needs says what a command requires. An empty value counts as missing.
+type Needs struct {
+	// Vars are required outright.
+	Vars []string
+	// Proposer requires what the chosen proposer needs: the Anthropic key for claude; the base URL and model for
+	// local, plus the Anthropic key when the fallback is claude.
+	Proposer bool
+	// Discord requires the Discord user ID and, in thread mode (the default), the channel ID.
+	Discord bool
+	// PlanSessions requires the agents SSH address, user, key and known_hosts paths, the plan prompt path and the
+	// Tern web URL. They have no defaults: the chart sets them.
+	PlanSessions bool
+}
+
+// Per-command needs.
 var (
-	// ServeRequired: every secret, the Discord user ID and the database. The proposer decides its own variables: the
-	// Anthropic key for claude, the base URL and model for local. In thread mode (the default) the channel ID
-	// is required too: load adds it for any command that requires the Discord user ID.
-	ServeRequired = []string{EnvDB, EnvTodoistToken, EnvProposer, EnvDiscordToken, EnvDiscordUserID, EnvVaultPath}
-	// ReviewRequired: what `review --dry-run --stdout` reads (no Discord, no database). The proposer decides its own
-	// variables, as in ServeRequired.
-	ReviewRequired = []string{EnvTodoistToken, EnvProposer, EnvVaultPath}
-	// EvalRequired: what `eval` reads (no Discord, no database). The proposer decides its own variables, as in
-	// ServeRequired.
-	EvalRequired = []string{EnvTodoistToken, EnvVaultPath, EnvProposer}
-	// MigrateRequired: the database only.
-	MigrateRequired = []string{EnvDB}
+	// ServeNeeds: every secret, the Discord user ID, the database, the proposer's variables and plan sessions.
+	ServeNeeds = Needs{Vars: []string{EnvDB, EnvTodoistToken, EnvDiscordToken}, Proposer: true, Discord: true, PlanSessions: true}
+	// ReviewNeeds: what `review --dry-run --stdout` reads (no Discord, no database).
+	ReviewNeeds = Needs{Vars: []string{EnvTodoistToken}, Proposer: true}
+	// EvalNeeds: what `eval` reads (no Discord, no database).
+	EvalNeeds = ReviewNeeds
+	// MigrateNeeds: the database only.
+	MigrateNeeds = Needs{Vars: []string{EnvDB}}
 )
 
 // WriteMode says whether apply steps change Todoist and the vault.
@@ -129,20 +139,20 @@ type Config struct {
 func (c Config) Location() (*time.Location, error) { return time.LoadLocation(c.TZ) }
 
 // Load reads the process environment, applies defaults, and fails with one error that names every missing
-// variable in required, or the first invalid value.
-func Load(required ...string) (Config, error) { return load(os.Getenv, required) }
+// variable in n, or the first invalid value.
+func Load(n Needs) (Config, error) { return load(os.Getenv, n) }
 
 // LoadWithOverrides is Load where a key in overrides replaces the process environment value of that name.
-func LoadWithOverrides(overrides map[string]string, required ...string) (Config, error) {
+func LoadWithOverrides(overrides map[string]string, n Needs) (Config, error) {
 	return load(func(k string) string {
 		if v, ok := overrides[k]; ok {
 			return v
 		}
 		return os.Getenv(k)
-	}, required)
+	}, n)
 }
 
-func load(getenv func(string) string, required []string) (Config, error) {
+func load(getenv func(string) string, n Needs) (Config, error) {
 	get := func(k, def string) string {
 		if v := getenv(k); v != "" {
 			return v
@@ -165,12 +175,12 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		WeeklySchedule:    get(EnvWeeklySchedule, "0 19 * * 0"),
 		TZ:                get(EnvTZ, "America/New_York"),
 		WriteMode:         WriteMode(get(EnvWriteMode, string(WriteDryRun))),
-		AgentsSSHAddr:     get(EnvAgentsSSHAddr, "agents.example.internal:22"),
-		AgentsSSHUser:     get(EnvAgentsSSHUser, "agent"),
-		AgentsSSHKeyPath:  get(EnvAgentsSSHKeyPath, "/etc/gtd-review/ssh/agents-ssh-key"),
-		AgentsKnownHosts:  get(EnvAgentsKnownHosts, "/etc/gtd-review/ssh/agents-known-hosts"),
-		PlanPromptPath:    get(EnvPlanPromptPath, "/etc/gtd-review/prompt/plan-prompt.md"),
-		TernWebURL:        get(EnvTernWebURL, "https://tern.example.com"),
+		AgentsSSHAddr:     getenv(EnvAgentsSSHAddr),
+		AgentsSSHUser:     getenv(EnvAgentsSSHUser),
+		AgentsSSHKeyPath:  getenv(EnvAgentsSSHKeyPath),
+		AgentsKnownHosts:  getenv(EnvAgentsKnownHosts),
+		PlanPromptPath:    getenv(EnvPlanPromptPath),
+		TernWebURL:        getenv(EnvTernWebURL),
 		Proposer:          ProposerKind(get(EnvProposer, string(ProposerClaude))),
 		LocalBaseURL:      strings.TrimRight(getenv(EnvLocalBaseURL), "/"),
 		LocalModel:        getenv(EnvLocalModel),
@@ -202,25 +212,31 @@ func load(getenv func(string) string, required []string) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvProposerFallback, FallbackNone, FallbackClaude, c.ProposerFallback)
 	}
-	var missing []string
-	names := required
-	if slices.Contains(required, EnvProposer) {
+	names := slices.Clone(n.Vars)
+	if n.Proposer {
 		if c.Proposer == ProposerLocal {
-			names = append(slices.Clone(required), EnvLocalBaseURL, EnvLocalModel)
+			names = append(names, EnvLocalBaseURL, EnvLocalModel)
 			if c.ProposerFallback == FallbackClaude {
 				names = append(names, EnvAnthropicAPIKey)
 			}
 		} else {
-			names = append(slices.Clone(required), EnvAnthropicAPIKey)
+			names = append(names, EnvAnthropicAPIKey)
 		}
 	}
+	if n.Discord {
+		names = append(names, EnvDiscordUserID)
+		if c.DiscordMode == DiscordThread {
+			names = append(names, EnvDiscordChannelID)
+		}
+	}
+	if n.PlanSessions {
+		names = append(names, EnvAgentsSSHAddr, EnvAgentsSSHUser, EnvAgentsSSHKeyPath, EnvAgentsKnownHosts, EnvPlanPromptPath, EnvTernWebURL)
+	}
+	var missing []string
 	for _, name := range names {
 		if values[name] == "" {
 			missing = append(missing, name)
 		}
-	}
-	if c.DiscordMode == DiscordThread && slices.Contains(required, EnvDiscordUserID) && c.DiscordChannelID == "" {
-		missing = append(missing, EnvDiscordChannelID)
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
@@ -254,11 +270,19 @@ func load(getenv func(string) string, required []string) (Config, error) {
 	if c.LocalBaseURL != "" {
 		u, err := url.Parse(c.LocalBaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return Config{}, fmt.Errorf("%s must be an http(s) URL, got %q", EnvLocalBaseURL, getenv(EnvLocalBaseURL))
+			return Config{}, fmt.Errorf("%s must be an http(s) URL, got %q", EnvLocalBaseURL, echoURL(getenv(EnvLocalBaseURL)))
 		}
 	}
 	if _, err := c.Location(); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", EnvTZ, err)
 	}
 	return c, nil
+}
+
+// echoURL returns raw for an error message, or a placeholder when it may carry credentials.
+func echoURL(raw string) string {
+	if strings.Contains(raw, "@") {
+		return "<redacted: contains credentials>"
+	}
+	return raw
 }

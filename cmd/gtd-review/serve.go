@@ -1,8 +1,7 @@
 package main
 
 import (
-	"os/signal"
-	"syscall"
+	"log/slog"
 
 	"github.com/spf13/cobra"
 
@@ -24,7 +23,7 @@ func serveCmd() *cobra.Command {
 		Short: "Run the Discord bot and the scheduler",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load(config.ServeRequired...)
+			cfg, err := config.Load(config.ServeNeeds)
 			if err != nil {
 				return err
 			}
@@ -32,8 +31,7 @@ func serveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
+			ctx := cmd.Context()
 			pool, err := db.Open(ctx, cfg.DB)
 			if err != nil {
 				return err
@@ -47,6 +45,13 @@ func serveCmd() *cobra.Command {
 				return err
 			}
 			st := store.New(pool)
+			applies, launches, err := st.FailInterrupted(ctx)
+			if err != nil {
+				return err
+			}
+			if applies > 0 || launches > 0 {
+				slog.Info("serve: ended work a restart interrupted", "applies", applies, "launches", launches)
+			}
 			todo := todoist.New(cfg.TodoistToken)
 			// Plan sessions: a bad key, known_hosts file or prompt template fails here, not at the first launch.
 			planner, err := plansession.NewClient(plansession.Config{

@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -414,8 +415,8 @@ func TestPlanRetryOnlyForRetryableErrors(t *testing.T) {
 	}{
 		{"remote", &plansession.RemoteError{Command: "launch", ExitCode: 1, Stderr: "tern: no daemon"}, false},
 		{"launcher refusal", &plansession.RemoteError{Command: "launch", ExitCode: 2, Stderr: "dir not allowed"}, false},
-		{"dropped", &ssh.ExitMissingError{}, true},
-		{"dial", &net.OpError{Op: "dial", Err: errors.New("no route")}, true},
+		{"dropped after send", &ssh.ExitMissingError{}, false},
+		{"not sent", fmt.Errorf("%w: dial: %w", plansession.ErrNotSent, &net.OpError{Op: "dial", Err: errors.New("no route")}), true},
 		{"too large", plansession.ErrRequestTooLarge, false},
 		{"other", errors.New("template exploded"), false},
 	}
@@ -601,7 +602,7 @@ func TestPlanLaunchListDirsDialErrorIsRetryable(t *testing.T) {
 	p := e.proposals(e.start().ID)[0]
 	msgID, id := e.tapPlan(p)
 	e.pl.mu.Lock()
-	e.pl.listErr = &net.OpError{Op: "dial", Err: errors.New("no route")}
+	e.pl.listErr = fmt.Errorf("%w: dial: %w", plansession.ErrNotSent, &net.OpError{Op: "dial", Err: errors.New("no route")})
 	e.pl.mu.Unlock()
 	e.launchTap(msgID, customID(verbPlanLaunch, id))
 	retry := findButton(e.dc.msg(msgID).Comps, verbPlanRetry+":")

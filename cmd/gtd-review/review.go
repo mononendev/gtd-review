@@ -27,7 +27,7 @@ func reviewCmd() *cobra.Command {
 			if !dryRun || !stdout {
 				return errors.New("review: only --dry-run --stdout is supported")
 			}
-			cfg, err := config.Load(config.ReviewRequired...)
+			cfg, err := config.Load(config.ReviewNeeds)
 			if err != nil {
 				return err
 			}

@@ -92,6 +92,10 @@ func serve(nc net.Conn, cfg *ssh.ServerConfig, h execHandler) {
 				out, errs, code := h(p.Cmd, in)
 				io.WriteString(ch, out)
 				io.WriteString(ch.Stderr(), errs)
+				if code < 0 { // drop the channel without an exit status
+					ch.Close()
+					return
+				}
 				ch.SendRequest("exit-status", false, ssh.Marshal(struct{ C uint32 }{uint32(code)}))
 				ch.Close()
 				return
@@ -268,5 +272,47 @@ func TestNewClientErrors(t *testing.T) {
 	bad.KnownHostsPath = filepath.Join(t.TempDir(), "none")
 	if _, err := NewClient(bad); err == nil {
 		t.Fatal("want known_hosts error")
+	}
+}
+
+func TestDialFailureIsNotSent(t *testing.T) {
+	cfg, _ := setup(t, func(string, []byte) (string, string, int) { return "[]", "", 0 })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close() // nothing listens here now
+	cfg.Addr = addr
+	c, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListDirs(context.Background()); !errors.Is(err, ErrNotSent) {
+		t.Fatalf("err = %v, want ErrNotSent", err)
+	}
+}
+
+func TestDroppedChannelAfterSendIsNotErrNotSent(t *testing.T) {
+	cfg, _ := setup(t, func(string, []byte) (string, string, int) { return "", "", -1 })
+	c, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Launch(context.Background(), LaunchRequest{Dir: "/a", Prompt: "p"})
+	if err == nil || errors.Is(err, ErrNotSent) {
+		t.Fatalf("err = %v, want a non-ErrNotSent error", err)
+	}
+}
+
+func TestOutputOverLimitFails(t *testing.T) {
+	cfg, _ := setup(t, func(string, []byte) (string, string, int) { return strings.Repeat("x", 2<<20), "", 0 })
+	c, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.ListDirs(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "output larger than") {
+		t.Fatalf("err = %v", err)
 	}
 }

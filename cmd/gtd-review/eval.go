@@ -83,7 +83,7 @@ func evalCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg, err := config.LoadWithOverrides(map[string]string{config.EnvProposer: proposerName}, config.EvalRequired...)
+			cfg, err := config.LoadWithOverrides(map[string]string{config.EnvProposer: proposerName}, config.EvalNeeds)
 			if err != nil {
 				return err
 			}
@@ -119,8 +119,8 @@ func evalCmd() *cobra.Command {
 	cmd.Flags().StringVar(&itemsPath, "items", "", "items file (JSON)")
 	cmd.Flags().StringVar(&proposerName, "proposer", "", "proposer to run: claude or local")
 	cmd.Flags().StringVar(&outPath, "out", "", "write one JSON line per item to this file")
-	cmd.MarkFlagRequired("items")
-	cmd.MarkFlagRequired("proposer")
+	cobra.CheckErr(cmd.MarkFlagRequired("items"))
+	cobra.CheckErr(cmd.MarkFlagRequired("proposer"))
 	return cmd
 }
 

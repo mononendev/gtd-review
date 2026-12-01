@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/mononendev/gtd-review/internal/apply"
 	"github.com/mononendev/gtd-review/internal/plansession"
@@ -317,13 +314,11 @@ func (b *Bot) onAutocomplete(i *discordgo.Interaction) {
 	}
 }
 
-// retryable reports whether a launch failure is worth a Retry button: the connection to the VM failed or dropped.
-// An error the launcher itself reported (RemoteError: a refused dir, a bad request, a tern failure), a template or
-// size error and a database error are not: repeating the same launch gives the same answer.
+// retryable reports whether a launch failure is worth a Retry button: the command never reached the VM. Anything
+// that may have run there (a launcher error, a dropped connection) could open a second tab, and a template, size or
+// database error repeats itself.
 func retryable(err error) bool {
-	var op *net.OpError
-	var missing *ssh.ExitMissingError
-	return errors.As(err, &op) || errors.As(err, &missing) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+	return errors.Is(err, plansession.ErrNotSent)
 }
 
 // runLaunch runs a claimed launch and hands the text and buttons that replace the launch message to show. The
@@ -415,12 +410,11 @@ func (b *Bot) launchedText(dir, session string, tab int) string {
 // launchFailed stores the failure and builds the failure message; only retryable errors get a Retry button.
 func (b *Bot) launchFailed(ctx context.Context, l store.Launch, err error) (string, []discordgo.MessageComponent) {
 	b.log.Error("bot: plan launch", "launch_id", l.ID, "err", err)
-	bg := context.WithoutCancel(ctx)
-	if ferr := b.st.FinishLaunch(bg, l.ID, store.LaunchFailed, err.Error(), "", 0); ferr != nil {
+	if ferr := b.st.FinishLaunch(ctx, l.ID, store.LaunchFailed, err.Error(), "", 0); ferr != nil {
 		b.log.Error("bot: finish launch", "launch_id", l.ID, "err", ferr)
 	}
 	if l.ProposalID != nil {
-		b.recordStep(bg, *l.ProposalID, stepLaunch, store.StepFailed, err.Error())
+		b.recordStep(ctx, *l.ProposalID, stepLaunch, store.StepFailed, err.Error())
 	}
 	text := "🧭 launch failed: " + truncate(oneLine(err.Error()), 500)
 	if retryable(err) {

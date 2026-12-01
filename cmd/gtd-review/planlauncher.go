@@ -42,6 +42,6 @@ func planLauncherCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&roots, "root", nil, "allowed root directory (repeatable)")
-	_ = cmd.MarkFlagRequired("root")
+	cobra.CheckErr(cmd.MarkFlagRequired("root"))
 	return cmd
 }

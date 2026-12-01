@@ -136,12 +136,11 @@ func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal,
 func (b *Bot) restaleInbox(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 	fp := todoist.Fingerprint(*res.Task)
 	raw, problem := b.reproposal(ctx, old.Kind, *res.Task)
-	// The write must complete even when the bot is shutting down, or the row stays applying.
-	bg := context.WithoutCancel(ctx)
-	np, err := b.st.MarkStale(bg, old.ID, fp, res.Task.Content, raw, problem)
+	np, err := b.st.MarkStale(ctx, old.ID, fp, res.Task.Content, raw, problem)
 	if err != nil {
 		return fmt.Errorf("mark stale: %w", err)
 	}
+	bg := context.WithoutCancel(ctx) // the new row must get its turns even at shutdown
 	if turns, terr := b.st.Turns(bg, np.ID); terr != nil {
 		b.log.Warn("bot: read turns", "proposal_id", np.ID, "err", terr)
 	} else if len(turns) > 0 && len(raw) > 0 {

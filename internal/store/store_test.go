@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -640,28 +645,185 @@ func TestWeeklyReviewPhase7(t *testing.T) {
 	if err != nil || got.Kind != store.KindWeekly || got.Phase != 7 {
 		t.Fatalf("review = %+v, %v", got, err)
 	}
-	if err := s.SetReviewPhase(ctx, r.ID, 8); err == nil {
-		t.Error("phase 8 accepted")
+}
+
+// The database keeps only phase >= 1; the bot owns the upper bound.
+func TestSetReviewPhaseBeyondOldRange(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindWeekly)
+	if err := s.SetReviewPhase(ctx, r.ID, 8); err != nil {
+		t.Fatalf("phase 8: %v", err)
 	}
+	if got, _ := s.GetReview(ctx, r.ID); got.Phase != 8 {
+		t.Errorf("phase = %d, want 8", got.Phase)
+	}
+	if err := s.SetReviewPhase(ctx, r.ID, 0); err == nil {
+		t.Error("phase 0 accepted")
+	}
+}
+
+func TestFinishApplyWithCancelledContext(t *testing.T) {
+	s := newStore(t)
+	r := mustReview(t, s, store.KindDaily)
+	p := mustProposal(t, s, r.ID, "a")
+	if _, ok, _ := s.ClaimForApply(context.Background(), p.ID); !ok {
+		t.Fatal("claim")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.FinishApply(ctx, p.ID, store.StatusApplied, store.OutcomeKept); err != nil {
+		t.Fatalf("FinishApply with a cancelled context: %v", err)
+	}
+	if got, _ := s.GetProposal(context.Background(), p.ID); got.Status != store.StatusApplied || got.Outcome != store.OutcomeKept {
+		t.Errorf("row = %q/%q, want applied/kept", got.Status, got.Outcome)
+	}
+}
+
+func TestFinishApplyFailedCapture(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	p := mustCapture(t, s, "m1")
+	if _, ok, _ := s.ClaimForApply(ctx, p.ID); !ok {
+		t.Fatal("claim")
+	}
+	if err := s.FinishApply(ctx, p.ID, store.StatusFailed, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetProposal(ctx, p.ID); got.Status != store.StatusFailed {
+		t.Errorf("failed capture = %q, want failed (no review can close under it)", got.Status)
+	}
+}
+
+func TestFailInterrupted(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindDaily)
+	applying := mustProposal(t, s, r.ID, "a")
+	proposed := mustProposal(t, s, r.ID, "b")
+	if _, ok, _ := s.ClaimForApply(ctx, applying.ID); !ok {
+		t.Fatal("claim")
+	}
+	launching, err := s.InsertLaunch(ctx, store.Launch{Request: "x", Dir: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.InsertLaunch(ctx, store.Launch{Request: "y", Dir: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimLaunch(ctx, launching.ID); !ok {
+		t.Fatal("claim launch")
+	}
+	applies, launches, err := s.FailInterrupted(ctx)
+	if err != nil || applies != 1 || launches != 1 {
+		t.Fatalf("FailInterrupted = %d, %d, %v; want 1, 1, nil", applies, launches, err)
+	}
+	if got, _ := s.GetProposal(ctx, applying.ID); got.Status != store.StatusFailed {
+		t.Errorf("applying row = %q, want failed", got.Status)
+	}
+	if got, _ := s.GetProposal(ctx, proposed.ID); got.Status != store.StatusProposed {
+		t.Errorf("proposed row = %q, want proposed", got.Status)
+	}
+	l, _ := s.GetLaunch(ctx, launching.ID)
+	if l.Status != store.LaunchFailed || l.Error != "interrupted by a restart; check Tern before launching again" {
+		t.Errorf("launching row = %q / %q", l.Status, l.Error)
+	}
+	if got, _ := s.GetLaunch(ctx, pending.ID); got.Status != store.LaunchPending {
+		t.Errorf("pending launch = %q", got.Status)
+	}
+	if a, l, err := s.FailInterrupted(ctx); err != nil || a != 0 || l != 0 {
+		t.Errorf("second call = %d, %d, %v; want 0, 0, nil", a, l, err)
+	}
+}
+
+func TestDropProposal(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindDaily)
+	unposted, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "inbox", RawContent: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DropProposal(ctx, unposted.ID); err != nil {
+		t.Fatalf("drop unposted: %v", err)
+	}
+	if _, err := s.GetProposal(ctx, unposted.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("row still there: %v", err)
+	}
+	posted := mustProposal(t, s, r.ID, "a")
+	if err := s.DropProposal(ctx, posted.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("drop of a posted row = %v, want ErrNotFound", err)
+	}
+}
+
+func TestInsertProposalTaskContentDefaultsToRawContent(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, store.KindDaily)
+	p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "inbox", TodoistTaskID: "t1", RawContent: "buy milk"})
+	if err != nil || p.TaskContent != "buy milk" {
+		t.Errorf("task content = %q, %v; want the raw content", p.TaskContent, err)
+	}
+	p, err = s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "inbox", TodoistTaskID: "t2", RawContent: "raw", TaskContent: "own"})
+	if err != nil || p.TaskContent != "own" {
+		t.Errorf("task content = %q, %v; want own", p.TaskContent, err)
+	}
+	p, err = s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "dead_link", RawContent: "n.md"})
+	if err != nil || p.TaskContent != "" {
+		t.Errorf("task-less row content = %q, %v; want empty", p.TaskContent, err)
+	}
+}
+
+// constValues returns the string value of every constant in store.go whose name starts with prefix.
+func constValues(t *testing.T, prefix string) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "store.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, n := range vs.Names {
+				if !strings.HasPrefix(n.Name, prefix) || i >= len(vs.Values) {
+					continue
+				}
+				v, err := strconv.Unquote(vs.Values[i].(*ast.BasicLit).Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, v)
+			}
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("no constants with prefix %s", prefix)
+	}
+	return out
 }
 
 func TestNewProposalKindsInsert(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	r := mustReview(t, s, store.KindWeekly)
-	for _, kind := range []string{
-		store.ProposalNextMultiple, store.ProposalZombie, store.ProposalSomedayList, store.ProposalSomedayActivate,
-		store.ProposalSomedayStale, store.ProposalWaitingFor, store.ProposalNotesCandidate, store.ProposalBrainDump,
-		store.ProposalLinkEdit, store.ProposalDeadLink, store.ProposalOrphanNote,
-	} {
+	for _, kind := range constValues(t, "Proposal") {
 		for _, task := range []string{"", "t1"} {
+			if kind == store.ProposalCapture && task != "" {
+				continue // a capture has no task (CaptureConstraints)
+			}
 			p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: kind, TodoistTaskID: task, RawContent: "x"})
 			if err != nil || p.Kind != kind || p.TodoistTaskID != task {
 				t.Errorf("kind %s task %q: %+v, %v", kind, task, p, err)
 			}
 		}
 	}
-	for _, outcome := range []string{store.OutcomeLinked, store.OutcomeUnlinked} {
+	for _, outcome := range constValues(t, "Outcome") {
 		p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: store.ProposalDeadLink, RawContent: "n.md"})
 		if err != nil {
 			t.Fatal(err)

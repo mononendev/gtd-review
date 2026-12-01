@@ -41,6 +41,27 @@ func encodeRequest(req LaunchRequest) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// ErrNotSent means the command never reached the VM (dial, handshake or session setup failed), so repeating it is safe.
+var ErrNotSent = errors.New("agents ssh: command not sent")
+
+// maxOutput bounds the stdout and the stderr of a command.
+const maxOutput = 1 << 20
+
+// limitedBuffer collects up to limit bytes; a longer write fails and sets over.
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+	over  bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.limit {
+		b.over = true
+		return 0, io.ErrShortWrite
+	}
+	return b.buf.Write(p)
+}
+
 // RemoteError is a command that ran on the VM and failed.
 type RemoteError struct {
 	Command  string
@@ -141,7 +162,7 @@ func (c *Client) ListDirs(ctx context.Context) ([]string, error) {
 }
 
 // Launch opens a plan tab on the VM; the request travels as stdin JSON, never in the command. A *RemoteError means
-// the launcher refused or failed before opening a tab, so a retry is safe. A nil error with TabNumber 0 means the tab
+// the launcher refused or failed. Only an error that is ErrNotSent is safe to retry. A nil error with TabNumber 0 means the tab
 // runs but its number could not be read: report success and never offer a retry.
 func (c *Client) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, error) {
 	body, err := encodeRequest(req)
@@ -166,14 +187,14 @@ func (c *Client) run(ctx context.Context, command string, stdin []byte) ([]byte,
 	d := net.Dialer{Timeout: DialTimeout}
 	nc, err := d.DialContext(ctx, "tcp", c.addr)
 	if err != nil {
-		return nil, fmt.Errorf("agents ssh dial: %w", err)
+		return nil, fmt.Errorf("%w: dial: %w", ErrNotSent, err)
 	}
 	// ClientConfig.Timeout does not cover the handshake on a conn we dialed; bound it here.
 	_ = nc.SetDeadline(time.Now().Add(DialTimeout))
 	sc, chans, reqs, err := ssh.NewClientConn(nc, c.addr, c.ssh)
 	if err != nil {
 		nc.Close()
-		return nil, fmt.Errorf("agents ssh: %w", err)
+		return nil, fmt.Errorf("%w: handshake: %w", ErrNotSent, err)
 	}
 	_ = nc.SetDeadline(time.Time{})
 	client := ssh.NewClient(sc, chans, reqs)
@@ -183,11 +204,11 @@ func (c *Client) run(ctx context.Context, command string, stdin []byte) ([]byte,
 
 	sess, err := client.NewSession()
 	if err != nil {
-		return nil, fmt.Errorf("agents ssh session: %w", err)
+		return nil, fmt.Errorf("%w: session: %w", ErrNotSent, err)
 	}
 	defer sess.Close()
-	var stdout, stderr bytes.Buffer
-	sess.Stdout, sess.Stderr = &stdout, &stderr
+	stdout, stderr := &limitedBuffer{limit: maxOutput}, &limitedBuffer{limit: maxOutput}
+	sess.Stdout, sess.Stderr = stdout, stderr
 	if stdin != nil {
 		sess.Stdin = bytes.NewReader(stdin)
 	}
@@ -195,11 +216,17 @@ func (c *Client) run(ctx context.Context, command string, stdin []byte) ([]byte,
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if stdout.over || stderr.over {
+			return nil, fmt.Errorf("agents %s: output larger than %d bytes", command, maxOutput)
+		}
 		var ee *ssh.ExitError
 		if errors.As(err, &ee) {
-			return nil, &RemoteError{Command: command, ExitCode: ee.ExitStatus(), Stderr: stderr.String()}
+			return nil, &RemoteError{Command: command, ExitCode: ee.ExitStatus(), Stderr: stderr.buf.String()}
 		}
-		return nil, fmt.Errorf("agents %s: %w (%s)", command, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("agents %s: %w (%s)", command, err, strings.TrimSpace(stderr.buf.String()))
 	}
-	return stdout.Bytes(), nil
+	if stdout.over || stderr.over {
+		return nil, fmt.Errorf("agents %s: output larger than %d bytes", command, maxOutput)
+	}
+	return stdout.buf.Bytes(), nil
 }

@@ -137,6 +137,18 @@ mononen-library-chart:
               value: dry-run   # dry-run during the maintenance refactor; PR "Bot: …" restores live
             - name: GTD_REVIEW_OBSIDIAN_VAULT_NAME
               value: Vault
+            - name: GTD_REVIEW_AGENTS_SSH_ADDR
+              value: "agents.example.internal:22"
+            - name: GTD_REVIEW_AGENTS_SSH_USER
+              value: agent
+            - name: GTD_REVIEW_AGENTS_SSH_KEY_PATH
+              value: /etc/gtd-review/ssh/agents-ssh-key
+            - name: GTD_REVIEW_AGENTS_KNOWN_HOSTS_PATH
+              value: /etc/gtd-review/ssh/agents-known-hosts
+            - name: GTD_REVIEW_PLAN_PROMPT_PATH
+              value: /etc/gtd-review/prompt/plan-prompt.md
+            - name: GTD_REVIEW_TERN_WEB_URL
+              value: https://tern.example.com
           volumeMounts:
             - name: vault
               mountPath: /vault

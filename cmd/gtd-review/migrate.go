@@ -13,7 +13,7 @@ func migrateCmd() *cobra.Command {
 		Short: "Apply database migrations and exit",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := config.Load(config.MigrateRequired...)
+			cfg, err := config.Load(config.MigrateNeeds)
 			if err != nil {
 				return err
 			}

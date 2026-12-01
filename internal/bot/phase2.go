@@ -499,7 +499,6 @@ func (b *Bot) onNextPick(ctx context.Context, i *discordgo.Interaction, proposal
 // restaleInfo handles a changed task behind a "show the task again" item: the row is marked stale with the fresh
 // task and its message shows the new display data that info builds.
 func (b *Bot) restaleInfo(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result, info func(t todoist.Task, projectNames map[string]string) any) error {
-	bg := context.WithoutCancel(ctx) // the write must complete even at shutdown, or the row stays applying
 	var names map[string]string
 	if projects, err := b.todo.ListProjects(ctx); err != nil {
 		b.log.Warn("bot: read projects", "err", err)
@@ -510,7 +509,7 @@ func (b *Bot) restaleInfo(ctx context.Context, rev store.Review, old store.Propo
 	if err != nil {
 		return err
 	}
-	np, err := b.st.MarkStale(bg, old.ID, todoist.Fingerprint(*res.Task), res.Task.Content, raw, "")
+	np, err := b.st.MarkStale(ctx, old.ID, todoist.Fingerprint(*res.Task), res.Task.Content, raw, "")
 	if err != nil {
 		return fmt.Errorf("mark stale: %w", err)
 	}

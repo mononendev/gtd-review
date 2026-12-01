@@ -45,7 +45,7 @@ func (b *Bot) openReviewAlive(ctx context.Context) (store.Review, bool, error) {
 	if !deletedInDiscord(gerr) {
 		return store.Review{}, false, fmt.Errorf("check review %d in Discord: %w", r.ID, gerr)
 	}
-	if _, cerr := b.st.CloseReview(context.WithoutCancel(ctx), r.ID, store.EndSuperseded); cerr != nil && !errors.Is(cerr, store.ErrNotFound) {
+	if _, cerr := b.st.CloseReview(ctx, r.ID, store.EndSuperseded); cerr != nil && !errors.Is(cerr, store.ErrNotFound) {
 		return store.Review{}, false, fmt.Errorf("close review %d: %w", r.ID, cerr)
 	}
 	b.log.Warn("bot: review thread or header was deleted in Discord; closed it as superseded", "review_id", r.ID, "err", gerr)
@@ -96,7 +96,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		}
 		if !threadMade {
 			// Nothing to show: close the empty review so the next /review can start.
-			if _, cerr := b.st.CloseReview(context.WithoutCancel(ctx), rev.ID, store.EndSuperseded); cerr != nil {
+			if _, cerr := b.st.CloseReview(ctx, rev.ID, store.EndSuperseded); cerr != nil {
 				b.log.Warn("bot: close failed review", "review_id", rev.ID, "err", cerr)
 			}
 			return

@@ -14,8 +14,8 @@ must not run twice), no Service, no Ingress (the bot only makes outbound connect
 | `gtd-review` | `gtd-review serve` | bot, scheduler; mounts the PVC subpath `vault` at `/vault` |
 | `vault-sync` | `vault-sync` (`ob sync --continuous`) | keeps `/data/vault` on the PVC in sync with the Obsidian vault |
 
-The component has `enabled: false` in `.ci/chart/values.yaml` until the Discord and Anthropic keys exist (plan step 9);
-a deploy then renders nothing from it.
+The component is `enabled: true` in `.ci/chart/values.yaml`; `serve` needs every variable in the chart's `gtd-review`
+container env and stops at start, naming each missing one.
 
 ## Secrets
 
@@ -90,7 +90,7 @@ daily and weekly review slot, and at the start of every review, so the first ite
 | `/review` | start a review of the Todoist Inbox |
 | `/weekly-review` | start a weekly review (seven phases: Inbox, project sweep, Someday/Maybe, waiting-for, daily notes, vault links, brain dump) |
 | `/review-status` | show the open review |
-| `/plan prompt:<text> dir:<dir>` | start an omp plan session (only when plan sessions are configured) |
+| `/plan prompt:<text> dir:<dir>` | start an omp plan session (plan sessions are required in `serve`) |
 | `/note text:<text>` | capture a note for the vault: the bot proposes a note write, `✅ Write` needs a tap (dry-run makes no vault write) |
 
 Free text from the configured user in the review channel and its threads (`thread` mode) or in the DM (`dm` mode) is a
@@ -128,6 +128,17 @@ the weekly-review reminder). Item messages, phase headings and replies never men
 
 Plan sessions need `gtd-review plan-launcher` on the agents VM (`agents`, `agents.example.internal`). The pod reaches it over SSH
 with the key in Secret `gtd-review-app` (`agents-ssh-key`, with `agents-known-hosts` for the VM's host key).
+
+`serve` has no defaults for the plan-session variables and stops at start when one is unset. The chart sets all six:
+
+| Variable | Chart value |
+|---|---|
+| `GTD_REVIEW_AGENTS_SSH_ADDR` | `agents.example.internal:22` |
+| `GTD_REVIEW_AGENTS_SSH_USER` | `agent` |
+| `GTD_REVIEW_AGENTS_SSH_KEY_PATH` | `/etc/gtd-review/ssh/agents-ssh-key` |
+| `GTD_REVIEW_AGENTS_KNOWN_HOSTS_PATH` | `/etc/gtd-review/ssh/agents-known-hosts` |
+| `GTD_REVIEW_PLAN_PROMPT_PATH` | `/etc/gtd-review/prompt/plan-prompt.md` |
+| `GTD_REVIEW_TERN_WEB_URL` | `https://tern.example.com` |
 
 Install, and re-run after every launcher change (the VM does not update itself):
 

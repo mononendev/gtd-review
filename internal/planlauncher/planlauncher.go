@@ -16,10 +16,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -250,6 +250,11 @@ func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) 
 	if err := os.Chmod(promptDir, 0o700); err != nil {
 		return Result{}, err
 	}
+	unlock, err := lockLaunch(filepath.Join(l.StateDir, "launch.lock"))
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
 	l.prune(promptDir)
 	if err := writeFile(promptPath, []byte(req.Prompt), true); err != nil {
 		return Result{}, err
@@ -276,14 +281,6 @@ func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) 
 	args = append(args, "--cwd", dir, "--keep-open", "--json", "--")
 	args = append(args, command...)
 	out, err := l.Tern.Run(ctx, args...)
-	if err != nil && !have {
-		// A concurrent first launch may have created the session between our ls and our new session.
-		if again, lsErr := l.sessions(ctx); lsErr == nil && hasSession(again) {
-			retry := slices.Clone(args)
-			retry[1] = "tab"
-			out, err = l.Tern.Run(ctx, retry...)
-		}
-	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -419,9 +416,27 @@ func writeFile(path string, data []byte, excl bool) error {
 	}
 	tmp := path + ".tmp" + strconv.Itoa(os.Getpid())
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// lockLaunch takes an exclusive flock on path so concurrent launches run one at a time; the returned func releases it.
+func lockLaunch(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return func() { f.Close() }, nil
 }
 
 // cleanTitle drops control, format and line/paragraph separator characters, strips leading dashes, and cuts to MaxTitleRunes.
