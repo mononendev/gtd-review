@@ -34,6 +34,8 @@ type shownMsg struct {
 	Content string
 	Comps   []discordgo.MessageComponent
 	Ref     *discordgo.MessageReference
+	// AllowedMentions is what the message was sent with; nil for an edit.
+	AllowedMentions *discordgo.MessageAllowedMentions
 }
 
 type fakeDiscord struct {
@@ -77,7 +79,8 @@ func (d *fakeDiscord) ChannelMessageSendComplex(ch string, data *discordgo.Messa
 		return nil, d.sendErr
 	}
 	id := d.next("msg")
-	d.msgs[id] = &shownMsg{Channel: ch, Content: data.Content, Comps: data.Components, Ref: data.Reference}
+	d.msgs[id] = &shownMsg{Channel: ch, Content: data.Content, Comps: data.Components, Ref: data.Reference,
+		AllowedMentions: data.AllowedMentions}
 	d.sentOrder = append(d.sentOrder, id)
 	if d.posted == nil {
 		d.posted = map[string]string{}

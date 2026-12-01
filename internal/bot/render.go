@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,7 +10,9 @@ import (
 
 	"github.com/mononendev/gtd-review/internal/apply"
 	"github.com/mononendev/gtd-review/internal/proposer"
+	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
 )
 
 const (
@@ -22,6 +25,8 @@ const (
 	maxSteps    = 400
 	// maxItemText leaves room under Discord's limit for the result lines that compose appends.
 	maxItemText = 1500
+	// maxSelectOptions is Discord's limit for the options of a select menu.
+	maxSelectOptions = 25
 )
 
 // truncate cuts s to n runes, ending with an ellipsis when it cut.
@@ -39,7 +44,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // parseProposal decodes the stored proposal of an Inbox item; nil when the row has none (the proposer failed), it is
 // unreadable, or it is a phase 2 row (their JSON is display data, not a proposal).
 func parseProposal(p store.Proposal) *proposer.Proposal {
-	if len(p.Proposal) == 0 || (p.Kind != store.ProposalInbox && p.Kind != store.ProposalCapture && p.Kind != "") {
+	if len(p.Proposal) == 0 || !viewOf(p.Kind).proposal {
 		return nil
 	}
 	var out proposer.Proposal
@@ -153,15 +158,10 @@ func (b *Bot) titleLine(p store.Proposal) string {
 }
 
 // itemText renders lines 1-3 of an item message: the capture, the proposal (or the question or problem), the reason.
-func (b *Bot) itemText(p store.Proposal) string {
-	switch p.Kind {
-	case store.ProposalOverdue:
-		return b.overdueText(p)
-	case store.ProposalNextCoverage:
-		return coverageText(p)
-	case store.ProposalCapture:
-		return captureText(p)
-	}
+func (b *Bot) itemText(p store.Proposal) string { return viewOf(p.Kind).text(b, p) }
+
+// inboxText is itemText of an Inbox item.
+func (b *Bot) inboxText(p store.Proposal) string {
 	var sb strings.Builder
 	sb.WriteString(b.titleLine(p))
 	prop := parseProposal(p)
@@ -213,21 +213,39 @@ type buttonOpts struct {
 	Plan      bool       // plan sessions work: task and project items get a Plan button
 }
 
+func retryBtn(p store.Proposal, o buttonOpts) discordgo.Button {
+	return btn("🔁 Retry", retryID(p.ID, o.RetryKind, o.RetryDate), discordgo.PrimaryButton)
+}
+
+func discussBtn(id int64) discordgo.Button {
+	return btn("✏️ Discuss", customID(verbDiscuss, id), discordgo.SecondaryButton)
+}
+
+func somedayBtn(id int64) discordgo.Button {
+	return btn("💤 Someday", customID(verbSomeday, id), discordgo.SecondaryButton)
+}
+
+func deleteBtn(id int64, label string) discordgo.Button {
+	return btn(label, customID(verbTrash, id), discordgo.DangerButton)
+}
+
+// keepBtn is a green button with the given custom ID: Keep today (verbKeep) or a no-write close.
+func keepBtn(customID, label string) discordgo.Button {
+	return btn(label, customID, discordgo.SuccessButton)
+}
+
 // itemButtons returns the item's buttons.
-func itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
-	switch p.Kind {
-	case store.ProposalOverdue:
-		return overdueButtons(p, o)
-	case store.ProposalNextCoverage:
-		return coverageButtons(p)
-	case store.ProposalCapture:
-		return captureButtons(p, o)
-	}
+func (b *Bot) itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
+	return viewOf(p.Kind).buttons(b, p, o)
+}
+
+// inboxButtons is itemButtons of an Inbox item.
+func inboxButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 	var cs []discordgo.MessageComponent
 	prop := parseProposal(p)
 	switch {
 	case o.Retry:
-		cs = append(cs, btn("🔁 Retry", retryID(p.ID, o.RetryKind, o.RetryDate), discordgo.PrimaryButton))
+		cs = append(cs, retryBtn(p, o))
 	case !o.NoApply && oneTap(p, prop):
 		label := "✅ Apply"
 		if prop.Action == proposer.ActionDoNow {
@@ -235,15 +253,13 @@ func itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 		}
 		cs = append(cs, btn(label, customID(verbApply, p.ID), discordgo.SuccessButton))
 	}
-	cs = append(cs,
-		btn("✏️ Discuss", customID(verbDiscuss, p.ID), discordgo.SecondaryButton),
-	)
+	cs = append(cs, discussBtn(p.ID))
 	if o.Plan && prop != nil && (prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject) {
 		cs = append(cs, btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton))
 	}
 	cs = append(cs,
-		btn("💤 Someday", customID(verbSomeday, p.ID), discordgo.SecondaryButton),
-		btn("🗑 Trash", customID(verbTrash, p.ID), discordgo.DangerButton),
+		somedayBtn(p.ID),
+		deleteBtn(p.ID, "🗑 Trash"),
 	)
 	return []discordgo.MessageComponent{row(cs...)}
 }
@@ -323,4 +339,17 @@ func compose(blocks ...string) string {
 		}
 	}
 	return truncate(strings.Join(keep, "\n"), maxMessage)
+}
+
+func init() {
+	registerKind(store.ProposalInbox, kindView{
+		text:    func(b *Bot, p store.Proposal) string { return b.inboxText(p) },
+		buttons: func(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent { return inboxButtons(p, o) },
+		restale: (*Bot).restaleInbox,
+		item: func(b *Bot, ctx context.Context, t todoist.Task) (review.Item, error) {
+			return b.rv.Item(ctx, t)
+		},
+		proposal: true,
+		left:     "_left in Inbox_",
+	})
 }

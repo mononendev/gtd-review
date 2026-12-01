@@ -220,14 +220,9 @@ func (b *Bot) applyCapture(ctx context.Context, i *discordgo.Interaction, req ap
 	if ch == "" && i.Message != nil {
 		ch = i.Message.ChannelID
 	}
-	text := compose(b.itemText(p), captureResultLines(p, res, req.Kind))
 	switch res.Status {
-	case apply.StatusApplied:
-		b.edit(ch, p.DiscordMessageID, text, nil)
-	case apply.StatusFailed:
-		b.edit(ch, p.DiscordMessageID, text, b.buttons(p, buttonOpts{Retry: true, RetryKind: req.Kind}))
-	case apply.StatusRefused:
-		b.edit(ch, p.DiscordMessageID, text, b.buttons(p, buttonOpts{NoApply: true}))
+	case apply.StatusApplied, apply.StatusFailed, apply.StatusRefused:
+		b.showResult(ch, p, req, res, captureResultLines(p, res, req.Kind))
 	default:
 		b.log.Error("bot: apply capture returned an unexpected status", "proposal_id", p.ID, "status", res.Status)
 		b.followup(i, fmt.Sprintf("Internal error: apply returned %q for a capture", res.Status))
@@ -311,14 +306,11 @@ func captureButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent
 	var cs []discordgo.MessageComponent
 	switch {
 	case o.Retry:
-		cs = append(cs, btn("🔁 Retry", retryID(p.ID, o.RetryKind, ""), discordgo.PrimaryButton))
+		cs = append(cs, retryBtn(p, o))
 	case !o.NoApply && prop != nil && prop.Action == proposer.ActionNote && p.Problem == "":
 		cs = append(cs, btn("✅ Write", customID(verbApply, p.ID), discordgo.SuccessButton))
 	}
-	cs = append(cs,
-		btn("✏️ Discuss", customID(verbDiscuss, p.ID), discordgo.SecondaryButton),
-		btn("🗑 Discard", customID(verbTrash, p.ID), discordgo.DangerButton),
-	)
+	cs = append(cs, discussBtn(p.ID), deleteBtn(p.ID, "🗑 Discard"))
 	return []discordgo.MessageComponent{row(cs...)}
 }
 
@@ -329,4 +321,13 @@ func replyText(p proposer.Proposal, problem string) string {
 		return ""
 	}
 	return strings.TrimSpace(*p.Reply)
+}
+
+func init() {
+	registerKind(store.ProposalCapture, kindView{
+		text:     func(_ *Bot, p store.Proposal) string { return captureText(p) },
+		buttons:  func(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent { return captureButtons(p, o) },
+		proposal: true,
+		left:     leftAsItIs,
+	})
 }

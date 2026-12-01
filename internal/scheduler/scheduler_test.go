@@ -102,7 +102,7 @@ type fakeReviews struct {
 	mu    sync.Mutex
 	calls []string
 	said  []string
-	// sayErr fails Say once when set.
+	// sayErr fails Remind once when set.
 	sayErr error
 	// openErr fails OpenReview when set.
 	openErr error
@@ -136,7 +136,7 @@ func (f *fakeReviews) Supersede(ctx context.Context, id int64) error {
 	return err
 }
 
-func (f *fakeReviews) Say(threadID, text string) error {
+func (f *fakeReviews) Remind(threadID, text string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sayErr != nil {

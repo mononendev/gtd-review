@@ -29,10 +29,9 @@ type Planner interface {
 var _ Planner = (*plansession.Client)(nil)
 
 const (
-	maxSelectOptions = 25
-	maxOptionText    = 100 // Discord limit for select labels and values, and for autocomplete choices
-	maxLaunchTitle   = 80
-	ternSession      = "gtd-review"
+	maxOptionText  = 100 // Discord limit for select labels and values, and for autocomplete choices
+	maxLaunchTitle = 80
+	ternSession    = "gtd-review"
 	// Apply steps the bot records itself, next to the steps of internal/apply.
 	stepLaunch  = "launch"
 	stepComment = "comment"
@@ -88,7 +87,7 @@ func (b *Bot) planOn() bool {
 // buttons is itemButtons with the Plan button switched on when plan sessions work.
 func (b *Bot) buttons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 	o.Plan = b.planOn()
-	return itemButtons(p, o)
+	return b.itemButtons(p, o)
 }
 
 // planPicker is the follow-up message of a Plan tap: the directory select (the launch's dir first and selected) and
@@ -522,4 +521,18 @@ func (b *Bot) commentStep(ctx context.Context, p store.Proposal, dir, session st
 		return "💬 commented on the task"
 	}
 	return "⚠️ comment failed: " + truncate(oneLine(res.Error), maxStepErr)
+}
+
+func init() {
+	registerComponent(verbPlan, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onPlan(ctx, i, id)
+	}})
+	registerComponent(verbPlanDir, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onPlanDir(ctx, i, id)
+	}})
+	for _, verb := range []string{verbPlanLaunch, verbPlanRetry} {
+		registerComponent(verb, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+			b.onLaunchTap(ctx, i, id)
+		}})
+	}
 }

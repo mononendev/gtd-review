@@ -47,10 +47,12 @@ type Config struct {
 	UserID    string // the only user the bot listens to
 	ChannelID string // the channel that holds the review threads (thread mode)
 	// DM runs the reviews in the DM with UserID instead of in threads of ChannelID.
-	DM       bool
-	Location *time.Location
-	Logger   *slog.Logger
-	Now      func() time.Time
+	DM bool
+	// MentionUser @mentions UserID on the review header and on reminders (live mode only).
+	MentionUser bool
+	Location    *time.Location
+	Logger      *slog.Logger
+	Now         func() time.Time
 	// Planner turns plan sessions on; nil leaves out the Plan button and /plan.
 	Planner        Planner
 	PlanPromptPath string // the prompt template, read on every launch
@@ -206,6 +208,35 @@ func (b *Bot) post(channelID, content string, comps []discordgo.MessageComponent
 	m, err := b.dc.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
 		Content: truncate(content, maxMessage), Components: comps, Reference: ref,
 		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	})
+	if err != nil {
+		return "", err
+	}
+	return m.ID, nil
+}
+
+// mentionSuffix is the last line of a starter message: the mention of Alex, or nothing when mentions are off.
+func (b *Bot) mentionSuffix() string {
+	if !b.cfg.MentionUser {
+		return ""
+	}
+	return "\n<@" + b.cfg.UserID + ">"
+}
+
+// withMention appends the mention of Alex on the last line and returns the allowed mentions that go with the text.
+// With mentions off the text stays as it is and no one is mentioned.
+func (b *Bot) withMention(text string) (string, *discordgo.MessageAllowedMentions) {
+	if !b.cfg.MentionUser {
+		return text, &discordgo.MessageAllowedMentions{}
+	}
+	return text + b.mentionSuffix(), &discordgo.MessageAllowedMentions{Users: []string{b.cfg.UserID}}
+}
+
+// postMention is post for a starter message: it ends with the mention of Alex when mentions are on.
+func (b *Bot) postMention(channelID, content string, comps []discordgo.MessageComponent) (string, error) {
+	content, allowed := b.withMention(truncate(content, maxMessage-len(b.mentionSuffix())))
+	m, err := b.dc.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+		Content: content, Components: comps, AllowedMentions: allowed,
 	})
 	if err != nil {
 		return "", err

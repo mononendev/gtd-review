@@ -1,0 +1,53 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/bwmarrin/discordgo"
+
+	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/review"
+	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
+)
+
+// kindView is everything the bot needs to know about one proposal kind. Each kind registers its view in the init of
+// the file that owns it.
+type kindView struct {
+	text    func(b *Bot, p store.Proposal) string
+	buttons func(b *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent
+	// restale shows the row again after its task changed in Todoist.
+	restale func(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error
+	// item builds the proposer input for a task; nil: replies and Discuss are refused.
+	item func(b *Bot, ctx context.Context, t todoist.Task) (review.Item, error)
+	// proposal marks rows whose JSON is a proposer.Proposal (parseProposal decodes it).
+	proposal bool
+	// left is the line under an open item when the review ends by Done.
+	left string
+	// retryRequest, when non-nil, fills a Retry request from the row (verbRetry's handler calls it after it parses
+	// the kind and the date).
+	retryRequest func(p store.Proposal, req *apply.Request)
+}
+
+var kinds = map[string]kindView{}
+
+// registerKind adds the view of a proposal kind; a duplicate is a programming error.
+func registerKind(kind string, v kindView) {
+	if _, dup := kinds[kind]; dup {
+		panic("bot: duplicate proposal kind " + kind)
+	}
+	kinds[kind] = v
+}
+
+// viewOf returns the view of a proposal kind; "" is an Inbox row from before kinds existed.
+func viewOf(kind string) kindView {
+	if kind == "" {
+		kind = store.ProposalInbox
+	}
+	v, ok := kinds[kind]
+	if !ok {
+		panic(fmt.Sprintf("bot: unregistered proposal kind %s", kind))
+	}
+	return v
+}

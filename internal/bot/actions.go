@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -96,16 +97,8 @@ func (b *Bot) applyLocked(ctx context.Context, req apply.Request) (apply.Result,
 		}
 	}
 	switch res.Status {
-	case apply.StatusApplied:
-		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
-	case apply.StatusFailed:
-		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
-			b.buttons(p, buttonOpts{Retry: true, RetryKind: req.Kind, RetryDate: req.DueDate}))
-	case apply.StatusRefused:
-		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)),
-			b.buttons(p, buttonOpts{NoApply: true}))
-	case apply.StatusGone:
-		b.edit(thread, p.DiscordMessageID, compose(b.itemText(p), resultLines(res, req.Kind)), nil)
+	case apply.StatusApplied, apply.StatusFailed, apply.StatusRefused, apply.StatusGone:
+		b.showResult(thread, p, req, res, resultLines(res, req.Kind))
 	case apply.StatusStale:
 		return res, b.restale(ctx, rev, p, res)
 	default:
@@ -114,16 +107,35 @@ func (b *Bot) applyLocked(ctx context.Context, req apply.Request) (apply.Result,
 	return res, nil
 }
 
-// restale proposes again for a task that changed in Todoist and replaces the item's message.
+// showResult edits an item's message to show an apply result: Applied and Gone take the buttons away, Failed leads
+// with Retry (repeating req), Refused drops the apply button. lines is the result text under the item.
+func (b *Bot) showResult(channelID string, p store.Proposal, req apply.Request, res apply.Result, lines string) {
+	var comps []discordgo.MessageComponent
+	switch res.Status {
+	case apply.StatusFailed:
+		comps = b.buttons(p, buttonOpts{Retry: true, RetryKind: req.Kind, RetryDate: req.DueDate})
+	case apply.StatusRefused:
+		comps = b.buttons(p, buttonOpts{NoApply: true})
+	}
+	b.edit(channelID, p.DiscordMessageID, compose(b.itemText(p), lines), comps)
+}
+
+// restale shows an item again after its task changed in Todoist.
 func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 	if res.Task == nil {
 		return errors.New("apply reported a stale item without the fresh task")
 	}
-	if old.Kind != store.ProposalInbox {
-		return b.restalePhase2(ctx, rev, old, res)
+	restale := viewOf(old.Kind).restale
+	if restale == nil {
+		return fmt.Errorf("a %s item cannot go stale", old.Kind)
 	}
+	return restale(b, ctx, rev, old, res)
+}
+
+// restaleInbox proposes again for a task that changed in Todoist and replaces the item's message.
+func (b *Bot) restaleInbox(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 	fp := todoist.Fingerprint(*res.Task)
-	raw, problem := b.reproposal(ctx, *res.Task)
+	raw, problem := b.reproposal(ctx, old.Kind, *res.Task)
 	// The write must complete even when the bot is shutting down, or the row stays applying.
 	bg := context.WithoutCancel(ctx)
 	np, err := b.st.MarkStale(bg, old.ID, fp, res.Task.Content, raw, problem)
@@ -149,8 +161,12 @@ func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal,
 
 // reproposal asks the proposer about a changed task. A failure becomes a problem on a proposal-less row, so the
 // stale row is still replaced and Alex can discuss or trash it.
-func (b *Bot) reproposal(ctx context.Context, t todoist.Task) (json.RawMessage, string) {
-	it, err := b.rv.Item(ctx, t)
+func (b *Bot) reproposal(ctx context.Context, kind string, t todoist.Task) (json.RawMessage, string) {
+	item := viewOf(kind).item
+	if item == nil {
+		return nil, "could not re-propose: a " + kind + " item has no proposer input"
+	}
+	it, err := item(b, ctx, t)
 	if err != nil {
 		return nil, "could not re-propose: " + err.Error()
 	}
@@ -191,7 +207,7 @@ func (b *Bot) onDiscuss(ctx context.Context, i *discordgo.Interaction, proposalI
 		b.lookupFailed(i, "item", err)
 		return
 	}
-	if p.Kind != store.ProposalInbox {
+	if viewOf(p.Kind).item == nil {
 		b.followup(i, onlyInboxText)
 		return
 	}
@@ -280,10 +296,10 @@ func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int
 		return
 	}
 	for _, p := range left {
-		b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), leftNote(p)), nil)
+		b.edit(rev.DiscordThreadID, p.DiscordMessageID, compose(b.itemText(p), viewOf(p.Kind).left), nil)
 	}
 	b.refreshHeader(ctx, rev)
-	if rev.Phase == 2 {
+	if rev.Phase > 1 {
 		b.wrapUp(ctx, rev, len(left))
 	}
 }
@@ -295,7 +311,8 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) (reply 
 	if err != nil {
 		return "", err
 	}
-	if p.Kind != store.ProposalInbox {
+	item := viewOf(p.Kind).item
+	if item == nil {
 		return "", errors.New(onlyInboxText)
 	}
 	if !open(p.Status) {
@@ -305,7 +322,7 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) (reply 
 	if err != nil {
 		return "", fmt.Errorf("fetch the task: %w", err)
 	}
-	it, err := b.rv.Item(ctx, task)
+	it, err := item(b, ctx, task)
 	if err != nil {
 		return "", err
 	}
@@ -379,4 +396,39 @@ func (b *Bot) recordTurns(ctx context.Context, proposalID int64, seed *proposer.
 		return err
 	}
 	return b.st.AddTurn(ctx, proposalID, "assistant", string(raw))
+}
+
+func init() {
+	for verb, kind := range map[string]apply.Kind{
+		verbApply: apply.KindApply, verbSomeday: apply.KindSomeday, verbTrash: apply.KindTrash,
+	} {
+		registerComponent(verb, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+			b.onApply(ctx, i, id, kind, false)
+		}})
+	}
+	registerComponent(verbRetry, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, extra string) {
+		kind, date, _ := strings.Cut(extra, ":")
+		if kind == "" {
+			kind = string(apply.KindApply)
+		}
+		req := apply.Request{ProposalID: id, Kind: apply.Kind(kind), DueDate: date, Retry: true}
+		p, err := b.st.GetProposal(ctx, id)
+		if err != nil {
+			b.lookupFailed(i, "item", err)
+			return
+		}
+		if fill := viewOf(p.Kind).retryRequest; fill != nil {
+			fill(p, &req)
+		}
+		b.onApplyReq(ctx, i, req)
+	}})
+	registerComponent(verbDiscuss, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onDiscuss(ctx, i, id)
+	}})
+	registerComponent(verbApplyAll, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onApplyAll(ctx, i, id)
+	}})
+	registerComponent(verbDone, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onDone(ctx, i, id)
+	}})
 }

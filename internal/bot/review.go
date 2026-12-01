@@ -133,7 +133,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		return rev, err
 	}
 	rev.DiscordThreadID = channelID
-	headerID, err := b.post(channelID, headerText, nil, nil)
+	headerID, err := b.postMention(channelID, headerText, nil)
 	if err != nil {
 		if b.cfg.DM && cannotDM(err) {
 			err = fmt.Errorf("bot cannot DM user %s: share a server with the bot (guild install) and allow DMs from server members: %w", b.cfg.UserID, err)
@@ -273,6 +273,11 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 		// The DM has no thread name: the header's first line carries the title (without the start-time counts).
 		text = b.reviewTitle(rev.Kind, rev.StartedAt) + "\n" + text
 	}
+	phases := phasesOf(rev.Kind)
+	phaseLine := ""
+	if len(phases) > 2 && rev.Phase >= 1 && rev.Phase <= len(phases) {
+		phaseLine = fmt.Sprintf("\nPhase %d of %d · %s", rev.Phase, len(phases), phases[rev.Phase-1].name)
+	}
 	if applied > 0 {
 		text += fmt.Sprintf(" · %d applied", applied)
 	}
@@ -280,21 +285,25 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 		text += fmt.Sprintf(" · %d gone", gone)
 	}
 	if rev.EndedAt != nil {
+		text += fmt.Sprintf(" · %d left in Inbox", left) + phaseLine
 		if rev.EndReason == store.EndSuperseded {
-			text += fmt.Sprintf(" · %d left in Inbox\n%s", left, supersededText)
+			text += "\n" + supersededText
 		} else {
-			text += fmt.Sprintf(" · %d left in Inbox\nReview done.", left)
+			text += "\nReview done."
 		}
+		text, _ = b.withMention(text) // the edit keeps the line; an edit sends no notification
 		b.edit(rev.DiscordThreadID, rev.HeaderMessageID, text, nil)
 		return
 	}
+	text += phaseLine
 	var btns []discordgo.MessageComponent
 	if eligible > 0 {
 		btns = append(btns, btn(fmt.Sprintf("✅ Apply all confident (%d)", eligible), customID(verbApplyAll, rev.ID), discordgo.SuccessButton))
 	}
-	if rev.Phase == 1 {
+	if rev.Phase < len(phases) {
 		btns = append(btns, btn("Next phase", customID(verbNextPhase, rev.ID), discordgo.PrimaryButton))
 	}
 	btns = append(btns, btn("Done", customID(verbDone, rev.ID), discordgo.SecondaryButton))
+	text, _ = b.withMention(text) // the edit keeps the line; an edit sends no notification
 	b.edit(rev.DiscordThreadID, rev.HeaderMessageID, text, []discordgo.MessageComponent{row(btns...)})
 }

@@ -24,9 +24,6 @@ var coverageExcluded = []string{
 	proposer.InboxProject, proposer.SomedayProject, "Clients", "One-off tasks", "Focus - Personal", "Focus - Professional",
 }
 
-// maxPickOptions is Discord's limit for the options of a select menu.
-const maxPickOptions = 25
-
 const supersededText = "Superseded by the next review"
 
 // overdueInfo is what an overdue item message shows; it is stored in the proposal column of the row.
@@ -130,7 +127,7 @@ func isNext(t todoist.Task) bool {
 }
 
 // coverageGaps finds the projects to report, sorted by name. The select options are the project's open tasks, oldest
-// first, without the waiting_for ones, at most maxPickOptions. A project whose open tasks are all waiting_for has
+// first, without the waiting_for ones, at most maxSelectOptions. A project whose open tasks are all waiting_for has
 // nothing to pick and is not reported.
 func coverageGaps(projects []todoist.Project, tasks []todoist.Task) []coverageGap {
 	byProject := map[string][]todoist.Task{}
@@ -156,7 +153,7 @@ func coverageGaps(projects []todoist.Project, tasks []todoist.Task) []coverageGa
 		})
 		g := coverageGap{Project: p.Name, ID: p.ID}
 		for _, t := range open {
-			if len(g.Options) == maxPickOptions {
+			if len(g.Options) == maxSelectOptions {
 				break
 			}
 			if slices.Contains(todoist.NormalizeLabels(t.Labels), proposer.LabelWaitingFor) {
@@ -178,182 +175,93 @@ func excluded(name string) bool {
 
 // ---- phase 2 flow ----
 
-func (b *Bot) setPosting(reviewID int64, on bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if on {
-		b.posting[reviewID] = true
-	} else {
-		delete(b.posting, reviewID)
+func init() {
+	for _, kind := range []string{store.KindDaily, store.KindManual} {
+		registerPhase(kind, 1, phase{name: "Inbox"})
+		registerPhase(kind, 2, phase{name: "Overdue and next actions", prepare: phase2Prepare})
 	}
 }
 
-func (b *Bot) isPosting(reviewID int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.posting[reviewID]
-}
-
-// advance moves a review on after an item closed: with no open item, phase 1 starts phase 2 and phase 2 wraps up.
-// The caller must not hold the review lock.
-func (b *Bot) advance(ctx context.Context, reviewID int64) {
-	rev, n, ok := b.advanceState(ctx, reviewID)
-	if !ok || n > 0 {
-		return
-	}
-	if rev.Phase == 1 {
-		if _, err := b.startPhase2(ctx, reviewID); err != nil {
-			b.log.Error("bot: start phase 2", "review_id", reviewID, "err", err)
-		}
-		return
-	}
-	b.wrapUp(ctx, rev, 0)
-}
-
-// advanceState reads what advance decides on, under the review lock. ok is false when the review is closed, phase 2
-// is still posting, or a read failed.
-func (b *Bot) advanceState(ctx context.Context, reviewID int64) (rev store.Review, open int, ok bool) {
-	defer b.lockReview(reviewID)()
-	if b.isPosting(reviewID) {
-		return rev, 0, false // startPhase2 advances again when it is done
-	}
-	rev, err := b.st.GetReview(ctx, reviewID)
-	if err != nil {
-		b.log.Warn("bot: advance", "review_id", reviewID, "err", err)
-		return rev, 0, false
-	}
-	if rev.EndedAt != nil {
-		return rev, 0, false
-	}
-	open, err = b.st.OpenItemCount(ctx, reviewID)
-	if err != nil {
-		b.log.Warn("bot: advance", "review_id", reviewID, "err", err)
-		return rev, 0, false
-	}
-	return rev, open, true
-}
-
-// sayIfOpen posts a section heading unless the review ended meanwhile; it reports whether it posted.
-func (b *Bot) sayIfOpen(ctx context.Context, reviewID int64, threadID, text string) bool {
-	defer b.lockReview(reviewID)()
-	rev, err := b.st.GetReview(ctx, reviewID)
-	if err != nil || rev.EndedAt != nil {
-		return false
-	}
-	b.say(threadID, text)
-	return true
-}
-
-// startPhase2 posts the overdue tasks and the next-coverage gaps of an open review in phase 1. It returns false when
-// the review is closed or already in phase 2.
-func (b *Bot) startPhase2(ctx context.Context, reviewID int64) (started bool, err error) {
+// phase2Prepare reads what phase 2 shows; its post function posts the overdue tasks and the next-coverage gaps.
+func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx context.Context) error, error) {
 	projects, err := b.todo.ListProjects(ctx)
 	if err != nil {
-		return false, b.phase2Failed(ctx, reviewID, fmt.Errorf("read projects: %w", err))
+		return nil, fmt.Errorf("read projects: %w", err)
 	}
 	overdue, err := b.todo.ListTasksByFilter(ctx, "overdue")
 	if err != nil {
-		return false, b.phase2Failed(ctx, reviewID, fmt.Errorf("read overdue tasks: %w", err))
+		return nil, fmt.Errorf("read overdue tasks: %w", err)
 	}
 	tasks, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
 	if err != nil {
-		return false, b.phase2Failed(ctx, reviewID, fmt.Errorf("read tasks: %w", err))
+		return nil, fmt.Errorf("read tasks: %w", err)
 	}
+	return func(ctx context.Context) error {
+		reviewID := rev.ID
+		names := projectNames(projects)
+		ordered := overdueOrder(overdue, projects)
+		head := "**Phase 2 · Overdue** — nothing is overdue."
+		if len(ordered) > 0 {
+			head = fmt.Sprintf("**Phase 2 · Overdue** — %s, oldest due first.", plural(len(ordered), "task"))
+		}
+		if !b.sayIfOpen(ctx, reviewID, rev.DiscordThreadID, head) {
+			return nil
+		}
+		for _, t := range ordered {
+			raw, merr := json.Marshal(overdueInfoFor(t, names))
+			if merr != nil {
+				return merr
+			}
+			added := t.AddedAt
+			row := store.Proposal{
+				ReviewID: reviewID, Kind: store.ProposalOverdue, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
+				RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
+			}
+			if !added.IsZero() {
+				row.TaskAddedAt = &added
+			}
+			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
+			if perr != nil || closed {
+				return perr
+			}
+		}
 
-	unlock := b.lockReview(reviewID)
-	rev, err := b.st.GetReview(ctx, reviewID)
-	if err != nil || rev.EndedAt != nil || rev.Phase != 1 {
-		unlock()
-		return false, err
-	}
-	if err := b.st.SetReviewPhase(ctx, reviewID, 2); err != nil {
-		unlock()
-		return false, err
-	}
-	b.setPosting(reviewID, true)
-	unlock()
-
-	defer func() {
-		b.setPosting(reviewID, false)
-		if err != nil {
-			b.say(rev.DiscordThreadID, "⚠️ Phase 2 stopped: "+truncate(err.Error(), 500))
-			return
+		gaps := coverageGaps(projects, tasks)
+		head = "**Phase 2 · Next actions** — every active project has one."
+		if len(gaps) > 0 {
+			head = fmt.Sprintf("**Phase 2 · Next actions** — %s without one.", plural(len(gaps), "project"))
 		}
-		b.refreshHeaderLocked(ctx, rev)
-		b.advance(ctx, reviewID)
-	}()
-
-	names := projectNames(projects)
-	ordered := overdueOrder(overdue, projects)
-	head := "**Phase 2 · Overdue** — nothing is overdue."
-	if len(ordered) > 0 {
-		head = fmt.Sprintf("**Phase 2 · Overdue** — %s, oldest due first.", plural(len(ordered), "task"))
-	}
-	if !b.sayIfOpen(ctx, reviewID, rev.DiscordThreadID, head) {
-		return false, nil
-	}
-	for _, t := range ordered {
-		raw, merr := json.Marshal(overdueInfoFor(t, names))
-		if merr != nil {
-			return false, merr
+		if !b.sayIfOpen(ctx, reviewID, rev.DiscordThreadID, head) {
+			return nil
 		}
-		added := t.AddedAt
-		row := store.Proposal{
-			ReviewID: reviewID, Kind: store.ProposalOverdue, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
+		for _, g := range gaps {
+			raw, merr := json.Marshal(coverageInfo{Project: g.Project, Options: g.Options})
+			if merr != nil {
+				return merr
+			}
+			row := store.Proposal{
+				ReviewID: reviewID, Kind: store.ProposalNextCoverage, TodoistProjectID: g.ID,
+				RawContent: fmt.Sprintf("Project %s has no next action", g.Project), Proposal: raw,
+			}
+			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
+			if perr != nil || closed {
+				return perr
+			}
 		}
-		if !added.IsZero() {
-			row.TaskAddedAt = &added
-		}
-		closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
-		if perr != nil || closed {
-			return false, perr
-		}
-	}
-
-	gaps := coverageGaps(projects, tasks)
-	head = "**Phase 2 · Next actions** — every active project has one."
-	if len(gaps) > 0 {
-		head = fmt.Sprintf("**Phase 2 · Next actions** — %s without one.", plural(len(gaps), "project"))
-	}
-	if !b.sayIfOpen(ctx, reviewID, rev.DiscordThreadID, head) {
-		return false, nil
-	}
-	for _, g := range gaps {
-		raw, merr := json.Marshal(coverageInfo{Project: g.Project, Options: g.Options})
-		if merr != nil {
-			return false, merr
-		}
-		row := store.Proposal{
-			ReviewID: reviewID, Kind: store.ProposalNextCoverage, TodoistProjectID: g.ID,
-			RawContent: fmt.Sprintf("Project %s has no next action", g.Project), Proposal: raw,
-		}
-		closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
-		if perr != nil || closed {
-			return false, perr
-		}
-	}
-	return true, nil
-}
-
-// phase2Failed reports a phase 2 that could not start; the review stays in phase 1 so [Next phase] can retry it.
-func (b *Bot) phase2Failed(ctx context.Context, reviewID int64, err error) error {
-	if rev, gerr := b.st.GetReview(ctx, reviewID); gerr == nil && rev.EndedAt == nil {
-		b.say(rev.DiscordThreadID, "⚠️ Phase 2 could not start: "+truncate(err.Error(), 500))
-	}
-	return err
+		return nil
+	}, nil
 }
 
 // say posts a plain message and logs a failure.
 func (b *Bot) say(threadID, text string) {
-	if err := b.Say(threadID, text); err != nil {
+	if _, err := b.post(threadID, text, nil, nil); err != nil {
 		b.log.Warn("bot: post message", "err", err)
 	}
 }
 
-// Say posts a plain message in a review thread.
-func (b *Bot) Say(threadID, text string) error {
-	_, err := b.post(threadID, text, nil, nil)
+// Remind posts a reminder in a review thread. In live mode it mentions Alex.
+func (b *Bot) Remind(threadID, text string) error {
+	_, err := b.postMention(threadID, text, nil)
 	return err
 }
 
@@ -399,6 +307,8 @@ func (b *Bot) wrapUp(ctx context.Context, rev store.Review, left int) {
 var outcomeLabels = []struct{ key, label string }{
 	{"noted", "noted"}, {"filed", "filed"}, {"someday", "someday"}, {"deleted", "deleted"},
 	{"done_now", "done now"}, {"kept", "kept"}, {"rescheduled", "rescheduled"}, {"next_set", "next set"},
+	{"activated", "activated"}, {"resolved", "resolved"}, {"followed_up", "followed up"}, {"captured", "to Inbox"},
+	{"skipped", "skipped"},
 }
 
 func wrapUpText(counts map[string]int, left int, closed bool) string {
@@ -416,38 +326,18 @@ func wrapUpText(counts map[string]int, left int, closed bool) string {
 	return text
 }
 
-// onNextPhase handles the header's [Next phase].
-func (b *Bot) onNextPhase(ctx context.Context, i *discordgo.Interaction, reviewID int64) {
-	rev, err := b.st.GetReview(ctx, reviewID)
-	if err != nil {
-		b.lookupFailed(i, "review", err)
-		return
-	}
-	if rev.EndedAt != nil {
-		b.followup(i, "That review is closed.")
-		return
-	}
-	started, err := b.startPhase2(ctx, reviewID)
-	switch {
-	case err != nil:
-		b.followup(i, "Phase 2 failed: "+err.Error())
-	case !started:
-		b.followup(i, "Phase 2 has already started.")
-	}
-}
-
 // ---- phase 2 buttons ----
 
 func overdueButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 	var cs []discordgo.MessageComponent
 	if o.Retry {
-		cs = append(cs, btn("🔁 Retry", retryID(p.ID, o.RetryKind, o.RetryDate), discordgo.PrimaryButton))
+		cs = append(cs, retryBtn(p, o))
 	}
 	cs = append(cs,
-		btn("Keep today", customID(verbKeep, p.ID), discordgo.SuccessButton),
+		keepBtn(customID(verbKeep, p.ID), "Keep today"),
 		btn("Reschedule…", customID(verbResched, p.ID), discordgo.SecondaryButton),
-		btn("💤 Someday", customID(verbSomeday, p.ID), discordgo.SecondaryButton),
-		btn("🗑 Delete", customID(verbTrash, p.ID), discordgo.DangerButton),
+		somedayBtn(p.ID),
+		deleteBtn(p.ID, "🗑 Delete"),
 	)
 	return []discordgo.MessageComponent{row(cs...)}
 }
@@ -550,15 +440,9 @@ func (b *Bot) openReschedModal(i *discordgo.Interaction, proposalID int64) {
 	}
 }
 
-// onModalSubmit validates the date in the modal before it acknowledges; a bad date gets an ephemeral error and
+// onReschedSubmit validates the date in the modal before it acknowledges; a bad date gets an ephemeral error and
 // changes nothing.
-func (b *Bot) onModalSubmit(i *discordgo.Interaction) {
-	data := i.ModalSubmitData()
-	verb, id, _, err := parseID(data.CustomID)
-	if err != nil || verb != verbReschedModal {
-		b.log.Warn("bot: unknown modal", "custom_id", data.CustomID)
-		return
-	}
+func (b *Bot) onReschedSubmit(i *discordgo.Interaction, id int64, data discordgo.ModalSubmitInteractionData) {
 	raw := modalValue(data, reschedField)
 	date, ok := parseISODate(raw)
 	if !ok {
@@ -602,25 +486,17 @@ func (b *Bot) onNextPick(ctx context.Context, i *discordgo.Interaction, proposal
 	b.onApplyReq(ctx, i, apply.Request{ProposalID: proposalID, Kind: apply.KindSetNext, NextTaskID: vals[0]})
 }
 
-// restalePhase2 handles a changed task behind a phase 2 item. An overdue item is shown again with the fresh task; a
-// next-coverage item goes back to its select menu.
-func (b *Bot) restalePhase2(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
+// restaleInfo handles a changed task behind a "show the task again" item: the row is marked stale with the fresh
+// task and its message shows the new display data that info builds.
+func (b *Bot) restaleInfo(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result, info func(t todoist.Task, projectNames map[string]string) any) error {
 	bg := context.WithoutCancel(ctx) // the write must complete even at shutdown, or the row stays applying
-	if old.Kind == store.ProposalNextCoverage {
-		if err := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); err != nil {
-			return err
-		}
-		b.edit(rev.DiscordThreadID, old.DiscordMessageID,
-			compose(coverageText(old), "🔄 the chosen task changed in Todoist, pick again"), b.buttons(old, buttonOpts{}))
-		return nil
-	}
 	var names map[string]string
 	if projects, err := b.todo.ListProjects(ctx); err != nil {
 		b.log.Warn("bot: read projects", "err", err)
 	} else {
 		names = projectNames(projects)
 	}
-	raw, err := json.Marshal(overdueInfoFor(*res.Task, names))
+	raw, err := json.Marshal(info(*res.Task, names))
 	if err != nil {
 		return err
 	}
@@ -636,12 +512,46 @@ func (b *Bot) restalePhase2(ctx context.Context, rev store.Review, old store.Pro
 	return nil
 }
 
-// leftNote is the line under an open item when its review ends by Done.
-func leftNote(p store.Proposal) string {
-	if p.Kind == store.ProposalInbox {
-		return "_left in Inbox_"
+// restaleCoverage sends a next-coverage item back to its select menu.
+func restaleCoverage(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, _ apply.Result) error {
+	bg := context.WithoutCancel(ctx)
+	if err := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); err != nil {
+		return err
 	}
-	return "_left as it is_"
+	b.edit(rev.DiscordThreadID, old.DiscordMessageID,
+		compose(coverageText(old), "🔄 the chosen task changed in Todoist, pick again"), b.buttons(old, buttonOpts{}))
+	return nil
+}
+
+const leftAsItIs = "_left as it is_"
+
+func init() {
+	registerKind(store.ProposalOverdue, kindView{
+		text:    func(b *Bot, p store.Proposal) string { return b.overdueText(p) },
+		buttons: func(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent { return overdueButtons(p, o) },
+		restale: func(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
+			return b.restaleInfo(ctx, rev, old, res, func(t todoist.Task, n map[string]string) any { return overdueInfoFor(t, n) })
+		},
+		left: leftAsItIs,
+	})
+	registerKind(store.ProposalNextCoverage, kindView{
+		text:    func(_ *Bot, p store.Proposal) string { return coverageText(p) },
+		buttons: func(_ *Bot, p store.Proposal, _ buttonOpts) []discordgo.MessageComponent { return coverageButtons(p) },
+		restale: restaleCoverage,
+		left:    leftAsItIs,
+	})
+	registerComponent(verbKeep, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onApply(ctx, i, id, apply.KindKeepToday, false)
+	}})
+	registerComponent(verbNextPick, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
+		b.onNextPick(ctx, i, id)
+	}})
+	registerComponent(verbResched, componentHandler{modal: func(b *Bot, i *discordgo.Interaction, id int64) {
+		b.openReschedModal(i, id) // the modal is the first response; there is no separate acknowledgement
+	}})
+	registerModal(verbReschedModal, func(b *Bot, i *discordgo.Interaction, id int64, data discordgo.ModalSubmitInteractionData) {
+		b.onReschedSubmit(i, id, data)
+	})
 }
 
 // noOpenReviewText answers /review-status when no review is open.

@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -46,7 +47,37 @@ const (
 	verbPlanDir      = "plandir"
 	verbPlanLaunch   = "planlaunch"
 	verbPlanRetry    = "planretry"
+	verbClose        = "close"
 )
+
+// componentHandler handles the taps of one verb. A handler with modal set opens a modal as the first response (no
+// acknowledgement, no run); any other is acknowledged first and then run in a goroutine.
+type componentHandler struct {
+	run   func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, extra string)
+	modal func(b *Bot, i *discordgo.Interaction, id int64)
+}
+
+var components = map[string]componentHandler{}
+
+// registerComponent adds the handler of a verb; a duplicate is a programming error.
+func registerComponent(verb string, h componentHandler) {
+	if _, dup := components[verb]; dup {
+		panic("bot: duplicate component verb " + verb)
+	}
+	components[verb] = h
+}
+
+type modalHandler = func(b *Bot, i *discordgo.Interaction, id int64, data discordgo.ModalSubmitInteractionData)
+
+var modals = map[string]modalHandler{}
+
+// registerModal adds the handler of a modal's submit; a duplicate is a programming error.
+func registerModal(verb string, h modalHandler) {
+	if _, dup := modals[verb]; dup {
+		panic("bot: duplicate modal verb " + verb)
+	}
+	modals[verb] = h
+}
 
 // customID builds "<verb>:<id>" plus optional ":<extra>" segments.
 func customID(verb string, id int64, extra ...string) string {

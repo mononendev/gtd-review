@@ -8,7 +8,6 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
-	"github.com/mononendev/gtd-review/internal/apply"
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
@@ -49,9 +48,11 @@ func (b *Bot) HandleInteraction(e *discordgo.InteractionCreate) {
 		b.spawn(func(ctx context.Context) { b.onCommand(ctx, i, name) })
 	case discordgo.InteractionMessageComponent:
 		data := i.MessageComponentData()
-		if verb, id, _, err := parseID(data.CustomID); err == nil && verb == verbResched {
-			b.openReschedModal(i, id) // the modal is the first response; there is no separate acknowledgement
-			return
+		if verb, id, _, err := parseID(data.CustomID); err == nil {
+			if h, ok := components[verb]; ok && h.modal != nil {
+				h.modal(b, i, id) // the modal is the first response; there is no separate acknowledgement
+				return
+			}
 		}
 		id := data.CustomID
 		if !b.ack(i, discordgo.InteractionResponseDeferredMessageUpdate, 0) {
@@ -89,30 +90,7 @@ func (b *Bot) followup(i *discordgo.Interaction, content string) {
 func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name string) {
 	switch name {
 	case cmdReview:
-		open, alive, aerr := b.openReviewAlive(ctx)
-		if aerr != nil {
-			b.log.Error("bot: check the open review", "err", aerr)
-			b.followup(i, "Could not check the open review: "+aerr.Error())
-			return
-		}
-		if alive {
-			b.followup(i, "A review is already open: "+b.reviewLink(open))
-			return
-		}
-		_, err := b.startReview(ctx, store.KindManual, func(r store.Review) {
-			b.followup(i, "Review started: "+b.reviewLink(r))
-		})
-		switch {
-		case errors.Is(err, store.ErrReviewOpen):
-			if r, ok, oerr := b.st.OpenReview(ctx); oerr == nil && ok {
-				b.followup(i, "A review is already open: "+b.reviewLink(r))
-				return
-			}
-			b.followup(i, "A review is already open.")
-		case err != nil:
-			b.log.Error("bot: review run", "err", err)
-			b.followup(i, "Review failed: "+err.Error())
-		}
+		b.onStartCommand(ctx, i, store.KindManual)
 	case cmdReviewStatus:
 		r, ok, err := b.openReviewAlive(ctx)
 		switch {
@@ -145,39 +123,55 @@ func (b *Bot) onComponent(ctx context.Context, i *discordgo.Interaction, customI
 		b.log.Warn("bot: unknown component", "custom_id", customIDStr)
 		return
 	}
-	switch verb {
-	case verbApply:
-		b.onApply(ctx, i, id, apply.KindApply, false)
-	case verbSomeday:
-		b.onApply(ctx, i, id, apply.KindSomeday, false)
-	case verbTrash:
-		b.onApply(ctx, i, id, apply.KindTrash, false)
-	case verbKeep:
-		b.onApply(ctx, i, id, apply.KindKeepToday, false)
-	case verbRetry:
-		kind, date, _ := strings.Cut(extra, ":")
-		if kind == "" {
-			kind = string(apply.KindApply)
-		}
-		b.onApplyReq(ctx, i, apply.Request{ProposalID: id, Kind: apply.Kind(kind), DueDate: date, Retry: true})
-	case verbNextPick:
-		b.onNextPick(ctx, i, id)
-	case verbDiscuss:
-		b.onDiscuss(ctx, i, id)
-	case verbPlan:
-		b.onPlan(ctx, i, id)
-	case verbPlanDir:
-		b.onPlanDir(ctx, i, id)
-	case verbPlanLaunch, verbPlanRetry:
-		b.onLaunchTap(ctx, i, id)
-	case verbApplyAll:
-		b.onApplyAll(ctx, i, id)
-	case verbNextPhase:
-		b.onNextPhase(ctx, i, id)
-	case verbDone:
-		b.onDone(ctx, i, id)
-	default:
+	h, ok := components[verb]
+	if !ok || h.run == nil {
 		b.log.Warn("bot: unknown component", "custom_id", customIDStr)
+		return
+	}
+	h.run(b, ctx, i, id, extra)
+}
+
+// onModalSubmit routes a modal submit to the handler of its verb. The handler answers within the 3-second window.
+func (b *Bot) onModalSubmit(i *discordgo.Interaction) {
+	data := i.ModalSubmitData()
+	verb, id, _, err := parseID(data.CustomID)
+	if err != nil {
+		b.log.Warn("bot: unknown modal", "custom_id", data.CustomID)
+		return
+	}
+	h, ok := modals[verb]
+	if !ok {
+		b.log.Warn("bot: unknown modal", "custom_id", data.CustomID)
+		return
+	}
+	h(b, i, id, data)
+}
+
+// onStartCommand starts a review of the given kind for a slash command and answers it.
+func (b *Bot) onStartCommand(ctx context.Context, i *discordgo.Interaction, kind string) {
+	open, alive, aerr := b.openReviewAlive(ctx)
+	if aerr != nil {
+		b.log.Error("bot: check the open review", "err", aerr)
+		b.followup(i, "Could not check the open review: "+aerr.Error())
+		return
+	}
+	if alive {
+		b.followup(i, "A review is already open: "+b.reviewLink(open))
+		return
+	}
+	_, err := b.startReview(ctx, kind, func(r store.Review) {
+		b.followup(i, "Review started: "+b.reviewLink(r))
+	})
+	switch {
+	case errors.Is(err, store.ErrReviewOpen):
+		if r, ok, oerr := b.st.OpenReview(ctx); oerr == nil && ok {
+			b.followup(i, "A review is already open: "+b.reviewLink(r))
+			return
+		}
+		b.followup(i, "A review is already open.")
+	case err != nil:
+		b.log.Error("bot: review run", "err", err)
+		b.followup(i, "Review failed: "+err.Error())
 	}
 }
 
@@ -270,7 +264,7 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 		ok = true
 		return
 	}
-	if p.Kind != store.ProposalInbox {
+	if viewOf(p.Kind).item == nil {
 		b.reply(m, onlyInboxText)
 		return
 	}

@@ -31,8 +31,8 @@ type Reviews interface {
 	StartReview(ctx context.Context, kind string) (store.Review, error)
 	// Supersede closes an open review as superseded and removes the buttons of its open items.
 	Supersede(ctx context.Context, reviewID int64) error
-	// Say posts a plain message in a review thread.
-	Say(threadID, text string) error
+	// Remind posts a reminder in a review thread.
+	Remind(threadID, text string) error
 }
 
 // Config holds the schedules. Location is the zone both specs are read in.
@@ -161,7 +161,7 @@ func (s *Scheduler) Nudge(ctx context.Context, rv Reviews) error {
 		noun = "item"
 	}
 	text := fmt.Sprintf("%d %s still open, oldest from %s", n, noun, since.In(loc).Format("2006-01-02"))
-	if err := rv.Say(rev.DiscordThreadID, text); err != nil {
+	if err := rv.Remind(rev.DiscordThreadID, text); err != nil {
 		return fmt.Errorf("post nudge: %w", err)
 	}
 	if err := s.st.SetReviewNudged(ctx, rev.ID); err != nil {
