@@ -1,2 +1,7 @@
 plan:
   defaultOnStartup: true
+# The first prompt carries Todoist, Discord and fetched-page text. Every write, shell command and MCP call in a
+# launched session asks Alex in tern; reads and web search run without asking. He can switch a session to yolo
+# himself after approving its plan.
+tools:
+  approvalMode: always-ask
