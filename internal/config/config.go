@@ -25,6 +25,7 @@ const (
 	EnvObsidianVaultName = "GTD_REVIEW_OBSIDIAN_VAULT_NAME"
 	EnvSchedule          = "GTD_REVIEW_SCHEDULE"
 	EnvNudgeSchedule     = "GTD_REVIEW_NUDGE_SCHEDULE"
+	EnvWeeklySchedule    = "GTD_REVIEW_WEEKLY_SCHEDULE"
 	EnvTZ                = "TZ"
 	EnvWriteMode         = "GTD_REVIEW_WRITE_MODE"
 	EnvAgentsSSHAddr     = "GTD_REVIEW_AGENTS_SSH_ADDR"
@@ -76,6 +77,7 @@ type Config struct {
 	ObsidianVaultName string
 	Schedule          string
 	NudgeSchedule     string
+	WeeklySchedule    string
 	TZ                string
 	WriteMode         WriteMode
 	AgentsSSHAddr     string
@@ -113,6 +115,7 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		ObsidianVaultName: get(EnvObsidianVaultName, "Vault"),
 		Schedule:          get(EnvSchedule, "30 7 * * 1-5"),
 		NudgeSchedule:     get(EnvNudgeSchedule, "0 12 * * 1-5"),
+		WeeklySchedule:    get(EnvWeeklySchedule, "0 19 * * 0"),
 		TZ:                get(EnvTZ, "America/New_York"),
 		WriteMode:         WriteMode(get(EnvWriteMode, string(WriteDryRun))),
 		AgentsSSHAddr:     get(EnvAgentsSSHAddr, "agents.example.internal:22"),
@@ -127,7 +130,7 @@ func load(getenv func(string) string, required []string) (Config, error) {
 		EnvDB: c.DB, EnvTodoistToken: c.TodoistToken, EnvAnthropicAPIKey: c.AnthropicAPIKey,
 		EnvDiscordMode: string(c.DiscordMode), EnvDiscordToken: c.DiscordToken, EnvDiscordUserID: c.DiscordUserID, EnvDiscordChannelID: c.DiscordChannelID,
 		EnvVaultPath: c.VaultPath, EnvModel: c.Model, EnvObsidianVaultName: c.ObsidianVaultName,
-		EnvSchedule: c.Schedule, EnvNudgeSchedule: c.NudgeSchedule, EnvTZ: c.TZ, EnvWriteMode: string(c.WriteMode),
+		EnvSchedule: c.Schedule, EnvNudgeSchedule: c.NudgeSchedule, EnvWeeklySchedule: c.WeeklySchedule, EnvTZ: c.TZ, EnvWriteMode: string(c.WriteMode),
 		EnvAgentsSSHAddr: c.AgentsSSHAddr, EnvAgentsSSHUser: c.AgentsSSHUser, EnvAgentsSSHKeyPath: c.AgentsSSHKeyPath,
 		EnvAgentsKnownHosts: c.AgentsKnownHosts, EnvPlanPromptPath: c.PlanPromptPath, EnvTernWebURL: c.TernWebURL,
 	}

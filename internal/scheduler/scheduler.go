@@ -1,5 +1,5 @@
-// Package scheduler runs the two timed jobs of the service: the daily review and the midday nudge. Both schedules are
-// cron specs evaluated in the configured time zone.
+// Package scheduler runs the timed jobs of the service: the daily review, the midday nudge and the weekly review. All
+// schedules are cron specs evaluated in the configured time zone.
 package scheduler
 
 import (
@@ -35,29 +35,36 @@ type Reviews interface {
 	Remind(threadID, text string) error
 }
 
-// Config holds the schedules. Location is the zone both specs are read in.
+// Config holds the schedules. Location is the zone all specs are read in.
 type Config struct {
-	Schedule      string // daily review, 5-field cron
-	NudgeSchedule string // nudge, 5-field cron
-	Location      *time.Location
-	Now           func() time.Time
-	Logger        *slog.Logger
+	Schedule       string // daily review, 5-field cron
+	NudgeSchedule  string // nudge, 5-field cron
+	WeeklySchedule string // weekly review, 5-field cron
+	Location       *time.Location
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
+
+// Job names, as accepted by Next and used in logs and errors.
+const (
+	JobDaily  = "daily review"
+	JobNudge  = "nudge"
+	JobWeekly = "weekly review"
+)
 
 // Scheduler owns the cron runner.
 type Scheduler struct {
-	cfg   Config
-	st    Store
-	cron  *cron.Cron
-	log   *slog.Logger
-	daily cron.EntryID
-	nudge cron.EntryID
+	cfg  Config
+	st   Store
+	cron *cron.Cron
+	log  *slog.Logger
+	jobs map[string]cron.EntryID
 
 	ctx context.Context
 	rv  Reviews
 }
 
-// New parses both schedules and returns a Scheduler that is not running yet. A bad spec is an error.
+// New parses the schedules and returns a Scheduler that is not running yet. A bad spec is an error.
 func New(cfg Config, st Store) (*Scheduler, error) {
 	if cfg.Location == nil {
 		return nil, errors.New("scheduler: no time zone")
@@ -68,14 +75,21 @@ func New(cfg Config, st Store) (*Scheduler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	s := &Scheduler{cfg: cfg, st: st, log: cfg.Logger}
+	s := &Scheduler{cfg: cfg, st: st, log: cfg.Logger, jobs: map[string]cron.EntryID{}}
 	s.cron = cron.New(cron.WithLocation(cfg.Location), cron.WithChain(cron.SkipIfStillRunning(cron.DiscardLogger)))
-	var err error
-	if s.daily, err = s.cron.AddFunc(s.spec(cfg.Schedule), func() { s.run("daily review", s.Daily) }); err != nil {
-		return nil, fmt.Errorf("scheduler: schedule %q: %w", cfg.Schedule, err)
-	}
-	if s.nudge, err = s.cron.AddFunc(s.spec(cfg.NudgeSchedule), func() { s.run("nudge", s.Nudge) }); err != nil {
-		return nil, fmt.Errorf("scheduler: nudge schedule %q: %w", cfg.NudgeSchedule, err)
+	for _, j := range []struct {
+		name, spec string
+		run        func(context.Context, Reviews) error
+	}{
+		{JobDaily, cfg.Schedule, s.Daily},
+		{JobNudge, cfg.NudgeSchedule, s.Nudge},
+		{JobWeekly, cfg.WeeklySchedule, s.Weekly},
+	} {
+		id, err := s.cron.AddFunc(s.spec(j.spec), func() { s.run(j.name, j.run) })
+		if err != nil {
+			return nil, fmt.Errorf("scheduler: %s schedule %q: %w", j.name, j.spec, err)
+		}
+		s.jobs[j.name] = id
 	}
 	return s, nil
 }
@@ -85,9 +99,9 @@ func (s *Scheduler) spec(spec string) string {
 	return "CRON_TZ=" + s.cfg.Location.String() + " " + spec
 }
 
-// Next returns the next daily-review and nudge times after from.
-func (s *Scheduler) Next(from time.Time) (daily, nudge time.Time) {
-	return s.cron.Entry(s.daily).Schedule.Next(from), s.cron.Entry(s.nudge).Schedule.Next(from)
+// Next returns the next time job (one of the Job constants) fires after from.
+func (s *Scheduler) Next(job string, from time.Time) time.Time {
+	return s.cron.Entry(s.jobs[job]).Schedule.Next(from)
 }
 
 // Start runs the jobs against rv until Stop. ctx is the context the jobs run with.
@@ -105,11 +119,24 @@ func (s *Scheduler) run(name string, job func(context.Context, Reviews) error) {
 	}
 }
 
-// Daily closes the open review as superseded, if there is one, then starts a daily review.
+// Daily starts a daily review. While a weekly review is open it only reminds in the weekly thread. On a day when
+// the weekly job fires it starts nothing: the weekly review replaces the daily one.
 func (s *Scheduler) Daily(ctx context.Context, rv Reviews) error {
-	open, ok, err := s.st.OpenReview(ctx)
+	open, ok, err := rv.OpenReview(ctx)
 	if err != nil {
-		return fmt.Errorf("read open review: %w", err)
+		// The Discord check failed: fall back to what the store says, so a daily review still starts.
+		s.log.Warn("scheduler: could not check the open review in Discord", "err", err)
+		open, ok, err = s.st.OpenReview(ctx)
+		if err != nil {
+			return fmt.Errorf("read open review: %w", err)
+		}
+	}
+	if ok && open.Kind == store.KindWeekly {
+		return s.pester(ctx, rv, open)
+	}
+	if s.weeklyToday(s.cfg.Now()) {
+		s.log.Info("scheduler: daily review skipped: weekly review runs today")
+		return nil
 	}
 	if ok {
 		s.log.Info("scheduler: superseding the open review", "review_id", open.ID)
@@ -125,11 +152,68 @@ func (s *Scheduler) Daily(ctx context.Context, rv Reviews) error {
 	return err
 }
 
+// Weekly closes the open review of any kind as superseded, then starts a weekly review.
+func (s *Scheduler) Weekly(ctx context.Context, rv Reviews) error {
+	open, ok, err := s.st.OpenReview(ctx)
+	if err != nil {
+		return fmt.Errorf("read open review: %w", err)
+	}
+	if ok {
+		s.log.Info("scheduler: superseding the open review", "review_id", open.ID)
+		if err := rv.Supersede(ctx, open.ID); err != nil {
+			return fmt.Errorf("supersede review %d: %w", open.ID, err)
+		}
+	}
+	_, err = rv.StartReview(ctx, store.KindWeekly)
+	if errors.Is(err, store.ErrReviewOpen) {
+		s.log.Warn("scheduler: a review was started meanwhile; no weekly review")
+		return nil
+	}
+	return err
+}
+
+// weeklyToday reports whether the weekly job fires on the calendar day of now, in the configured zone.
+func (s *Scheduler) weeklyToday(now time.Time) bool {
+	loc := s.cfg.Location
+	y, m, d := now.In(loc).Date()
+	start := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	tomorrow := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+	next := s.Next(JobWeekly, start.Add(-time.Nanosecond))
+	return !next.IsZero() && next.Before(tomorrow)
+}
+
+// pester reminds in the thread of an open weekly review. It does not record anything: it repeats at every slot.
+func (s *Scheduler) pester(ctx context.Context, rv Reviews, rev store.Review) error {
+	if rev.DiscordThreadID == "" {
+		return nil // the weekly review is still starting; its header is not posted yet
+	}
+	n, err := s.st.OpenItemCount(ctx, rev.ID)
+	if err != nil {
+		return fmt.Errorf("count open items: %w", err)
+	}
+	state := "no open items, tap Done on the header"
+	switch n {
+	case 0:
+	case 1:
+		state = "1 open item"
+	default:
+		state = fmt.Sprintf("%d open items", n)
+	}
+	text := fmt.Sprintf("⏰ Weekly review still open · phase %d of 6 · %s", rev.Phase, state)
+	if err := rv.Remind(rev.DiscordThreadID, text); err != nil {
+		return fmt.Errorf("post reminder: %w", err)
+	}
+	return nil
+}
+
 // Nudge posts one reminder in the open daily review's thread when it started today and still has open items.
 func (s *Scheduler) Nudge(ctx context.Context, rv Reviews) error {
 	rev, ok, err := rv.OpenReview(ctx)
 	if err != nil {
 		return fmt.Errorf("read open review: %w", err)
+	}
+	if ok && rev.Kind == store.KindWeekly {
+		return s.pester(ctx, rv, rev)
 	}
 	if !ok || rev.Kind != store.KindDaily || rev.NudgedAt != nil || rev.DiscordThreadID == "" {
 		return nil

@@ -58,6 +58,7 @@ func TestLoadDefaults(t *testing.T) {
 		EnvObsidianVaultName: {c.ObsidianVaultName, "Vault"},
 		EnvSchedule:          {c.Schedule, "30 7 * * 1-5"},
 		EnvNudgeSchedule:     {c.NudgeSchedule, "0 12 * * 1-5"},
+		EnvWeeklySchedule:    {c.WeeklySchedule, "0 19 * * 0"},
 		EnvTZ:                {c.TZ, "America/New_York"},
 		EnvWriteMode:         {string(c.WriteMode), "dry-run"},
 		EnvAgentsSSHAddr:     {c.AgentsSSHAddr, "agents.example.internal:22"},
@@ -74,11 +75,11 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadOverrides(t *testing.T) {
-	c, err := load(env(map[string]string{EnvModel: "claude-haiku-5-5", EnvTZ: "UTC", EnvWriteMode: "live", EnvVaultPath: "/x"}), nil)
+	c, err := load(env(map[string]string{EnvModel: "claude-haiku-5-5", EnvTZ: "UTC", EnvWriteMode: "live", EnvVaultPath: "/x", EnvWeeklySchedule: "0 18 * * 6"}), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Model != "claude-haiku-5-5" || c.TZ != "UTC" || c.WriteMode != WriteLive || c.VaultPath != "/x" {
+	if c.Model != "claude-haiku-5-5" || c.TZ != "UTC" || c.WriteMode != WriteLive || c.VaultPath != "/x" || c.WeeklySchedule != "0 18 * * 6" {
 		t.Errorf("overrides not applied: %+v", c)
 	}
 }

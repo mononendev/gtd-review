@@ -136,7 +136,7 @@ func TestSchedulerJobsDropAReviewWhoseThreadIsGone(t *testing.T) {
 			}
 			sched := func(e *env) *scheduler.Scheduler {
 				s, err := scheduler.New(scheduler.Config{
-					Schedule: "30 7 * * *", NudgeSchedule: "0 12 * * *", Location: e.bot.cfg.Location,
+					Schedule: "30 7 * * *", NudgeSchedule: "0 12 * * *", WeeklySchedule: "0 19 30 2 *", Location: e.bot.cfg.Location,
 					Now: time.Now,
 				}, e.st)
 				if err != nil {

@@ -66,7 +66,7 @@ func serveCmd() *cobra.Command {
 			})
 			// A bad schedule fails here, before the Discord session opens.
 			sched, err := scheduler.New(scheduler.Config{
-				Schedule: cfg.Schedule, NudgeSchedule: cfg.NudgeSchedule, Location: loc,
+				Schedule: cfg.Schedule, NudgeSchedule: cfg.NudgeSchedule, WeeklySchedule: cfg.WeeklySchedule, Location: loc,
 			}, st)
 			if err != nil {
 				return err

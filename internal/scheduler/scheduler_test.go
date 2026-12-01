@@ -24,7 +24,8 @@ func newYork(t *testing.T) *time.Location {
 }
 
 func cfgFor(t *testing.T) Config {
-	return Config{Schedule: "30 7 * * 1-5", NudgeSchedule: "0 12 * * 1-5", Location: newYork(t)}
+	// The weekly spec never fires (Feb 30), so the daily tests do not depend on the weekday they run on.
+	return Config{Schedule: "30 7 * * 1-5", NudgeSchedule: "0 12 * * 1-5", WeeklySchedule: "0 19 30 2 *", Location: newYork(t)}
 }
 
 func TestNewParsesGoodSpecs(t *testing.T) {
@@ -86,9 +87,36 @@ func TestSchedulesRunInTheConfiguredZone(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			daily, nudge := s.Next(c.from)
+			daily, nudge := s.Next(JobDaily, c.from), s.Next(JobNudge, c.from)
 			if !daily.Equal(c.daily) || !nudge.Equal(c.nudge) {
 				t.Fatalf("next = %s, %s; want %s, %s", daily.UTC(), nudge.UTC(), c.daily, c.nudge)
+			}
+		})
+	}
+}
+
+func TestWeeklyRunsSundayEveningInTheConfiguredZone(t *testing.T) {
+	cfg := cfgFor(t)
+	cfg.WeeklySchedule = "0 19 * * 0"
+	s, err := New(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		from, want time.Time
+	}{
+		// Sat 2026-12-05 -> Sun 2026-12-06 19:00 EST = Mon 00:00 UTC.
+		{"from a Saturday", utc(2026, 12, 5, 15, 0), utc(2026, 12, 7, 0, 0)},
+		// Sun 2027-03-07 19:00 EST has passed; the next Sunday, 03-14, is after the DST change: 19:00 EDT = 23:00 UTC.
+		{"across DST", utc(2027, 3, 8, 1, 0), utc(2027, 3, 14, 23, 0)},
+		// Sun 2026-10-25 19:00 EDT = 23:00 UTC has passed; Sun 11-01 is after the DST end: 19:00 EST = Mon 00:00 UTC.
+		{"across the end of DST", utc(2026, 10, 25, 23, 30), utc(2026, 11, 2, 0, 0)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := s.Next(JobWeekly, c.from); !got.Equal(c.want) {
+				t.Fatalf("next = %s, want %s", got.UTC(), c.want)
 			}
 		})
 	}
@@ -418,5 +446,110 @@ func TestDailyIgnoresAFailedDiscordCheck(t *testing.T) {
 	}
 	if want := []string{fmt.Sprintf("supersede:%d", old.ID), "start:daily"}; !slices.Equal(f.rv.calls, want) {
 		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
+	}
+}
+
+func TestDailyWithAWeeklyReviewOpenOnlyReminds(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	r := f.openReview(store.KindWeekly)
+	if err := f.st.SetReviewPhase(ctx, r.ID, 3); err != nil {
+		t.Fatal(err)
+	}
+	f.addItem(r.ID, utc(2026, 11, 20, 15, 0))
+	f.addItem(r.ID, utc(2026, 11, 21, 15, 0))
+
+	if err := f.s.Daily(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.rv.calls) != 0 {
+		t.Fatalf("calls = %v, want none", f.rv.calls)
+	}
+	want := fmt.Sprintf("thread-%d: ⏰ Weekly review still open · phase 3 of 6 · 2 open items", r.ID)
+	if !slices.Equal(f.rv.said, []string{want}) {
+		t.Fatalf("said = %q, want %q", f.rv.said, want)
+	}
+	if cur, ok, _ := f.st.OpenReview(ctx); !ok || cur.ID != r.ID {
+		t.Fatalf("weekly review no longer open: %+v", cur)
+	}
+}
+
+func TestPesterTextForOneAndNoOpenItems(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	r := f.openReview(store.KindWeekly)
+	if err := f.s.Nudge(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, f.rv.said[0], "phase 1 of 6 · no open items, tap Done on the header")
+	f.addItem(r.ID, utc(2026, 11, 20, 15, 0))
+	if err := f.s.Nudge(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, f.rv.said[1], "phase 1 of 6 · 1 open item")
+}
+
+func TestNudgeWithAWeeklyReviewOpenRemindsEveryTime(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	r := f.openReview(store.KindWeekly)
+	f.addItem(r.ID, utc(2026, 11, 20, 15, 0))
+	for range 3 {
+		if err := f.s.Nudge(ctx, f.rv); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.rv.said) != 3 {
+		t.Fatalf("said %d times: %q", len(f.rv.said), f.rv.said)
+	}
+	if got, _ := f.st.GetReview(ctx, r.ID); got.NudgedAt != nil {
+		t.Fatal("pester recorded nudged_at")
+	}
+}
+
+func TestPesterReportsAFailedPost(t *testing.T) {
+	f := newFixture(t)
+	f.openReview(store.KindWeekly)
+	f.rv.sayErr = errors.New("discord down")
+	err := f.s.Nudge(context.Background(), f.rv)
+	if err == nil || !strings.Contains(err.Error(), "post reminder") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDailyOnTheWeeklyDayStartsNothing(t *testing.T) {
+	f := newFixture(t, func(c *Config) { c.WeeklySchedule = "0 19 * * *" })
+	old := f.openReview(store.KindManual)
+	if err := f.s.Daily(context.Background(), f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.rv.calls) != 0 {
+		t.Fatalf("calls = %v, want none", f.rv.calls)
+	}
+	if cur, ok, _ := f.st.OpenReview(context.Background()); !ok || cur.ID != old.ID {
+		t.Fatal("the open review was touched")
+	}
+}
+
+func TestWeeklySupersedesAnOpenDailyReviewAndStartsWeekly(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	old := f.openReview(store.KindDaily)
+	if err := f.s.Weekly(ctx, f.rv); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{fmt.Sprintf("supersede:%d", old.ID), "start:weekly"}; !slices.Equal(f.rv.calls, want) {
+		t.Fatalf("calls = %v, want %v", f.rv.calls, want)
+	}
+	cur, ok, err := f.st.OpenReview(ctx)
+	if err != nil || !ok || cur.Kind != store.KindWeekly || cur.ID == old.ID {
+		t.Fatalf("open review = %+v ok %v err %v", cur, ok, err)
+	}
+}
+
+func TestWeeklyIgnoresAReviewThatOpenedMeanwhile(t *testing.T) {
+	f := newFixture(t)
+	if err := f.s.Weekly(context.Background(), racingReviews{f.rv}); err != nil {
+		t.Fatalf("err = %v", err)
 	}
 }
