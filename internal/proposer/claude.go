@@ -115,9 +115,8 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 	if correction != "" {
 		blocks = append(blocks, anthropic.NewTextBlock(reviseMessage(correction)))
 	}
-	messages := []anthropic.MessageParam{anthropic.NewUserMessage(blocks...)}
-
 	params := anthropic.MessageNewParams{
+		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(blocks...)},
 		Model:     anthropic.Model(c.model),
 		MaxTokens: maxTokens,
 		System: []anthropic.TextBlockParam{{
@@ -134,8 +133,22 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		},
 	}
 
-	// A turn that fetched pages can end with pause_turn (the server-side tool loop hit its cap): send the partial
-	// answer back and let the model continue.
+	text, err := c.send(ctx, params, in.TaskID)
+	if err != nil {
+		return Proposal{}, err
+	}
+	p, err := ParseProposal([]byte(text))
+	if err != nil {
+		return Proposal{}, fmt.Errorf("claude response for task %s: %w", in.TaskID, err)
+	}
+	return p, nil
+}
+
+// send runs params and returns the answer text: the last
+// text block, which is valid JSON. A turn that fetched pages can end with pause_turn (the server-side tool loop hit
+// its cap): the partial answer is sent back and the model continues. logID names the call in errors and logs.
+func (c *Claude) send(ctx context.Context, params anthropic.MessageNewParams, logID string) (string, error) {
+	messages := params.Messages
 	var msg *anthropic.Message
 	for pause := 0; ; pause++ {
 		params.Messages = messages
@@ -143,14 +156,14 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		var err error
 		msg, err = c.client.Messages.New(ctx, params)
 		if err != nil {
-			return Proposal{}, fmt.Errorf("claude request for task %s: %w", in.TaskID, err)
+			return "", fmt.Errorf("claude request for task %s: %w", logID, err)
 		}
-		c.record(in, msg, time.Since(start))
+		c.record(logID, msg, time.Since(start))
 		if msg.StopReason != anthropic.StopReasonPauseTurn {
 			break
 		}
 		if pause == maxPauses {
-			return Proposal{}, fmt.Errorf("claude paused %d times for task %s", pause+1, in.TaskID)
+			return "", fmt.Errorf("claude paused %d times for task %s", pause+1, logID)
 		}
 		messages = append(messages, msg.ToParam())
 	}
@@ -158,7 +171,7 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 	switch msg.StopReason {
 	case anthropic.StopReasonEndTurn, anthropic.StopReasonStopSequence:
 	default:
-		return Proposal{}, fmt.Errorf("claude stopped with %q for task %s", msg.StopReason, in.TaskID)
+		return "", fmt.Errorf("claude stopped with %q for task %s", msg.StopReason, logID)
 	}
 	// The answer is the last text block: text before a fetch ("let me look at the link") is not JSON.
 	var text string
@@ -168,21 +181,17 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		}
 	}
 	if text == "" {
-		return Proposal{}, fmt.Errorf("claude returned no text for task %s", in.TaskID)
+		return "", fmt.Errorf("claude returned no text for task %s", logID)
 	}
 	if !json.Valid([]byte(text)) {
-		return Proposal{}, fmt.Errorf("claude returned invalid JSON for task %s", in.TaskID)
+		return "", fmt.Errorf("claude returned invalid JSON for task %s", logID)
 	}
-	p, err := ParseProposal([]byte(text))
-	if err != nil {
-		return Proposal{}, fmt.Errorf("claude response for task %s: %w", in.TaskID, err)
-	}
-	return p, nil
+	return text, nil
 }
 
 // record adds one API call to the totals and logs it, including the web fetches it made. A failed fetch is only
 // logged: the model sees the error as the tool result and answers anyway.
-func (c *Claude) record(in ProposalInput, msg *anthropic.Message, took time.Duration) {
+func (c *Claude) record(logID string, msg *anthropic.Message, took time.Duration) {
 	u := Usage{
 		Calls:               1,
 		InputTokens:         msg.Usage.InputTokens,
@@ -200,7 +209,7 @@ func (c *Claude) record(in ProposalInput, msg *anthropic.Message, took time.Dura
 	c.totals.WebFetches += u.WebFetches
 	c.mu.Unlock()
 	c.log.Info("claude call",
-		"task_id", in.TaskID, "model", c.model, "stop_reason", string(msg.StopReason),
+		"task_id", logID, "model", c.model, "stop_reason", string(msg.StopReason),
 		"input_tokens", u.InputTokens, "cached_input_tokens", u.CacheReadTokens,
 		"cache_creation_tokens", u.CacheCreationTokens, "output_tokens", u.OutputTokens,
 		"web_fetches", u.WebFetches, "duration_ms", took.Milliseconds())
@@ -210,9 +219,9 @@ func (c *Claude) record(in ProposalInput, msg *anthropic.Message, took time.Dura
 		}
 		r := b.AsWebFetchToolResult().Content
 		if r.Type == "web_fetch_tool_result_error" {
-			c.log.Warn("web fetch failed", "task_id", in.TaskID, "error_code", string(r.ErrorCode))
+			c.log.Warn("web fetch failed", "task_id", logID, "error_code", string(r.ErrorCode))
 		} else {
-			c.log.Info("web fetch", "task_id", in.TaskID, "url", r.URL)
+			c.log.Info("web fetch", "task_id", logID, "url", r.URL)
 		}
 	}
 }

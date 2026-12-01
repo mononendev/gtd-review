@@ -4,7 +4,9 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"sort"
@@ -205,6 +207,87 @@ func (r *Runner) item(ctx context.Context, t todoist.Task) (Item, error) {
 	}
 	r.dated(&in)
 	return Item{Task: t, Capture: capture, Fingerprint: todoist.Fingerprint(t), Input: in}, nil
+}
+
+// ActivationItem builds the item for a Someday/Maybe task that Alex wants to activate. It is an Inbox-style item
+// whose proposal must be a next action in a real project.
+func (r *Runner) ActivationItem(ctx context.Context, t todoist.Task) (Item, error) {
+	it, err := r.item(ctx, t)
+	if err != nil {
+		return Item{}, err
+	}
+	it.Input.Source = proposer.SourceActivate
+	return it, nil
+}
+
+// NoteIndex lists every note path under the vault's write roots, sorted.
+func (r *Runner) NoteIndex() []string { return r.v.NoteIndex() }
+
+const (
+	scanDays      = 7
+	maxScanRunes  = 12000
+	maxActionText = 500
+)
+
+// ScanDailyNotes reads the daily notes of the last 7 days (not today), newest first, and asks the proposer for
+// actions that no open task covers. It returns the actions and the paths of the notes it read. With no notes
+// there is no API call. The notes are not changed.
+func (r *Runner) ScanDailyNotes(ctx context.Context) (actions []proposer.ScannedAction, notePaths []string, err error) {
+	today := r.today()
+	var notes []proposer.DailyNote
+	for d := 1; d <= scanDays; d++ {
+		day := today.AddDate(0, 0, -d)
+		p := "Daily Notes/" + day.Format("01-02-2006") + ".md"
+		body, err := r.v.ReadNote(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if strings.TrimSpace(body) == "" {
+			continue
+		}
+		if rs := []rune(body); len(rs) > maxScanRunes {
+			body = string(rs[:maxScanRunes])
+		}
+		notes = append(notes, proposer.DailyNote{Path: p, Date: day, Body: body})
+		notePaths = append(notePaths, p)
+	}
+	if len(notes) == 0 {
+		return nil, nil, nil
+	}
+	scanner, ok := r.p.(proposer.NoteScanner)
+	if !ok {
+		return nil, nil, errors.New("review: the proposer cannot scan notes")
+	}
+	tasks, err := r.todo.ListTasks(ctx, todoist.TaskQuery{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("review: tasks: %w", err)
+	}
+	var open []string
+	for _, t := range tasks {
+		if !t.Checked && !t.IsDeleted {
+			open = append(open, t.Content)
+		}
+	}
+	found, err := scanner.ScanNotes(ctx, proposer.ScanInput{Today: today, Notes: notes, OpenTasks: open})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, a := range found {
+		if !slices.Contains(notePaths, a.NotePath) || strings.TrimSpace(a.Text) == "" {
+			continue
+		}
+		if rs := []rune(a.Text); len(rs) > maxActionText {
+			a.Text = string(rs[:maxActionText])
+		}
+		actions = append(actions, a)
+		if len(actions) == proposer.MaxScannedActions {
+			break
+		}
+	}
+	return actions, notePaths, nil
 }
 
 // IsCapture reports whether the item is a vault capture rather than an Inbox task.

@@ -111,6 +111,11 @@ func BuildUserMessage(in ProposalInput) string {
 		b.WriteString("Propose.")
 		return b.String()
 	}
+	if in.Source == SourceActivate {
+		b.WriteString("This task is in Someday/Maybe and Alex wants to activate it now. Answer `task` with the first physical " +
+			"action as the title, the project it belongs to (not Inbox, not Someday/Maybe), its context labels and " +
+			"next=true; or `unsure` with one short question.\n\n")
+	}
 	section(&b, "capture", esc(in.Content))
 	if in.OriginalCapture != "" {
 		section(&b, "original_capture", esc(in.OriginalCapture))

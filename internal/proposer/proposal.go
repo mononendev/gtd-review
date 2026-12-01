@@ -53,10 +53,15 @@ const (
 const (
 	SourceInbox   = "inbox"
 	SourceCapture = "capture"
+	// SourceActivate is a Someday/Maybe task that Alex wants to activate in the weekly review.
+	SourceActivate = "activate"
 )
 
 // CaptureActions lists the actions a capture may get.
 var CaptureActions = []string{ActionNote, ActionUnsure}
+
+// ActivateActions lists the actions an activation may get.
+var ActivateActions = []string{ActionTask, ActionUnsure}
 
 // NoteProposal is a vault note to create or append to.
 type NoteProposal struct {
@@ -152,7 +157,7 @@ type NoteCandidate struct {
 
 // ProposalInput is the raw item under review.
 type ProposalInput struct {
-	// Source is SourceInbox (default when empty) or SourceCapture. A capture has no TaskID; Content is the text
+	// Source is SourceInbox (default when empty), SourceCapture or SourceActivate. A capture has no TaskID; Content is the text
 	// to put in the vault.
 	Source  string
 	TaskID  string

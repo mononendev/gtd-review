@@ -600,3 +600,58 @@ func TestReplyField(t *testing.T) {
 		t.Errorf("parse: %+v %v", got, err)
 	}
 }
+
+func TestBuildSchemaActivate(t *testing.T) {
+	enum := BuildSchema(testPC(), SourceActivate)["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]any)
+	if want := []any{"task", "unsure"}; !slices.Equal(enum, want) {
+		t.Errorf("activate action enum = %v, want %v", enum, want)
+	}
+}
+
+func TestValidateActivate(t *testing.T) {
+	vc := testVC(false)
+	vc.Source = SourceActivate
+	task := func(f func(*Proposal)) Proposal { p := validTask(); p.Next = true; f(&p); return p }
+	cases := []struct {
+		name string
+		p    Proposal
+		want string
+	}{
+		{"ok", task(func(*Proposal) {}), ""},
+		{"unsure", Proposal{Action: ActionUnsure, Labels: []string{}, FirstActions: []string{}, Question: ptr("which?"), Reason: "r"}, ""},
+		{"trash", Proposal{Action: ActionTrash, Labels: []string{}, FirstActions: []string{}, Reason: "r"}, "only be task or unsure"},
+		{"no next", task(func(p *Proposal) { p.Next = false }), "next=true"},
+		{"someday", task(func(p *Proposal) { p.Project = ptr("Someday/Maybe") }), "other than Inbox and Someday/Maybe"},
+		{"no project", task(func(p *Proposal) { p.Project = nil }), "other than Inbox and Someday/Maybe"},
+		{"first actions", task(func(p *Proposal) { p.FirstActions = []string{"a"} }), "must be empty"},
+		{"note", task(func(p *Proposal) {
+			p.Note = &NoteProposal{Path: "10-Resources/Development/x.md", Mode: NoteCreate, Title: "X", Body: "b"}
+		}), "must be empty"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := Validate(c.p, vc)
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestBuildUserMessageActivate(t *testing.T) {
+	msg := BuildUserMessage(ProposalInput{Source: SourceActivate, Content: "learn piano", Today: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)})
+	if !strings.HasPrefix(msg, "This task is in Someday/Maybe and Alex wants to activate it now.") {
+		t.Errorf("message does not start with the activation paragraph:\n%s", msg)
+	}
+	for _, want := range []string{"<capture>\nlearn piano\n</capture>", "<today>2026-11-30 Mon</today>", "Propose."} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message lacks %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(BuildUserMessage(ProposalInput{Content: "x"}), "Someday/Maybe") {
+		t.Error("inbox message has the activation paragraph")
+	}
+}

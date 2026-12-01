@@ -16,7 +16,7 @@ type ValidationContext struct {
 	Labels     []string        // live Todoist labels; see ProposalLabels
 	PlanDirs   []string        // allowed plan_dir values; empty means plan_dir must be null
 	Candidates []NoteCandidate // this item's candidate notes
-	Source     string          // SourceInbox (default) or SourceCapture
+	Source     string          // SourceInbox (default), SourceCapture or SourceActivate
 	// NoteExists reports whether a vault-relative path exists (create needs it absent, append present).
 	NoteExists func(path string) bool
 }
@@ -77,8 +77,13 @@ func Validate(p Proposal, vc ValidationContext) error {
 	if !slices.Contains(Actions, p.Action) {
 		return fmt.Errorf("unknown action %q", p.Action)
 	}
-	if vc.Source == SourceCapture {
+	switch vc.Source {
+	case SourceCapture:
 		if err := validateCapture(p); err != nil {
+			return err
+		}
+	case SourceActivate:
+		if err := validateActivate(p); err != nil {
 			return err
 		}
 	}
@@ -184,6 +189,26 @@ func validateCapture(p Proposal) error {
 		return fmt.Errorf("labels, next, priority and due must be empty for a vault capture")
 	case len(p.FirstActions) > 0, p.PlanDir != nil, p.RelatedNote != nil:
 		return fmt.Errorf("first_actions, plan_dir and related_note must be empty for a vault capture")
+	}
+	return nil
+}
+
+// validateActivate checks the activation-only rules: a next action in a real project, or one question.
+func validateActivate(p Proposal) error {
+	if !slices.Contains(ActivateActions, p.Action) {
+		return fmt.Errorf("an activation can only be task or unsure, not %q", p.Action)
+	}
+	if len(p.FirstActions) > 0 || p.Note != nil {
+		return fmt.Errorf("first_actions and note must be empty for an activation")
+	}
+	if p.Action != ActionTask {
+		return nil
+	}
+	if !p.Next {
+		return fmt.Errorf("activation needs next=true")
+	}
+	if p.Project == nil || *p.Project == InboxProject || *p.Project == SomedayProject {
+		return fmt.Errorf("activation needs a project other than %s and %s", InboxProject, SomedayProject)
 	}
 	return nil
 }

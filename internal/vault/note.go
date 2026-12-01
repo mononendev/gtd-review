@@ -3,6 +3,7 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -64,6 +65,35 @@ func CheckPath(p string) error {
 		}
 	}
 	return nil
+}
+
+// maxReadBytes caps what ReadNote returns.
+const maxReadBytes = 64 << 10
+
+// ReadNote returns the text of the note at p (at most 64 KiB). p must pass CheckPath. A missing note gives an error
+// that matches fs.ErrNotExist; a symlink or other non-regular file is refused.
+func (v *Vault) ReadNote(p string) (string, error) {
+	if err := CheckPath(p); err != nil {
+		return "", fmt.Errorf("vault: %w", err)
+	}
+	full := filepath.Join(v.root, filepath.FromSlash(p))
+	fi, err := os.Lstat(full)
+	if err != nil {
+		return "", fmt.Errorf("vault: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("vault: %s is not a regular file", p)
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return "", fmt.Errorf("vault: %w", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxReadBytes))
+	if err != nil {
+		return "", fmt.Errorf("vault: read %s: %w", p, err)
+	}
+	return string(b), nil
 }
 
 // Exists reports whether the note at p exists. p must pass CheckPath.

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -595,5 +596,31 @@ func TestRenderNoteValueWithPlaceholder(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("RenderNote lacks %q in\n%s", want, got)
 		}
+	}
+}
+
+func TestReadNote(t *testing.T) {
+	v := newVault(t)
+	put(t, v.Root(), "Daily Notes/11-30-2026.md", "# Day\nwalk")
+	got, err := v.ReadNote("Daily Notes/11-30-2026.md")
+	if err != nil || got != "# Day\nwalk" {
+		t.Fatalf("ReadNote = %q, %v", got, err)
+	}
+	if _, err := v.ReadNote("Daily Notes/11-29-2026.md"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing note: err = %v, want fs.ErrNotExist", err)
+	}
+	if _, err := v.ReadNote("../x.md"); err == nil {
+		t.Error("bad path accepted")
+	}
+	if err := os.Symlink(filepath.Join(v.Root(), "Daily Notes/11-30-2026.md"), filepath.Join(v.Root(), "Daily Notes/link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.ReadNote("Daily Notes/link.md"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("symlink: err = %v", err)
+	}
+	put(t, v.Root(), "Daily Notes/big.md", strings.Repeat("x", 100<<10))
+	got, err = v.ReadNote("Daily Notes/big.md")
+	if err != nil || len(got) != 64<<10 {
+		t.Errorf("big note: len %d, err %v; want 64 KiB", len(got), err)
 	}
 }

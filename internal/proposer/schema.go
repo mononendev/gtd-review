@@ -76,8 +76,11 @@ func nullableString() map[string]any { return map[string]any{"type": []any{"stri
 func BuildSchema(pc PromptContext, source string) map[string]any {
 	capture := source == SourceCapture
 	acts := Actions
-	if capture {
+	switch source {
+	case SourceCapture:
 		acts = CaptureActions
+	case SourceActivate:
+		acts = ActivateActions
 	}
 	actions := make([]any, len(acts))
 	for i, a := range acts {

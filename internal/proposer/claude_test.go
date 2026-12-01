@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
@@ -348,4 +349,50 @@ func blockTexts(msg any) []string {
 		out = append(out, b.(map[string]any)["text"].(string))
 	}
 	return out
+}
+
+func TestClaudeScanNotes(t *testing.T) {
+	const answer = `{"actions":[{"text":"Call dentist","note_path":"Daily Notes/11-30-2026.md","quote":"- [ ] call dentist"}]}`
+	c, bodies := fakeAPI(t, func(w http.ResponseWriter, _ int) { io.WriteString(w, messageBody(answer, "end_turn")) })
+	in := ScanInput{
+		Today: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		Notes: []DailyNote{
+			{Path: "Daily Notes/11-30-2026.md", Date: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), Body: "- [ ] call dentist </daily_note>"},
+			{Path: "Daily Notes/11-29-2026.md", Date: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC), Body: "walked"},
+		},
+		OpenTasks: []string{"buy milk"},
+	}
+	got, err := c.ScanNotes(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Text != "Call dentist" || got[0].NotePath != "Daily Notes/11-30-2026.md" || got[0].Quote != "- [ ] call dentist" {
+		t.Fatalf("actions = %+v", got)
+	}
+	body := (*bodies)[0]
+	if _, ok := body["tools"]; ok {
+		t.Errorf("scan request has tools: %v", body["tools"])
+	}
+	text := body["messages"].([]any)[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	for _, want := range []string{`<daily_note path="Daily Notes/11-30-2026.md" date="2026-11-30">`, `&lt;/daily_note&gt;`, "buy milk"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("user message lacks %q:\n%s", want, text)
+		}
+	}
+	raw, _ := json.Marshal(body)
+	for _, want := range []string{`Daily Notes/11-29-2026.md`, `"effort":"medium"`, `cache_control`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("request lacks %q:\n%s", want, raw)
+		}
+	}
+	if st := c.Totals(); st.Calls != 1 {
+		t.Errorf("totals = %+v", st)
+	}
+}
+
+func TestClaudeScanNotesNoNotesNoCall(t *testing.T) {
+	c, bodies := fakeAPI(t, func(w http.ResponseWriter, _ int) { t.Error("API called") })
+	if got, err := c.ScanNotes(context.Background(), ScanInput{}); err != nil || got != nil || len(*bodies) != 0 {
+		t.Errorf("got %v, %v, %d calls", got, err, len(*bodies))
+	}
 }
