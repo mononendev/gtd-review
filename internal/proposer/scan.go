@@ -75,11 +75,28 @@ func scanUserMessage(in ScanInput) string {
 	return b.String()
 }
 
-func scanSchema(paths []string) map[string]any {
-	enum := make([]any, len(paths))
-	for i, p := range paths {
-		enum[i] = p
+// scanPaths returns the note paths of the scan, in order.
+func scanPaths(notes []DailyNote) []string {
+	paths := make([]string, len(notes))
+	for i, n := range notes {
+		paths[i] = n.Path
 	}
+	return paths
+}
+
+// decodeScan decodes the JSON text a provider ("claude" or "local") returned for a notes scan.
+func decodeScan(text, provider string) ([]ScannedAction, error) {
+	var out struct {
+		Actions []ScannedAction `json:"actions"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return nil, fmt.Errorf("%s response for %s: %w", provider, scanLogID, err)
+	}
+	return out.Actions, nil
+}
+
+func scanSchema(paths []string) map[string]any {
+	enum := anySlice(paths)
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -107,10 +124,6 @@ func (c *Claude) ScanNotes(ctx context.Context, in ScanInput) ([]ScannedAction, 
 	if len(in.Notes) == 0 {
 		return nil, nil
 	}
-	paths := make([]string, len(in.Notes))
-	for i, n := range in.Notes {
-		paths[i] = n.Path
-	}
 	params := anthropic.MessageNewParams{
 		Model:     anthropic.Model(c.model),
 		MaxTokens: maxTokens,
@@ -121,18 +134,12 @@ func (c *Claude) ScanNotes(ctx context.Context, in ScanInput) ([]ScannedAction, 
 		Messages: []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(scanUserMessage(in)))},
 		OutputConfig: anthropic.OutputConfigParam{
 			Effort: anthropic.OutputConfigEffortMedium,
-			Format: anthropic.JSONOutputFormatParam{Schema: scanSchema(paths)},
+			Format: anthropic.JSONOutputFormatParam{Schema: scanSchema(scanPaths(in.Notes))},
 		},
 	}
 	text, err := c.send(ctx, params, scanLogID)
 	if err != nil {
 		return nil, err
 	}
-	var out struct {
-		Actions []ScannedAction `json:"actions"`
-	}
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return nil, fmt.Errorf("claude response for %s: %w", scanLogID, err)
-	}
-	return out.Actions, nil
+	return decodeScan(text, "claude")
 }

@@ -150,10 +150,9 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 			if len(info.ExampleTasks) < maxExamples {
 				info.ExampleTasks = append(info.ExampleTasks, t.Content)
 			}
-			l := todoist.NormalizeLabels(t.Labels)
-			if slices.Contains(l, proposer.LabelNext) {
+			if slices.Contains(t.Labels, proposer.LabelNext) {
 				info.NextHolders = append(info.NextHolders, proposer.TaskRef{
-					ID: t.ID, Content: t.Content, WaitingFor: slices.Contains(l, proposer.LabelWaitingFor),
+					ID: t.ID, Content: t.Content, WaitingFor: slices.Contains(t.Labels, proposer.LabelWaitingFor),
 				})
 			}
 		}
@@ -305,7 +304,7 @@ func (r *Runner) ScanDailyNotes(ctx context.Context) (actions []proposer.Scanned
 	var notes []proposer.DailyNote
 	for d := 1; d <= scanDays; d++ {
 		day := today.AddDate(0, 0, -d)
-		p := "Daily Notes/" + day.Format("01-02-2006") + ".md"
+		p := vault.DailyPath(day)
 		body, err := r.v.ReadNote(p)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -446,7 +445,7 @@ func (r *Runner) candidates(g *vault.Graph, search string, linkText ...string) [
 	}
 	var nbrs []string
 	for p := range score {
-		if !seen[p] && vault.CheckPath(p) == nil && !strings.HasPrefix(p, "Daily Notes/") {
+		if !seen[p] && vault.CheckPath(p) == nil && !vault.IsDaily(p) {
 			nbrs = append(nbrs, p)
 		}
 	}
@@ -497,7 +496,7 @@ func (r *Runner) today() time.Time {
 // dated fills in's date and today's daily note: when Daily Notes/MM-DD-YYYY.md exists it becomes the first candidate.
 func (r *Runner) dated(in *proposer.ProposalInput) {
 	in.Today = r.today()
-	in.DailyNotePath = "Daily Notes/" + in.Today.Format("01-02-2006") + ".md"
+	in.DailyNotePath = vault.DailyPath(in.Today)
 	c, ok := r.v.Note(in.DailyNotePath)
 	in.DailyNoteExists = ok
 	if !ok {
@@ -602,7 +601,7 @@ func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []propose
 
 // Usage returns the proposer's token totals so far, or zero when the proposer does not count tokens.
 func (r *Runner) Usage() proposer.Usage {
-	if u, ok := r.p.(interface{ Totals() proposer.Usage }); ok {
+	if u, ok := r.p.(proposer.UsageReporter); ok {
 		return u.Totals()
 	}
 	return proposer.Usage{}

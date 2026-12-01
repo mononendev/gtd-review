@@ -420,3 +420,15 @@ func TestLocalWarmRequest(t *testing.T) {
 		t.Errorf("totals = %+v", got)
 	}
 }
+
+func TestLocalOversizeBodyIsUnavailable(t *testing.T) {
+	big := strings.Repeat(" ", 5<<20)
+	l, s := fakeLocal(t, LocalConfig{}, func(w http.ResponseWriter, _ int) { io.WriteString(w, big) })
+	_, err := l.Propose(ctxWith(testPC()), ProposalInput{TaskID: "1", Content: "c"})
+	if !errors.Is(err, ErrLocalUnavailable) {
+		t.Fatalf("err = %v, want ErrLocalUnavailable", err)
+	}
+	if n := s.n.Load(); n != 3 {
+		t.Errorf("requests = %d, want 3", n)
+	}
+}

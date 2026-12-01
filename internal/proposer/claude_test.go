@@ -396,3 +396,22 @@ func TestClaudeScanNotesNoNotesNoCall(t *testing.T) {
 		t.Errorf("got %v, %v, %d calls", got, err, len(*bodies))
 	}
 }
+
+func TestClaudeSendSkipsEmptyTrailingTextBlock(t *testing.T) {
+	c, _ := fakeAPI(t, func(w http.ResponseWriter, _ int) {
+		b, _ := json.Marshal(map[string]any{
+			"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-test",
+			"content":     []any{map[string]any{"type": "text", "text": unsureJSON}, map[string]any{"type": "text", "text": ""}},
+			"stop_reason": "end_turn", "stop_sequence": nil,
+			"usage": map[string]any{"input_tokens": 1, "output_tokens": 1},
+		})
+		w.Write(b)
+	})
+	p, err := c.Propose(ctxWith(testPC()), ProposalInput{TaskID: "1", Content: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Action != ActionUnsure {
+		t.Errorf("action = %q", p.Action)
+	}
+}

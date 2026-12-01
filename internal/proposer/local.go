@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -23,6 +22,8 @@ const (
 	localAttempts          = 3
 	localDefaultBackoff    = 2 * time.Second
 	localErrBodyBytes      = 300
+	// localMaxBodyBytes caps a response body; a larger one counts as an unavailable endpoint.
+	localMaxBodyBytes = 4 << 20
 )
 
 // LocalConfig configures the OpenAI-compatible (llama.cpp llama-server) proposer.
@@ -43,13 +44,13 @@ type Local struct {
 	client *http.Client
 	log    *slog.Logger
 
-	mu     sync.Mutex
-	totals Usage
+	totals usageTotals
 }
 
 var (
-	_ Proposer = (*Local)(nil)
-	_ Warmer   = (*Local)(nil)
+	_ Proposer      = (*Local)(nil)
+	_ Warmer        = (*Local)(nil)
+	_ UsageReporter = (*Local)(nil)
 )
 
 // NewLocal returns a proposer for cfg.
@@ -62,11 +63,7 @@ func NewLocal(cfg LocalConfig) *Local {
 }
 
 // Totals returns the token usage summed over every call so far.
-func (l *Local) Totals() Usage {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.totals
-}
+func (l *Local) Totals() Usage { return l.totals.get() }
 
 // Propose implements Proposer.
 func (l *Local) Propose(ctx context.Context, in ProposalInput) (Proposal, error) {
@@ -131,10 +128,19 @@ type chatResponse struct {
 	} `json:"timings"`
 }
 
-func (l *Local) request(system, user string, schemaName string, schema map[string]any) chatRequest {
-	max := localMaxTokens
+// jsonSchemaFormat returns the strict json_schema response format for schema.
+func jsonSchemaFormat(name string, schema map[string]any) *chatResponseFormat {
+	return &chatResponseFormat{
+		Type:       "json_schema",
+		JSONSchema: chatJSONSchema{Name: name, Strict: true, Schema: schema},
+	}
+}
+
+// request builds a chat request; a nil format asks for free text.
+func (l *Local) request(system, user string, format *chatResponseFormat) chatRequest {
+	maxTok := localMaxTokens
 	if l.cfg.EnableThinking {
-		max = localMaxTokensThinking
+		maxTok = localMaxTokensThinking
 	}
 	return chatRequest{
 		Model: l.cfg.Model,
@@ -142,44 +148,32 @@ func (l *Local) request(system, user string, schemaName string, schema map[strin
 			{Role: "system", Content: system},
 			{Role: "user", Content: user},
 		},
-		Temperature: 0,
-		MaxTokens:   max,
-		ResponseFormat: &chatResponseFormat{
-			Type:       "json_schema",
-			JSONSchema: chatJSONSchema{Name: schemaName, Strict: true, Schema: schema},
-		},
+		Temperature:        0,
+		MaxTokens:          maxTok,
+		ResponseFormat:     format,
 		ChatTemplateKwargs: chatTemplateKwargs{EnableThinking: l.cfg.EnableThinking},
 		CachePrompt:        true,
 	}
 }
 
 func (l *Local) call(ctx context.Context, in ProposalInput, history []Turn, correction string) (Proposal, error) {
-	pc, ok := PromptContextFrom(ctx)
-	if !ok {
-		return Proposal{}, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
-	}
-	texts, err := conversationTexts(in, history, correction)
+	pc, texts, err := promptContextAndTexts(ctx, in, history, correction)
 	if err != nil {
 		return Proposal{}, err
 	}
-	req := l.request(BuildLocalSystemPrompt(*pc), strings.Join(texts, "\n\n"), "proposal", BuildSchema(*pc, in.Source))
+	req := l.request(BuildLocalSystemPrompt(*pc), strings.Join(texts, "\n\n"), jsonSchemaFormat("proposal", BuildSchema(*pc, in.Source)))
 	text, err := l.answer(ctx, req, in.TaskID, "task "+in.TaskID)
 	if err != nil {
 		return Proposal{}, err
 	}
-	p, err := ParseProposal([]byte(text))
-	if err != nil {
-		return Proposal{}, fmt.Errorf("local response for task %s: %w", in.TaskID, err)
-	}
-	return p, nil
+	return parseAnswer(text, "local", in.TaskID)
 }
 
 // Warm implements Warmer: one request with the local system prompt, a one-token answer and no response format. The
 // server keeps the prompt in its cache for the items that follow.
 func (l *Local) Warm(ctx context.Context, pc PromptContext) error {
-	req := l.request(BuildLocalSystemPrompt(pc), "Reply with OK.", "", nil)
+	req := l.request(BuildLocalSystemPrompt(pc), "Reply with OK.", nil)
 	req.MaxTokens = 1
-	req.ResponseFormat = nil
 	_, err := l.post(ctx, req, "warm-up")
 	return err
 }
@@ -189,22 +183,12 @@ func (l *Local) ScanNotes(ctx context.Context, in ScanInput) ([]ScannedAction, e
 	if len(in.Notes) == 0 {
 		return nil, nil
 	}
-	paths := make([]string, len(in.Notes))
-	for i, n := range in.Notes {
-		paths[i] = n.Path
-	}
-	req := l.request(scanSystemPrompt, scanUserMessage(in), "notes_scan", scanSchema(paths))
+	req := l.request(scanSystemPrompt, scanUserMessage(in), jsonSchemaFormat("notes_scan", scanSchema(scanPaths(in.Notes))))
 	text, err := l.answer(ctx, req, scanLogID, scanLogID)
 	if err != nil {
 		return nil, err
 	}
-	var out struct {
-		Actions []ScannedAction `json:"actions"`
-	}
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return nil, fmt.Errorf("local response for %s: %w", scanLogID, err)
-	}
-	return out.Actions, nil
+	return decodeScan(text, "local")
 }
 
 // answer sends req and returns the JSON text of the answer. logID names the call in logs; what names it in errors.
@@ -309,9 +293,12 @@ func (l *Local) attempt(ctx context.Context, payload []byte) (status int, raw []
 		return 0, nil, false, err
 	}
 	defer res.Body.Close()
-	raw, err = io.ReadAll(res.Body)
+	raw, err = io.ReadAll(io.LimitReader(res.Body, localMaxBodyBytes+1))
 	if err != nil {
 		return 0, nil, false, err
+	}
+	if len(raw) > localMaxBodyBytes {
+		return 0, nil, false, fmt.Errorf("response larger than %d bytes", localMaxBodyBytes)
 	}
 	return res.StatusCode, raw, false, nil
 }
@@ -360,11 +347,6 @@ func (l *Local) record(logID string, resp chatResponse, took time.Duration, atte
 		}
 	}
 	args = append(args, "duration_ms", took.Milliseconds(), "attempt", attempt)
-	l.mu.Lock()
-	l.totals.Calls += u.Calls
-	l.totals.InputTokens += u.InputTokens
-	l.totals.CacheReadTokens += u.CacheReadTokens
-	l.totals.OutputTokens += u.OutputTokens
-	l.mu.Unlock()
+	l.totals.add(u)
 	l.log.Info("local call", args...)
 }

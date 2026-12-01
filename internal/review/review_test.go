@@ -23,6 +23,7 @@ import (
 type fakeTodo struct {
 	todoist.API // unimplemented calls panic: the runner must not make them
 	captureErr  error
+	commentsErr error
 }
 
 func (f fakeTodo) ListProjects(context.Context) ([]todoist.Project, error) {
@@ -41,6 +42,9 @@ func (f fakeTodo) CreateTask(context.Context, todoist.CreateParams) (todoist.Tas
 }
 func (f fakeTodo) CaptureText(context.Context, string) (string, error) { return "", f.captureErr }
 func (f fakeTodo) ListComments(context.Context, string) ([]todoist.Comment, error) {
+	if f.commentsErr != nil {
+		return nil, f.commentsErr
+	}
 	return []todoist.Comment{{Content: "kept"}, {Content: "gone", IsDeleted: true}}, nil
 }
 
@@ -190,7 +194,7 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 		return New(fakeTodo{}, v, fakeProposer{p: p}, Options{Now: func() time.Time { return utc }, Location: ny})
 	}
 	journal := proposer.Proposal{Action: proposer.ActionNote, Labels: []string{}, FirstActions: []string{}, Reason: "r"}
-	journal.Note = &proposer.NoteProposal{Path: "Daily Notes/11-30-2026.md", Mode: proposer.NoteCreate, Title: "Day", Body: "walk"}
+	journal.Note = &proposer.NoteProposal{Path: vault.DailyDir + "/11-30-2026.md", Mode: proposer.NoteCreate, Title: "Day", Body: "walk"}
 	r := newRunner(journal)
 	c := &Context{}
 
@@ -199,7 +203,7 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := it.Input
-	if in.DailyNotePath != "Daily Notes/11-30-2026.md" || in.DailyNoteExists || in.Today.Format("2006-01-02") != "2026-11-30" {
+	if in.DailyNotePath != vault.DailyDir+"/11-30-2026.md" || in.DailyNoteExists || in.Today.Format("2006-01-02") != "2026-11-30" {
 		t.Fatalf("first capture input = %+v", in)
 	}
 	if _, problem, _ := r.ProposeItem(context.Background(), c, it, nil); problem != "" {
@@ -211,7 +215,7 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 	}
 
 	// The day's note now exists: the second journal capture sees it first, and an append validates.
-	if err := v.WriteNote(vault.NoteRequest{Path: "Daily Notes/11-30-2026.md", Mode: vault.ModeCreate, Body: "# Day\nwalk"}); err != nil {
+	if err := v.WriteNote(vault.NoteRequest{Path: vault.DailyDir + "/11-30-2026.md", Mode: vault.ModeCreate, Body: "# Day\nwalk"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(root, "10-Resources"), 0o755); err != nil {
@@ -220,18 +224,18 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "10-Resources", "Journal ideas.md"), []byte("# Journal ideas"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	journal.Note = &proposer.NoteProposal{Path: "Daily Notes/11-30-2026.md", Mode: proposer.NoteAppend, Title: "Evening", Body: "tea"}
+	journal.Note = &proposer.NoteProposal{Path: vault.DailyDir + "/11-30-2026.md", Mode: proposer.NoteAppend, Title: "Evening", Body: "tea"}
 	r = newRunner(journal)
 	it, err = r.Capture(context.Background(), "journal ideas: tea")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !it.Input.DailyNoteExists || it.Input.Candidates[0].Path != "Daily Notes/11-30-2026.md" {
+	if !it.Input.DailyNoteExists || it.Input.Candidates[0].Path != vault.DailyDir+"/11-30-2026.md" {
 		t.Fatalf("candidates = %+v exists %v", it.Input.Candidates, it.Input.DailyNoteExists)
 	}
 	n := 0
 	for _, x := range it.Input.Candidates {
-		if x.Path == "Daily Notes/11-30-2026.md" {
+		if x.Path == vault.DailyDir+"/11-30-2026.md" {
 			n++
 		}
 	}
@@ -250,7 +254,7 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if items[0].Input.DailyNotePath != "Daily Notes/11-30-2026.md" || !items[0].Input.DailyNoteExists {
+	if items[0].Input.DailyNotePath != vault.DailyDir+"/11-30-2026.md" || !items[0].Input.DailyNoteExists {
 		t.Errorf("inbox input = %+v", items[0].Input)
 	}
 }
@@ -487,7 +491,7 @@ func TestReplayItem(t *testing.T) {
 	if len(it.Input.Candidates) == 0 || it.Input.Candidates[0].Path != "10-Resources/printer.md" {
 		t.Errorf("candidates = %+v", it.Input.Candidates)
 	}
-	if it.Input.DailyNotePath != "Daily Notes/12-01-2026.md" || it.Input.Today.IsZero() {
+	if it.Input.DailyNotePath != vault.DailyDir+"/12-01-2026.md" || it.Input.Today.IsZero() {
 		t.Errorf("date not set: %+v", it.Input)
 	}
 }
@@ -516,11 +520,11 @@ func TestValidationRetriesCounter(t *testing.T) {
 func TestCandidatesFollowLinks(t *testing.T) {
 	root := t.TempDir()
 	for p, body := range map[string]string{
-		"10-Resources/Dev/Ceph.md":  "# Ceph\ncluster",
-		"10-Resources/Zebra.md":     "# Zebra\nstripes, see [[Hub]]",
-		"10-Resources/Hub.md":       "# Hub\nindex",
-		"10-Resources/Unrelated.md": "# Unrelated\nnothing",
-		"Daily Notes/11-29-2026.md": "zebra [[Hub]]",
+		"10-Resources/Dev/Ceph.md":        "# Ceph\ncluster",
+		"10-Resources/Zebra.md":           "# Zebra\nstripes, see [[Hub]]",
+		"10-Resources/Hub.md":             "# Hub\nindex",
+		"10-Resources/Unrelated.md":       "# Unrelated\nnothing",
+		vault.DailyDir + "/11-29-2026.md": "zebra [[Hub]]",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil {
 			t.Fatal(err)
@@ -540,7 +544,7 @@ func TestCandidatesFollowLinks(t *testing.T) {
 		got = append(got, c.Path)
 	}
 	// Linked note first, then the search hit (the daily note ranks as a hit too), then the neighbour of the hit.
-	want := []string{"10-Resources/Dev/Ceph.md", "10-Resources/Zebra.md", "Daily Notes/11-29-2026.md", "10-Resources/Hub.md"}
+	want := []string{"10-Resources/Dev/Ceph.md", "10-Resources/Zebra.md", vault.DailyDir + "/11-29-2026.md", "10-Resources/Hub.md"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("candidates = %v, want %v", got, want)
 	}
@@ -550,5 +554,72 @@ func TestCandidatesFollowLinks(t *testing.T) {
 		if c.Path == "10-Resources/Dev/Ceph.md" || c.Path == "10-Resources/Hub.md" {
 			t.Errorf("nil graph added %s", c.Path)
 		}
+	}
+}
+
+type archivedTodo struct{ fakeTodo }
+
+func (archivedTodo) ListProjects(context.Context) ([]todoist.Project, error) {
+	return []todoist.Project{
+		{ID: "p0", Name: "Inbox", InboxProject: true},
+		{ID: "p1", Name: "Cars"},
+		{ID: "p2", Name: "Old", IsArchived: true},
+		{ID: "p3", Name: "Gone", IsDeleted: true},
+	}, nil
+}
+func (archivedTodo) ListSections(_ context.Context, project string) ([]todoist.Section, error) {
+	return []todoist.Section{
+		{ID: "s1", ProjectID: "p1", Name: "Live"},
+		{ID: "s2", ProjectID: "p1", Name: "Archived", IsArchived: true},
+		{ID: "s3", ProjectID: "p1", Name: "Deleted", IsDeleted: true},
+	}, nil
+}
+func (archivedTodo) ListTasks(context.Context, todoist.TaskQuery) ([]todoist.Task, error) {
+	return []todoist.Task{
+		{ID: "x1", Content: "waiting on bob", ProjectID: "p1", Labels: []string{"next", "waiting_for"}},
+		{ID: "x2", Content: "old task", ProjectID: "p2", Labels: []string{"next"}},
+	}, nil
+}
+
+func TestLoadContextSkipsArchivedAndDeleted(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "00-System/Utility/skills/daily-review/references")
+	os.MkdirAll(dir, 0o755)
+	for _, f := range []string{"../SKILL.md", "label-rules.md", "project-map.md", "obsidian-note-template.md"} {
+		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
+	}
+	v, _ := vault.Open(root)
+	c, err := New(archivedTodo{}, v, fakeProposer{}, Options{}).LoadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	var cars proposer.ProjectInfo
+	for _, p := range c.Prompt.Projects {
+		names = append(names, p.Name)
+		if p.Name == "Cars" {
+			cars = p
+		}
+	}
+	if got := strings.Join(names, "|"); got != proposer.InboxProject+"|Cars" {
+		t.Errorf("projects = %q, want only live ones", got)
+	}
+	if len(cars.Sections) != 1 || cars.Sections[0] != "Live" {
+		t.Errorf("sections = %v, want [Live]", cars.Sections)
+	}
+	if len(cars.NextHolders) != 1 || cars.NextHolders[0].ID != "x1" || !cars.NextHolders[0].WaitingFor {
+		t.Errorf("next holders = %+v, want x1 with WaitingFor", cars.NextHolders)
+	}
+}
+
+func TestInboxCommentErrorFails(t *testing.T) {
+	v, err := vault.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(fakeTodo{commentsErr: errors.New("boom")}, v, fakeProposer{}, Options{})
+	_, err = r.Inbox(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "review: comments of task") {
+		t.Fatalf("err = %v, want review: comments of task", err)
 	}
 }

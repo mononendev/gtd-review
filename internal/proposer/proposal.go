@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 )
 
@@ -140,6 +141,33 @@ func ParseProposal(raw []byte) (Proposal, error) {
 	return p, nil
 }
 
+// parseAnswer decodes the JSON text a provider ("claude" or "local") returned for task taskID.
+func parseAnswer(text, provider, taskID string) (Proposal, error) {
+	p, err := ParseProposal([]byte(text))
+	if err != nil {
+		return Proposal{}, fmt.Errorf("%s response for task %s: %w", provider, taskID, err)
+	}
+	return p, nil
+}
+
+// ParseStored decodes a proposal stored in a row. Rows written by older versions may lack keys; they decode to zero
+// values. Unknown keys and an unknown action are errors.
+func ParseStored(raw []byte) (Proposal, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var p Proposal
+	if err := dec.Decode(&p); err != nil {
+		return Proposal{}, fmt.Errorf("stored proposal does not match the schema: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return Proposal{}, fmt.Errorf("stored proposal has data after the JSON object")
+	}
+	if !slices.Contains(Actions, p.Action) {
+		return Proposal{}, fmt.Errorf("stored proposal has no valid action")
+	}
+	return p, nil
+}
+
 // TaskRef names a task in a prompt or a rule check.
 type TaskRef struct {
 	ID         string
@@ -211,6 +239,12 @@ func AssistantTurn(p Proposal) (Turn, error) {
 type Warmer interface {
 	// Warm sends the system prompt of pc once so the next calls reuse the cached prefix.
 	Warm(ctx context.Context, pc PromptContext) error
+}
+
+// UsageReporter is implemented by proposers that count the tokens they use.
+type UsageReporter interface {
+	// Totals returns the token usage summed over every call so far.
+	Totals() Usage
 }
 
 // Proposer is the swap point between LLM back ends. The review's PromptContext travels in ctx

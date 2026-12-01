@@ -17,9 +17,10 @@ type Fallback struct {
 }
 
 var (
-	_ Proposer    = (*Fallback)(nil)
-	_ NoteScanner = (*Fallback)(nil)
-	_ Warmer      = (*Fallback)(nil)
+	_ Proposer      = (*Fallback)(nil)
+	_ NoteScanner   = (*Fallback)(nil)
+	_ Warmer        = (*Fallback)(nil)
+	_ UsageReporter = (*Fallback)(nil)
 )
 
 // NewFallback returns a proposer that asks primary and falls back to secondary when the local endpoint is down.
@@ -28,17 +29,7 @@ func NewFallback(primary *Local, secondary *Claude) *Fallback {
 }
 
 // Totals returns the token usage of both proposers, summed field by field.
-func (f *Fallback) Totals() Usage {
-	a, b := f.primary.Totals(), f.secondary.Totals()
-	return Usage{
-		Calls:               a.Calls + b.Calls,
-		InputTokens:         a.InputTokens + b.InputTokens,
-		CacheReadTokens:     a.CacheReadTokens + b.CacheReadTokens,
-		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
-		OutputTokens:        a.OutputTokens + b.OutputTokens,
-		WebFetches:          a.WebFetches + b.WebFetches,
-	}
-}
+func (f *Fallback) Totals() Usage { return f.primary.Totals().Add(f.secondary.Totals()) }
 
 // Warm implements Warmer: it warms the primary only. Claude caches on its own.
 func (f *Fallback) Warm(ctx context.Context, pc PromptContext) error { return f.primary.Warm(ctx, pc) }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func scanRunner(t *testing.T, p proposer.Proposer) (*Runner, *vault.Vault, strin
 
 func writeDaily(t *testing.T, v *vault.Vault, name, body string) {
 	t.Helper()
-	if err := v.WriteNote(vault.NoteRequest{Path: "Daily Notes/" + name + ".md", Mode: vault.ModeCreate, Body: body}); err != nil {
+	if err := v.WriteNote(vault.NoteRequest{Path: vault.DailyDir + "/" + name + ".md", Mode: vault.ModeCreate, Body: body}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -47,22 +48,22 @@ func TestScanDailyNotes(t *testing.T) {
 	r, v, dir := scanRunner(t, sp)
 	writeDaily(t, v, "12-05-2026", "- [ ] call dentist")
 	writeDaily(t, v, "12-03-2026", "- [ ] pay rent")
-	if err := os.WriteFile(filepath.Join(dir, "Daily Notes", "12-04-2026.md"), []byte("  \n"), 0o644); err != nil { // blank: skipped
+	if err := os.WriteFile(filepath.Join(dir, vault.DailyDir, "12-04-2026.md"), []byte("  \n"), 0o644); err != nil { // blank: skipped
 		t.Fatal(err)
 	}
 	writeDaily(t, v, "12-06-2026", "today") // today: not scanned
 	writeDaily(t, v, "11-20-2026", "old")   // outside 7 days
 	sp.out = []proposer.ScannedAction{
-		{Text: "Call dentist", NotePath: "Daily Notes/12-05-2026.md", Quote: "- [ ] call dentist"},
-		{Text: "Foreign", NotePath: "Daily Notes/01-01-2020.md", Quote: "x"},
-		{Text: "  ", NotePath: "Daily Notes/12-03-2026.md", Quote: "x"},
-		{Text: "Pay rent", NotePath: "Daily Notes/12-03-2026.md", Quote: "- [ ] pay rent"},
+		{Text: "Call dentist", NotePath: vault.DailyDir + "/12-05-2026.md", Quote: "- [ ] call dentist"},
+		{Text: "Foreign", NotePath: vault.DailyDir + "/01-01-2020.md", Quote: "x"},
+		{Text: "  ", NotePath: vault.DailyDir + "/12-03-2026.md", Quote: "x"},
+		{Text: "Pay rent", NotePath: vault.DailyDir + "/12-03-2026.md", Quote: "- [ ] pay rent"},
 	}
 	actions, paths, err := r.ScanDailyNotes(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPaths := []string{"Daily Notes/12-05-2026.md", "Daily Notes/12-03-2026.md"}
+	wantPaths := []string{vault.DailyDir + "/12-05-2026.md", vault.DailyDir + "/12-03-2026.md"}
 	if len(paths) != 2 || paths[0] != wantPaths[0] || paths[1] != wantPaths[1] {
 		t.Fatalf("paths = %v, want %v (newest first)", paths, wantPaths)
 	}
@@ -92,7 +93,7 @@ func TestScanDailyNotesCapsAndErrors(t *testing.T) {
 	r, v, _ := scanRunner(t, sp)
 	writeDaily(t, v, "12-05-2026", "x")
 	for i := 0; i < 20; i++ {
-		sp.out = append(sp.out, proposer.ScannedAction{Text: "a", NotePath: "Daily Notes/12-05-2026.md"})
+		sp.out = append(sp.out, proposer.ScannedAction{Text: "a", NotePath: vault.DailyDir + "/12-05-2026.md"})
 	}
 	if a, _, err := r.ScanDailyNotes(context.Background()); err != nil || len(a) != proposer.MaxScannedActions {
 		t.Errorf("len %d err %v, want %d", len(a), err, proposer.MaxScannedActions)
@@ -117,5 +118,22 @@ func TestActivationItem(t *testing.T) {
 	a, err := r.ActivationItem(context.Background(), it[0].Task)
 	if err != nil || a.Input.Source != proposer.SourceActivate || a.IsCapture() || a.Fingerprint == "" {
 		t.Errorf("activation item = %+v, %v", a, err)
+	}
+}
+
+func TestScanDailyNotesTruncates(t *testing.T) {
+	sp := &scanProposer{}
+	r, v, _ := scanRunner(t, sp)
+	writeDaily(t, v, "12-05-2026", strings.Repeat("é", 13000))
+	sp.out = []proposer.ScannedAction{{Text: strings.Repeat("ü", 600), NotePath: vault.DailyDir + "/12-05-2026.md"}}
+	actions, _, err := r.ScanDailyNotes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len([]rune(sp.calls[0].Notes[0].Body)); n != 12000 {
+		t.Errorf("note body = %d runes, want 12000", n)
+	}
+	if len(actions) != 1 || len([]rune(actions[0].Text)) != 500 {
+		t.Errorf("actions = %+v, want one 500-rune text", actions)
 	}
 }

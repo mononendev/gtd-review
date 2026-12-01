@@ -246,8 +246,8 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 		switch n := utf8.RuneCountInString(strings.TrimSpace(req.Text)); {
 		case n == 0:
 			return s.refused(ctx, p, nil, "next step is empty")
-		case n > maxFollowUpText:
-			return s.refused(ctx, p, nil, fmt.Sprintf("next step is longer than %d characters", maxFollowUpText))
+		case n > proposer.MaxTitle:
+			return s.refused(ctx, p, nil, fmt.Sprintf("next step is longer than %d characters", proposer.MaxTitle))
 		}
 	case KindSetNext, KindKeepNext:
 		if req.NextTaskID == "" {
@@ -321,9 +321,6 @@ func expectedFingerprint(p store.Proposal, steps []store.ApplyStep) string {
 	return expected
 }
 
-// maxFollowUpText is the longest follow-up title, in runes.
-const maxFollowUpText = 500
-
 // noTask lists the row kinds that have no Todoist task: no fetch, no fingerprint guard.
 var noTask = map[string]bool{
 	store.ProposalCapture:        true,
@@ -340,7 +337,7 @@ func storedProposal(p store.Proposal) (proposer.Proposal, string) {
 	if len(p.Proposal) == 0 {
 		return proposer.Proposal{}, "proposal has no stored action"
 	}
-	prop, err := proposer.ParseProposal(p.Proposal)
+	prop, err := proposer.ParseStored(p.Proposal)
 	if err != nil {
 		return proposer.Proposal{}, "stored proposal is invalid: " + err.Error()
 	}

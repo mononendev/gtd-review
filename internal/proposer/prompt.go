@@ -3,6 +3,7 @@ package proposer
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -64,6 +65,19 @@ func renderInstructions(rules map[string]string) string {
 		panic("proposer: instructions template has an unfilled placeholder")
 	}
 	return out
+}
+
+// promptContextAndTexts returns the review's prompt context from ctx and the text blocks of the conversation.
+func promptContextAndTexts(ctx context.Context, in ProposalInput, history []Turn, correction string) (*PromptContext, []string, error) {
+	pc, ok := PromptContextFrom(ctx)
+	if !ok {
+		return nil, nil, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
+	}
+	texts, err := conversationTexts(in, history, correction)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pc, texts, nil
 }
 
 // maxExamples caps the example open tasks shown per project.
@@ -218,7 +232,11 @@ func BuildUserMessage(in ProposalInput) string {
 		section(&b, "comment", esc(c))
 	}
 	if !in.AddedAt.IsZero() {
-		fmt.Fprintf(&b, "<added>%s</added>\n\n", in.AddedAt.Format("2006-01-02 Mon"))
+		added := in.AddedAt
+		if !in.Today.IsZero() {
+			added = added.In(in.Today.Location())
+		}
+		fmt.Fprintf(&b, "<added>%s</added>\n\n", added.Format("2006-01-02 Mon"))
 	}
 	writeToday(&b, in)
 	writeCandidates(&b, in.Candidates)

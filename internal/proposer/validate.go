@@ -72,12 +72,14 @@ func ptrTo[T any](v T) *T { return &v }
 // MaxReply is the longest reply text Validate accepts.
 const MaxReply = 1000
 
+// MaxTitle is the longest task title Validate accepts, in runes.
+const MaxTitle = 500
+
 func blank(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
 
 // Validate checks a proposal against the contract and live data. It rejects and never repairs: the error text is
-// shown to Alex under a ❓.
+// shown to Alex under a ❓. Callers canonicalize first (Canonicalize).
 func Validate(p Proposal, vc ValidationContext) error {
-	p = Canonicalize(p, vc)
 	if !slices.Contains(Actions, p.Action) {
 		return fmt.Errorf("unknown action %q", p.Action)
 	}
@@ -99,6 +101,9 @@ func Validate(p Proposal, vc ValidationContext) error {
 	}
 	if p.Title != nil && strings.TrimSpace(*p.Title) == "" {
 		return fmt.Errorf("title is empty; use null to keep the capture text")
+	}
+	if p.Title != nil && utf8.RuneCountInString(*p.Title) > MaxTitle {
+		return fmt.Errorf("title is longer than %d characters", MaxTitle)
 	}
 	if p.Priority != nil && !slices.Contains(Priorities, *p.Priority) {
 		return fmt.Errorf("unknown priority %q", *p.Priority)
@@ -249,7 +254,7 @@ func validateNote(n *NoteProposal, vc ValidationContext) error {
 	if err := vault.CheckPath(n.Path); err != nil {
 		return fmt.Errorf("note.path %q: %v", n.Path, err)
 	}
-	if rest, ok := strings.CutPrefix(n.Path, "Daily Notes/"); ok && !dailyNoteName.MatchString(rest) {
+	if rest, ok := strings.CutPrefix(n.Path, vault.DailyDir+"/"); ok && !dailyNoteName.MatchString(rest) {
 		return fmt.Errorf("note.path %q: a Daily Notes file is named MM-DD-YYYY.md with real digits", n.Path)
 	}
 	if strings.TrimSpace(n.Title) == "" || strings.TrimSpace(n.Body) == "" {
@@ -305,11 +310,11 @@ func validateNoteLinks(n *NoteProposal, vc ValidationContext) error {
 	}
 	lf := *n.LinkFrom
 	switch {
-	case n.Mode == NoteAppend || strings.HasPrefix(n.Path, "Daily Notes/"):
+	case n.Mode == NoteAppend || vault.IsDaily(n.Path):
 		return fmt.Errorf("note.link_from must be null for append and for Daily Notes files")
 	case vault.CheckPath(lf) != nil:
 		return fmt.Errorf("note.link_from %q: %v", lf, vault.CheckPath(lf))
-	case strings.HasPrefix(lf, "Daily Notes/"):
+	case vault.IsDaily(lf):
 		return fmt.Errorf("note.link_from %q: a Daily Notes file cannot be a hub", lf)
 	case lf == n.Path:
 		return fmt.Errorf("note.link_from %q: must differ from note.path", lf)

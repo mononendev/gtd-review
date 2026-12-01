@@ -63,7 +63,7 @@ func CheckRules(p Proposal, st RuleState) string {
 	if slices.Contains(p.Labels, LabelEn) {
 		return "the en label is never written"
 	}
-	if slices.Contains(p.Labels, LabelNext) || slices.Contains(p.Labels, "@next") {
+	if slices.Contains(p.Labels, LabelNext) {
 		return "next is a flag, not a label"
 	}
 	if p.Next {

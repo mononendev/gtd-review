@@ -2,15 +2,15 @@ package proposer
 
 import "slices"
 
-// DefaultLabels are the context labels a proposal may carry. next, en and @next are never proposal labels.
+// DefaultLabels are the context labels a proposal may carry. next and en are never proposal labels.
 var DefaultLabels = []string{"calls", "email", "home", "garage", "errands", "work", LabelWaitingFor}
 
-// ProposalLabels returns the labels a proposal may use: the live labels minus next, en and @next, or
+// ProposalLabels returns the labels a proposal may use: the live labels minus next and en, or
 // DefaultLabels when the live list has none left.
 func ProposalLabels(live []string) []string {
 	var out []string
 	for _, l := range live {
-		if l == LabelNext || l == "@next" || l == LabelEn || slices.Contains(out, l) {
+		if l == LabelNext || l == LabelEn || slices.Contains(out, l) {
 			continue
 		}
 		out = append(out, l)
@@ -55,14 +55,19 @@ func nullableEnum(values []string) map[string]any {
 	if len(values) == 0 {
 		return map[string]any{"type": "null"}
 	}
-	enum := make([]any, 0, len(values))
-	for _, v := range values {
-		enum = append(enum, v)
-	}
 	return map[string]any{"anyOf": []any{
-		map[string]any{"type": "string", "enum": enum},
+		map[string]any{"type": "string", "enum": anySlice(values)},
 		map[string]any{"type": "null"},
 	}}
+}
+
+// anySlice converts a string slice to the []any a JSON schema holds.
+func anySlice(s []string) []any {
+	out := make([]any, len(s))
+	for i, v := range s {
+		out[i] = v
+	}
+	return out
 }
 
 func nullableString() map[string]any { return map[string]any{"type": []any{"string", "null"}} }
@@ -82,15 +87,8 @@ func BuildSchema(pc PromptContext, source string) map[string]any {
 	case SourceActivate:
 		acts = ActivateActions
 	}
-	actions := make([]any, len(acts))
-	for i, a := range acts {
-		actions[i] = a
-	}
-	labels := ProposalLabels(pc.Labels)
-	labelEnum := make([]any, len(labels))
-	for i, l := range labels {
-		labelEnum[i] = l
-	}
+	actions := anySlice(acts)
+	labelEnum := anySlice(ProposalLabels(pc.Labels))
 	priorities := nullableEnum(Priorities)
 	props := map[string]any{
 		"action":  map[string]any{"type": "string", "enum": actions},
@@ -124,10 +122,7 @@ func BuildSchema(pc PromptContext, source string) map[string]any {
 		"plan_dir":      nullableEnum(pc.PlanDirs),
 		"reply":         nullableString(),
 	}
-	required := make([]any, len(proposalKeys))
-	for i, k := range proposalKeys {
-		required[i] = k
-	}
+	required := anySlice(proposalKeys)
 	if capture {
 		null := map[string]any{"type": "null"}
 		for _, k := range []string{"project", "section", "priority", "due", "related_note", "plan_dir"} {

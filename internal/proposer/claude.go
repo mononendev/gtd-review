@@ -3,7 +3,6 @@ package proposer
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -49,6 +48,36 @@ type Usage struct {
 	WebFetches          int64 // server-side web fetches the model made
 }
 
+// Add returns the field-wise sum of u and v.
+func (u Usage) Add(v Usage) Usage {
+	return Usage{
+		Calls:               u.Calls + v.Calls,
+		InputTokens:         u.InputTokens + v.InputTokens,
+		CacheReadTokens:     u.CacheReadTokens + v.CacheReadTokens,
+		CacheCreationTokens: u.CacheCreationTokens + v.CacheCreationTokens,
+		OutputTokens:        u.OutputTokens + v.OutputTokens,
+		WebFetches:          u.WebFetches + v.WebFetches,
+	}
+}
+
+// usageTotals is a Usage sum safe for concurrent use.
+type usageTotals struct {
+	mu sync.Mutex
+	u  Usage
+}
+
+func (t *usageTotals) add(u Usage) {
+	t.mu.Lock()
+	t.u = t.u.Add(u)
+	t.mu.Unlock()
+}
+
+func (t *usageTotals) get() Usage {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.u
+}
+
 // Claude is the Anthropic implementation of Proposer. It sends no sampling parameters (this API version rejects
 // them), uses output_config.format (JSON-schema structured output) and the server-side web fetch tool, and needs the review's PromptContext in the context (WithPromptContext).
 type Claude struct {
@@ -56,11 +85,13 @@ type Claude struct {
 	model  string
 	log    *slog.Logger
 
-	mu     sync.Mutex
-	totals Usage
+	totals usageTotals
 }
 
-var _ Proposer = (*Claude)(nil)
+var (
+	_ Proposer      = (*Claude)(nil)
+	_ UsageReporter = (*Claude)(nil)
+)
 
 // NewClaude returns a client with a 60 s request timeout and 4 retries (the SDK retries 429, 529 and 5xx).
 // Extra options come last and win, which lets tests point it at an httptest server.
@@ -74,11 +105,7 @@ func NewClaude(apiKey, model string, opts ...option.RequestOption) *Claude {
 }
 
 // Totals returns the token usage summed over every call so far.
-func (c *Claude) Totals() Usage {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.totals
-}
+func (c *Claude) Totals() Usage { return c.totals.get() }
 
 // Propose implements Proposer.
 func (c *Claude) Propose(ctx context.Context, in ProposalInput) (Proposal, error) {
@@ -92,11 +119,7 @@ func (c *Claude) Revise(ctx context.Context, in ProposalInput, history []Turn, u
 }
 
 func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, correction string) (Proposal, error) {
-	pc, ok := PromptContextFrom(ctx)
-	if !ok {
-		return Proposal{}, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
-	}
-	texts, err := conversationTexts(in, history, correction)
+	pc, texts, err := promptContextAndTexts(ctx, in, history, correction)
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -126,11 +149,7 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 	if err != nil {
 		return Proposal{}, err
 	}
-	p, err := ParseProposal([]byte(text))
-	if err != nil {
-		return Proposal{}, fmt.Errorf("claude response for task %s: %w", in.TaskID, err)
-	}
-	return p, nil
+	return parseAnswer(text, "claude", in.TaskID)
 }
 
 // conversationTexts returns the text blocks of the single user message: the item, then the history, then the correction.
@@ -190,7 +209,7 @@ func (c *Claude) send(ctx context.Context, params anthropic.MessageNewParams, lo
 	// The answer is the last text block: text before a fetch ("let me look at the link") is not JSON.
 	var text string
 	for _, b := range msg.Content {
-		if b.Type == "text" {
+		if b.Type == "text" && b.Text != "" {
 			text = b.Text
 		}
 	}
@@ -214,14 +233,7 @@ func (c *Claude) record(logID string, msg *anthropic.Message, took time.Duration
 		OutputTokens:        msg.Usage.OutputTokens,
 		WebFetches:          msg.Usage.ServerToolUse.WebFetchRequests,
 	}
-	c.mu.Lock()
-	c.totals.Calls += u.Calls
-	c.totals.InputTokens += u.InputTokens
-	c.totals.CacheReadTokens += u.CacheReadTokens
-	c.totals.CacheCreationTokens += u.CacheCreationTokens
-	c.totals.OutputTokens += u.OutputTokens
-	c.totals.WebFetches += u.WebFetches
-	c.mu.Unlock()
+	c.totals.add(u)
 	c.log.Info("claude call",
 		"task_id", logID, "model", c.model, "stop_reason", string(msg.StopReason),
 		"input_tokens", u.InputTokens, "cached_input_tokens", u.CacheReadTokens,

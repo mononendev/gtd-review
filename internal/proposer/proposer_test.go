@@ -24,7 +24,7 @@ func testPC() PromptContext {
 			{Name: "Someday/Maybe"},
 			{Name: "Cars", NextHolders: []TaskRef{{ID: "t2", Content: "wait for part", WaitingFor: true}}},
 		},
-		Labels: []string{"next", "waiting_for", "calls", "email", "en", "@next", "home"},
+		Labels: []string{"next", "waiting_for", "calls", "email", "en", "home"},
 	}
 }
 
@@ -111,7 +111,7 @@ func TestBuildSchema(t *testing.T) {
 	}
 	items := props["labels"].(map[string]any)["items"].(map[string]any)["enum"].([]any)
 	if want := []any{"waiting_for", "calls", "email", "home"}; !slices.Equal(items, want) {
-		t.Errorf("label enum = %v, want %v (no next/en/@next)", items, want)
+		t.Errorf("label enum = %v, want %v (no next/en)", items, want)
 	}
 	for _, k := range []string{"title", "due", "question", "related_note"} {
 		ty, _ := props[k].(map[string]any)["type"].([]any)
@@ -184,6 +184,8 @@ func TestValidate(t *testing.T) {
 		{"unknown action", task(func(p *Proposal) { p.Action = "dance" }), false, "unknown action"},
 		{"empty reason", task(func(p *Proposal) { p.Reason = " " }), false, "reason"},
 		{"empty title", task(func(p *Proposal) { p.Title = ptr("") }), false, "title"},
+		{"title of 500 runes", task(func(p *Proposal) { p.Title = ptr(strings.Repeat("é", 500)) }), false, ""},
+		{"title of 501 runes", task(func(p *Proposal) { p.Title = ptr(strings.Repeat("é", 501)) }), false, "title is longer than 500 characters"},
 		{"task without project", task(func(p *Proposal) { p.Project = nil }), false, "needs a project"},
 		{"task in Inbox", task(func(p *Proposal) { p.Project = ptr("Inbox") }), false, "unknown project"},
 		{"task in Someday", task(func(p *Proposal) { p.Project = ptr("Someday/Maybe") }), false, "Someday/Maybe"},
@@ -306,7 +308,6 @@ func TestCheckRules(t *testing.T) {
 			return p
 		}(), "next"},
 		{"en label", func() Proposal { p := validTask(); p.Labels = []string{"en"}; return p }(), "en label"},
-		{"@next label", func() Proposal { p := validTask(); p.Labels = []string{"@next"}; return p }(), "next is a flag"},
 		{"plain task", validTask(), ""},
 	}
 	for _, c := range cases {
@@ -482,11 +483,11 @@ func TestCanonicalizeAndValidateAcceptCaseDrift(t *testing.T) {
 	if *p.Project != "3d printing" || p.Labels[0] != "HOME" {
 		t.Error("Canonicalize changed its input")
 	}
-	if err := Validate(p, vc); err != nil {
+	if err := Validate(c, vc); err != nil {
 		t.Errorf("case drift rejected: %v", err)
 	}
 	p.Project = ptr("inbox")
-	if err := Validate(p, vc); err == nil {
+	if err := Validate(Canonicalize(p, vc), vc); err == nil {
 		t.Error("inbox in any case must be rejected")
 	}
 }
@@ -823,5 +824,52 @@ func TestNoteLinkFrom(t *testing.T) {
 	got, err := ParseProposal([]byte(old))
 	if err != nil || got.Note == nil || got.Note.LinkFrom != nil {
 		t.Errorf("old row: %+v %v", got, err)
+	}
+}
+
+func TestBuildUserMessageAddedUsesReviewZone(t *testing.T) {
+	chicago, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Skip(err)
+	}
+	msg := BuildUserMessage(ProposalInput{
+		TaskID: "1", Content: "c",
+		AddedAt: time.Date(2026, 12, 1, 3, 30, 0, 0, time.UTC),
+		Today:   time.Date(2026, 12, 1, 9, 0, 0, 0, chicago),
+	})
+	if !strings.Contains(msg, "<added>2026-11-30 Mon</added>") {
+		t.Errorf("message = %q", msg)
+	}
+}
+
+func TestUsageAdd(t *testing.T) {
+	a := Usage{Calls: 1, InputTokens: 2, CacheReadTokens: 3, CacheCreationTokens: 4, OutputTokens: 5, WebFetches: 6}
+	b := Usage{Calls: 10, InputTokens: 20, CacheReadTokens: 30, CacheCreationTokens: 40, OutputTokens: 50, WebFetches: 60}
+	want := Usage{Calls: 11, InputTokens: 22, CacheReadTokens: 33, CacheCreationTokens: 44, OutputTokens: 55, WebFetches: 66}
+	if got := a.Add(b); got != want {
+		t.Errorf("Add = %+v, want %+v", got, want)
+	}
+}
+
+func TestDecodeScanInvalidJSON(t *testing.T) {
+	_, err := decodeScan("{", "local")
+	if err == nil || !strings.Contains(err.Error(), "local response for notes-scan") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestParseStoredToleratesMissingKeys(t *testing.T) {
+	p, err := ParseStored([]byte(`{"action":"task","title":"x","labels":["home"],"next":true,"reason":"r"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Action != ActionTask || p.Reply != nil || p.PlanDir != nil || p.Title == nil || *p.Title != "x" {
+		t.Errorf("proposal = %+v", p)
+	}
+	if _, err := ParseStored([]byte(`{}`)); err == nil || !strings.Contains(err.Error(), "stored proposal has no valid action") {
+		t.Errorf("{}: err = %v", err)
+	}
+	if _, err := ParseStored([]byte(`{"action":"task","bonus":1}`)); err == nil {
+		t.Error("unknown key accepted")
 	}
 }
