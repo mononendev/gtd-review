@@ -7,17 +7,53 @@ import (
 	"strings"
 )
 
-// Instructions is the embedded "proposal mode" text; callers put it in PromptContext.Instructions.
-//
 //go:embed instructions.md
-var Instructions string
+var instructionsTemplate string
+
+//go:embed instructions_web_fetch.md
+var instructionsWebFetch string
+
+//go:embed instructions_web_fetch_local.md
+var instructionsWebFetchLocal string
+
+//go:embed instructions_reply.md
+var instructionsReply string
+
+//go:embed instructions_reply_local.md
+var instructionsReplyLocal string
+
+// Instructions is the "proposal mode" text for Claude (with the web_fetch rule); callers put it in
+// PromptContext.Instructions.
+var Instructions = renderInstructions(map[string]string{"web_fetch_rule": instructionsWebFetch, "reply_rule": instructionsReply})
+
+// LocalInstructions is the "proposal mode" text for the local proposer: the same rules, but it cannot fetch links,
+// and the reply rule says outright that a question gets its answer in reply (the local model put it in reason).
+var LocalInstructions = renderInstructions(map[string]string{"web_fetch_rule": instructionsWebFetchLocal, "reply_rule": instructionsReplyLocal})
+
+// renderInstructions replaces each {{name}} placeholder of the template with its rule text (trailing newline
+// trimmed). It panics when a placeholder is missing or a {{ remains: the files are embedded, so that is a build bug.
+func renderInstructions(rules map[string]string) string {
+	out := instructionsTemplate
+	for name, text := range rules {
+		ph := "{{" + name + "}}"
+		if !strings.Contains(out, ph) {
+			panic("proposer: instructions template lacks placeholder " + ph)
+		}
+		out = strings.ReplaceAll(out, ph, strings.TrimRight(text, "\n"))
+	}
+	if strings.Contains(out, "{{") {
+		panic("proposer: instructions template has an unfilled placeholder")
+	}
+	return out
+}
 
 // maxExamples caps the example open tasks shown per project.
 const maxExamples = 8
 
 // PromptContext is everything that is identical for every item of one review. It is the cached system prompt.
 type PromptContext struct {
-	Instructions string // see Instructions
+	// Instructions is the instruction text for Claude (see Instructions); the local proposer uses LocalInstructions.
+	Instructions string
 	SkillMD      string // vault: the daily-review SKILL.md
 	LabelRules   string // vault: references/label-rules.md
 	ProjectMap   string // vault: references/project-map.md
@@ -56,8 +92,18 @@ func section(b *strings.Builder, tag, body string) {
 // BuildSystemPrompt assembles the system prompt: instructions, the vault's skill and reference files, then the
 // live project list. It is deterministic, so it caches across a review's items.
 func BuildSystemPrompt(pc PromptContext) string {
+	return buildSystemPrompt(pc, pc.Instructions)
+}
+
+// BuildLocalSystemPrompt is BuildSystemPrompt for the local proposer: the same sections, but the instructions are
+// LocalInstructions and pc.Instructions is ignored.
+func BuildLocalSystemPrompt(pc PromptContext) string {
+	return buildSystemPrompt(pc, LocalInstructions)
+}
+
+func buildSystemPrompt(pc PromptContext, instructions string) string {
 	var b strings.Builder
-	section(&b, "instructions", pc.Instructions)
+	section(&b, "instructions", instructions)
 	section(&b, "daily_review_skill", pc.SkillMD)
 	section(&b, "label_rules", pc.LabelRules)
 	section(&b, "project_map", pc.ProjectMap)

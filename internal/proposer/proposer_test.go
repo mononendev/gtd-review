@@ -655,3 +655,48 @@ func TestBuildUserMessageActivate(t *testing.T) {
 		t.Error("inbox message has the activation paragraph")
 	}
 }
+
+func TestInstructionVariants(t *testing.T) {
+	if !strings.Contains(Instructions, "You have a `web_fetch` tool") {
+		t.Error("Instructions lacks the web_fetch rule")
+	}
+	if strings.Contains(LocalInstructions, "web_fetch") || !strings.Contains(LocalInstructions, "You cannot open links") {
+		t.Error("LocalInstructions has the wrong web fetch rule")
+	}
+	const localReply = "never put that answer only in `reason`"
+	if strings.Contains(Instructions, localReply) || !strings.Contains(LocalInstructions, localReply) {
+		t.Error("the reply rules are not per proposer")
+	}
+	for name, s := range map[string]string{"Instructions": Instructions, "LocalInstructions": LocalInstructions} {
+		if strings.Contains(s, "{{") {
+			t.Errorf("%s has an unfilled placeholder", name)
+		}
+	}
+}
+
+func TestBuildLocalSystemPrompt(t *testing.T) {
+	pc := testPC()
+	base := BuildLocalSystemPrompt(pc)
+	if BuildLocalSystemPrompt(pc) != base {
+		t.Error("local prompt is not deterministic")
+	}
+	if base == BuildSystemPrompt(pc) {
+		t.Error("local prompt equals the Claude prompt")
+	}
+	if !strings.Contains(base, "You cannot open links") || strings.Contains(base, "INSTR") {
+		t.Error("local prompt does not use LocalInstructions")
+	}
+	changes := map[string]func(*PromptContext){
+		"label rules": func(p *PromptContext) { p.LabelRules = "LABELS v2" },
+		"project map": func(p *PromptContext) { p.ProjectMap = "MAP v2" },
+		"skill":       func(p *PromptContext) { p.SkillMD = "SKILL v2" },
+		"plan dirs":   func(p *PromptContext) { p.PlanDirs = []string{"/x"} },
+	}
+	for name, f := range changes {
+		c := testPC()
+		f(&c)
+		if BuildLocalSystemPrompt(c) == base {
+			t.Errorf("changing %s did not change the local prompt", name)
+		}
+	}
+}

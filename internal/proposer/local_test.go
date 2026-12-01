@@ -121,8 +121,8 @@ func TestLocalProposeRequestAndResponse(t *testing.T) {
 		t.Fatalf("messages = %v", msgs)
 	}
 	sys, usr := msgs[0].(map[string]any), msgs[1].(map[string]any)
-	if sys["role"] != "system" || sys["content"] != BuildSystemPrompt(pc) {
-		t.Error("system message is not BuildSystemPrompt(pc)")
+	if sys["role"] != "system" || sys["content"] != BuildLocalSystemPrompt(pc) {
+		t.Error("system message is not BuildLocalSystemPrompt(pc)")
 	}
 	if usr["role"] != "user" || !strings.Contains(usr["content"].(string), "print thing") {
 		t.Errorf("user message = %v", usr)

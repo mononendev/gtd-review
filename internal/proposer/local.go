@@ -159,7 +159,7 @@ func (l *Local) call(ctx context.Context, in ProposalInput, history []Turn, corr
 	if err != nil {
 		return Proposal{}, err
 	}
-	req := l.request(BuildSystemPrompt(*pc), strings.Join(texts, "\n\n"), "proposal", BuildSchema(*pc, in.Source))
+	req := l.request(BuildLocalSystemPrompt(*pc), strings.Join(texts, "\n\n"), "proposal", BuildSchema(*pc, in.Source))
 	text, err := l.answer(ctx, req, in.TaskID, "task "+in.TaskID)
 	if err != nil {
 		return Proposal{}, err
