@@ -290,59 +290,59 @@ func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int
 
 // revise sends a correction for one item to the proposer and edits the item's message in place. The caller holds the
 // review lock. Both turns are stored only after the proposer answered, so a failed call leaves no half conversation.
-func (b *Bot) revise(ctx context.Context, proposalID int64, text string) error {
+func (b *Bot) revise(ctx context.Context, proposalID int64, text string) (reply string, err error) {
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if p.Kind != store.ProposalInbox {
-		return errors.New(onlyInboxText)
+		return "", errors.New(onlyInboxText)
 	}
 	if !open(p.Status) {
-		return fmt.Errorf("the item is already %s", p.Status)
+		return "", fmt.Errorf("the item is already %s", p.Status)
 	}
 	task, err := b.todo.GetTask(ctx, p.TodoistTaskID)
 	if err != nil {
-		return fmt.Errorf("fetch the task: %w", err)
+		return "", fmt.Errorf("fetch the task: %w", err)
 	}
 	it, err := b.rv.Item(ctx, task)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rc, err := b.rv.LoadContext(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rc.Prompt.PlanDirs = b.planDirs(ctx)
 	history, seed, err := b.conversation(ctx, p)
 	if err != nil {
-		return err
+		return "", err
 	}
 	prop, problem, err := b.rv.ReviseItem(ctx, rc, it, history, text, rc.NewRuleState())
 	if err != nil {
-		return err
+		return "", err
 	}
 	raw, err := json.Marshal(prop)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := b.st.UpdateProposal(ctx, proposalID, raw, problem); err != nil {
-		return err
+		return "", err
 	}
 	if err := b.recordTurns(ctx, proposalID, seed, text, raw); err != nil {
-		return err
+		return "", err
 	}
 	p, err = b.st.GetProposal(ctx, proposalID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rev, err := b.st.GetReview(ctx, p.ReviewID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	b.edit(rev.DiscordThreadID, p.DiscordMessageID, b.itemText(p), b.buttons(p, buttonOpts{}))
 	b.refreshHeader(ctx, rev)
-	return nil
+	return replyText(prop, problem), nil
 }
 
 // conversation returns the stored turns of a proposal as proposer history. Before the first correction the history

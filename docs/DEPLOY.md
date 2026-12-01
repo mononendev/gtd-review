@@ -44,7 +44,7 @@ channel ID (a thread ID or the DM ID) and cannot be continued from the other mod
 | Where | one thread per review in the channel `GTD_REVIEW_DISCORD_CHANNEL_ID` | the DM with the bot |
 | Required variables | `GTD_REVIEW_DISCORD_USER_ID`, `GTD_REVIEW_DISCORD_CHANNEL_ID` | `GTD_REVIEW_DISCORD_USER_ID` |
 | Slash commands | guild commands of the channel's server | global commands, usable in the bot's DM only |
-| Install link | guild install: `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands&permissions=<read, send, create public threads, send in threads, manage messages>` | the same guild install link into a private server you share with the bot (the supported route: Discord lets a bot DM a user it shares a server with, and DMs from server members must be allowed). A user-install-only link, `https://discord.com/oauth2/authorize?client_id=<APP_ID>&integration_type=1&scope=applications.commands`, is **unverified**: whether the bot may open the DM that way is checked at step 9 |
+| Install link | guild install: `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands&permissions=<view channel, read message history, send, create public threads, send in threads, add reactions, manage messages>` | the same guild install link into a private server you share with the bot (the supported route: Discord lets a bot DM a user it shares a server with, and DMs from server members must be allowed). A user-install-only link, `https://discord.com/oauth2/authorize?client_id=<APP_ID>&integration_type=1&scope=applications.commands`, is **unverified**: whether the bot may open the DM that way is checked at step 9 |
 | Intents | `GUILDS`, `GUILD_MESSAGES`, `MESSAGE_CONTENT` | `GUILDS`, `DIRECT_MESSAGES` (the bot sets them itself) |
 
 `thread` mode needs the **Message Content** intent switched on in the Developer Portal (Bot, Privileged Gateway
@@ -65,6 +65,14 @@ members" and closes it as `superseded`. The user-install-only route is checked a
 
 Free text from the configured user in the review channel and its threads (`thread` mode) or in the DM (`dm` mode) is a
 `/note` too, unless it is a reply to an item message, an item waits for its `✏️ Discuss` message, or it starts with `//`. A message that starts with `//` is always ignored, even as a reply to an item or capture message and even while a `✏️ Discuss` is pending (the Discuss stays armed for the next message).
+
+## Status reactions
+
+The bot reacts on each message of Alex's that it acts on (a reply or Discuss message that revises an item, free text or
+a reply that makes or revises a capture): 👀 while it works, then ✅, or ❌ with a short error reply. Adding a new
+reaction needs **Add Reactions** (and **Read Message History**) in `thread` mode; the DM needs no permission. A server
+that invited the bot with the older permission list must grant **Add Reactions** to the bot's role or channel. Without
+it the bot logs `add reaction` warnings and works as before, without reactions.
 
 ## Write mode
 

@@ -63,27 +63,28 @@ func (b *Bot) lockProposal(id int64) (unlock func()) {
 }
 
 // newCapture proposes a note for text and stores it as an open capture.
-func (b *Bot) newCapture(ctx context.Context, text string) (store.Proposal, error) {
+func (b *Bot) newCapture(ctx context.Context, text string) (store.Proposal, string, error) {
 	it, err := b.rv.Capture(ctx, text)
 	if err != nil {
-		return store.Proposal{}, err
+		return store.Proposal{}, "", err
 	}
 	rc, err := b.rv.LoadContext(ctx)
 	if err != nil {
-		return store.Proposal{}, err
+		return store.Proposal{}, "", err
 	}
 	rc.Prompt.PlanDirs = b.planDirs(ctx)
 	prop, problem, err := b.rv.ProposeItem(ctx, rc, it, nil)
 	if err != nil {
-		return store.Proposal{}, fmt.Errorf("proposer error: %w", err)
+		return store.Proposal{}, "", fmt.Errorf("proposer error: %w", err)
 	}
 	raw, err := json.Marshal(prop)
 	if err != nil {
-		return store.Proposal{}, err
+		return store.Proposal{}, "", err
 	}
-	return b.st.InsertProposal(ctx, store.Proposal{
+	p, err := b.st.InsertProposal(ctx, store.Proposal{
 		Kind: store.ProposalCapture, RawContent: strings.TrimSpace(text), Proposal: raw, Problem: problem,
 	})
+	return p, replyText(prop, problem), err
 }
 
 // shown records the message that shows a capture; replies and taps find the capture through it.
@@ -102,10 +103,13 @@ func (b *Bot) discard(ctx context.Context, p store.Proposal) {
 
 // captureMessage turns a free text message into a capture and posts it as a reply to the message.
 func (b *Bot) captureMessage(ctx context.Context, m *discordgo.Message) {
-	p, err := b.newCapture(ctx, m.Content)
+	done := b.working(m)
+	ok := false
+	defer func() { done(ok) }()
+	p, reply, err := b.newCapture(ctx, m.Content)
 	if err != nil {
 		b.log.Error("bot: capture", "err", err)
-		b.reply(m, "Could not propose a note: "+truncate(oneLine(err.Error()), 300))
+		b.reply(m, "Could not propose a note: "+truncate(oneLine(err.Error()), maxErrReply))
 		return
 	}
 	id, err := b.post(m.ChannelID, b.itemText(p), b.buttons(p, buttonOpts{}), &discordgo.MessageReference{
@@ -117,6 +121,8 @@ func (b *Bot) captureMessage(ctx context.Context, m *discordgo.Message) {
 		return
 	}
 	b.shown(ctx, p, id)
+	b.sayReply(m, reply)
+	ok = true
 }
 
 // onNoteCommand handles /note: the capture message is the response of the command, in the channel it ran in.
@@ -131,7 +137,7 @@ func (b *Bot) onNoteCommand(ctx context.Context, i *discordgo.Interaction) {
 		b.respond(i, "📝 /note needs some text.", nil)
 		return
 	}
-	p, err := b.newCapture(ctx, text)
+	p, reply, err := b.newCapture(ctx, text)
 	if err != nil {
 		b.log.Error("bot: capture", "err", err)
 		b.respond(i, "📝 could not propose a note: "+truncate(oneLine(err.Error()), 300), nil)
@@ -143,50 +149,53 @@ func (b *Bot) onNoteCommand(ctx context.Context, i *discordgo.Interaction) {
 		return
 	}
 	b.shown(ctx, p, msg.ID)
+	if reply != "" {
+		b.respond(i, reply, nil)
+	}
 }
 
 // reviseCapture sends a correction to the proposer and edits the capture message in place. The caller holds the
 // capture's lock. Both turns are stored only after the proposer answered.
-func (b *Bot) reviseCapture(ctx context.Context, proposalID int64, channelID, text string) error {
+func (b *Bot) reviseCapture(ctx context.Context, proposalID int64, channelID, text string) (reply string, err error) {
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !open(p.Status) {
-		return fmt.Errorf("the capture is already %s", p.Status)
+		return "", fmt.Errorf("the capture is already %s", p.Status)
 	}
 	it, err := b.rv.Capture(ctx, p.RawContent)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rc, err := b.rv.LoadContext(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	rc.Prompt.PlanDirs = b.planDirs(ctx)
 	history, seed, err := b.conversation(ctx, p)
 	if err != nil {
-		return err
+		return "", err
 	}
 	prop, problem, err := b.rv.ReviseItem(ctx, rc, it, history, text, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	raw, err := json.Marshal(prop)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := b.st.UpdateProposal(ctx, proposalID, raw, problem); err != nil {
-		return err
+		return "", err
 	}
 	if err := b.recordTurns(ctx, proposalID, seed, text, raw); err != nil {
-		return err
+		return "", err
 	}
 	if p, err = b.st.GetProposal(ctx, proposalID); err != nil {
-		return err
+		return "", err
 	}
 	b.edit(channelID, p.DiscordMessageID, b.itemText(p), b.buttons(p, buttonOpts{}))
-	return nil
+	return replyText(prop, problem), nil
 }
 
 // applyCapture runs ✅ Write, 🗑 Discard and Retry on a capture and shows the result on its message. It takes the
@@ -311,4 +320,13 @@ func captureButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent
 		btn("🗑 Discard", customID(verbTrash, p.ID), discordgo.DangerButton),
 	)
 	return []discordgo.MessageComponent{row(cs...)}
+}
+
+// replyText is the proposer's short answer to Alex, empty when it has none. A proposal with a problem failed
+// validation, so its reply is not to be trusted and is not posted.
+func replyText(p proposer.Proposal, problem string) string {
+	if p.Reply == nil || problem != "" {
+		return ""
+	}
+	return strings.TrimSpace(*p.Reply)
 }

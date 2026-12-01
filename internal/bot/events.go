@@ -247,10 +247,17 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 	}
 	if p.Kind == store.ProposalCapture {
 		defer b.lockProposal(p.ID)()
-		if err := b.reviseCapture(ctx, p.ID, m.ChannelID, m.Content); err != nil {
+		done := b.working(m)
+		ok := false
+		defer func() { done(ok) }() // a panic still ends with ❌
+		reply, err := b.reviseCapture(ctx, p.ID, m.ChannelID, m.Content)
+		if err != nil {
 			b.log.Error("bot: revise capture", "proposal_id", p.ID, "err", err)
-			b.reply(m, "Could not revise that capture: "+err.Error())
+			b.reply(m, "Could not revise that capture: "+truncate(oneLine(err.Error()), maxErrReply))
+			return
 		}
+		b.sayReply(m, reply)
+		ok = true
 		return
 	}
 	if p.Kind != store.ProposalInbox {
@@ -259,9 +266,17 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 	}
 	unlock := b.lockReview(p.ReviewID)
 	defer unlock()
-	if err := b.revise(ctx, p.ID, m.Content); err != nil {
+	done := b.working(m)
+	ok := false
+	defer func() { done(ok) }() // a panic still ends with ❌
+	reply, err := b.revise(ctx, p.ID, m.Content)
+	if err == nil {
+		b.sayReply(m, reply)
+		ok = true
+	}
+	if err != nil {
 		b.log.Error("bot: revise", "proposal_id", p.ID, "err", err)
-		b.reply(m, "Could not revise that item: "+err.Error())
+		b.reply(m, "Could not revise that item: "+truncate(oneLine(err.Error()), maxErrReply))
 		if viaDiscuss { // keep Discuss armed so the next message is not lost, unless the item is no longer open
 			cur, gerr := b.st.GetProposal(ctx, p.ID)
 			if gerr == nil && open(cur.Status) {
@@ -272,6 +287,43 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 				b.log.Warn("bot: re-arm discuss", "err", gerr)
 			}
 		}
+	}
+}
+
+const (
+	reactWorking = "👀"
+	reactDone    = "✅"
+	reactFailed  = "❌"
+	// maxErrReply caps the error text of a failure reply to Alex's message.
+	maxErrReply = 300
+)
+
+// working puts 👀 on Alex's message and returns the function that swaps it for ✅ (ok) or ❌. Reaction failures are
+// logged and never stop the work: without the Add Reactions permission the bot just works silently.
+func (b *Bot) working(m *discordgo.Message) (done func(ok bool)) {
+	b.react(m, reactWorking)
+	return func(ok bool) {
+		if err := b.dc.MessageReactionRemove(m.ChannelID, m.ID, reactWorking, "@me"); err != nil {
+			b.log.Warn("bot: remove reaction", "message_id", m.ID, "err", err)
+		}
+		if ok {
+			b.react(m, reactDone)
+		} else {
+			b.react(m, reactFailed)
+		}
+	}
+}
+
+func (b *Bot) react(m *discordgo.Message, emoji string) {
+	if err := b.dc.MessageReactionAdd(m.ChannelID, m.ID, emoji); err != nil {
+		b.log.Warn("bot: add reaction", "message_id", m.ID, "emoji", emoji, "err", err)
+	}
+}
+
+// sayReply posts the proposer's answer to Alex as a reply to his message; nothing when it has none.
+func (b *Bot) sayReply(m *discordgo.Message, reply string) {
+	if reply != "" {
+		b.reply(m, reply)
 	}
 }
 

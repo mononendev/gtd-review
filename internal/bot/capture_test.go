@@ -423,3 +423,255 @@ func TestCaptureProposerErrorPostsErrorAndStoresNothing(t *testing.T) {
 		t.Fatalf("ref %+v captures %d", m.Ref, len(e.openCaptures()))
 	}
 }
+
+func TestStatusReactions(t *testing.T) {
+	e := newEnv(t)
+	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
+	e.rv.revision = taskProp("Buy oat milk")
+	e.rv.capProp = noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	r := e.start()
+	p := e.proposals(r.ID)[0]
+	want := []string{"+👀", "-👀", "+✅"}
+
+	// item reply
+	e.say(testUser, r.DiscordThreadID, "oat", p.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactLog, want) || !slices.Equal(e.dc.reactions["u-oat"], []string{"✅"}) {
+		t.Fatalf("item reply reactions = %v / %v", e.dc.reactLog, e.dc.reactions)
+	}
+	// Discuss revise
+	e.dc.reactLog = nil
+	e.click(testUser, customID(verbDiscuss, p.ID))
+	e.bot.Wait()
+	e.say(testUser, r.DiscordThreadID, "more oat", "")
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactLog, want) {
+		t.Fatalf("discuss reactions = %v", e.dc.reactLog)
+	}
+	// capture create, capture revise
+	e.dc.reactLog = nil
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactLog, want) {
+		t.Fatalf("capture reactions = %v", e.dc.reactLog)
+	}
+	c := e.openCaptures()[0]
+	e.dc.reactLog = nil
+	e.rv.revision = noteProp("append", "10-Resources/Reading.md", "", "- Dune")
+	e.say(testUser, testChannel, "to Reading", c.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactLog, want) || !slices.Equal(e.dc.reactions["u-to Reading"], []string{"✅"}) {
+		t.Fatalf("capture revise reactions = %v / %v", e.dc.reactLog, e.dc.reactions)
+	}
+	// messages the bot does not act on get no reaction
+	e.dc.reactLog = nil
+	e.say(testUser, testChannel, "// aside", "")
+	e.say(testUser, "elsewhere-1", "stray", "")
+	e.bot.Wait()
+	if len(e.dc.reactLog) != 0 {
+		t.Fatalf("reactions on ignored messages = %v", e.dc.reactLog)
+	}
+}
+
+func TestStatusReactionFailureShowsCrossAndShortError(t *testing.T) {
+	e := newEnv(t)
+	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
+	r := e.start()
+	p := e.proposals(r.ID)[0]
+	e.todo.taskErr = errors.New(strings.Repeat("x", 800))
+	e.say(testUser, r.DiscordThreadID, "oat", p.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactions["u-oat"], []string{"❌"}) || !slices.Equal(e.dc.reactLog, []string{"+👀", "-👀", "+❌"}) {
+		t.Fatalf("reactions = %v / %v", e.dc.reactLog, e.dc.reactions)
+	}
+	m := e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1])
+	if m.Ref == nil || m.Ref.MessageID != "u-oat" || len([]rune(m.Content)) > len("Could not revise that item: ")+maxErrReply {
+		t.Fatalf("error reply = %q (%d)", m.Content, len([]rune(m.Content)))
+	}
+
+	e.rv.capErr = errors.New("anthropic down")
+	e.dc.reactLog = nil
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactLog, []string{"+👀", "-👀", "+❌"}) {
+		t.Fatalf("capture failure reactions = %v", e.dc.reactLog)
+	}
+}
+
+func TestReactionFailureIsNotFatal(t *testing.T) {
+	e := newEnv(t)
+	e.dc.reactErr = errors.New("Missing Permissions")
+	e.rv.capProp = noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	if len(e.openCaptures()) != 1 || len(e.dc.sentOrder) != 1 {
+		t.Fatal("capture not made when reactions fail")
+	}
+}
+
+func TestProposerReplyPostedAsReplyToAlexsMessage(t *testing.T) {
+	e := newEnv(t)
+	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
+	r := e.start()
+	p := e.proposals(r.ID)[0]
+	lastIs := func(content, to string) {
+		t.Helper()
+		m := e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1])
+		if m.Content != content || m.Ref == nil || m.Ref.MessageID != to {
+			t.Fatalf("last message = %+v, want %q replying to %q", m, content, to)
+		}
+	}
+
+	// capture create: the reply follows the capture message
+	cp := noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	cp.Reply = new("Dune is not in the list yet.")
+	e.rv.capProp = cp
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	lastIs("Dune is not in the list yet.", "u-read Dune")
+	c := e.openCaptures()[0]
+	if got := len(e.dc.sentOrder); got != 4 { // header, item, capture, reply
+		t.Fatalf("messages = %d", got)
+	}
+
+	// capture revise
+	rv := noteProp("append", "10-Resources/Reading.md", "", "- Dune")
+	rv.Reply = new("Moved it to Reading.")
+	e.rv.revision = rv
+	e.say(testUser, testChannel, "to Reading", c.DiscordMessageID)
+	e.bot.Wait()
+	lastIs("Moved it to Reading.", "u-to Reading")
+	turns, _ := e.st.Turns(context.Background(), c.ID)
+	if last := turns[len(turns)-1]; last.Role != "assistant" || !strings.Contains(last.Content, "Moved it to Reading.") {
+		t.Fatalf("assistant turn = %+v", last)
+	}
+
+	// item revise, a reply as long as Validate allows
+	ip := taskProp("Buy oat milk")
+	ip.Reply = new(strings.Repeat("y", 1000))
+	e.rv.revision = ip
+	e.say(testUser, r.DiscordThreadID, "why oat?", p.DiscordMessageID)
+	e.bot.Wait()
+	m := e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1])
+	if len([]rune(m.Content)) != 1000 || m.Ref == nil || m.Ref.MessageID != "u-why oat?" {
+		t.Fatalf("long reply = %d runes, ref %+v", len([]rune(m.Content)), m.Ref)
+	}
+
+	// no reply field: nothing extra is posted
+	n := len(e.dc.sentOrder)
+	e.rv.revision = taskProp("Buy oat milk 1L")
+	e.say(testUser, r.DiscordThreadID, "one litre", p.DiscordMessageID)
+	e.bot.Wait()
+	if len(e.dc.sentOrder) != n {
+		t.Fatal("a reply was posted without a reply field")
+	}
+}
+
+func TestNoteCommandPostsProposerReply(t *testing.T) {
+	e := newEnv(t)
+	cp := noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	cp.Reply = new("Created under Books.")
+	e.rv.capProp = cp
+	e.noteCommand(testChannel, "read Dune", false)
+	if len(e.dc.public) != 2 || e.dc.msg(e.dc.public[1]).Content != "Created under Books." {
+		t.Fatalf("public = %v", e.dc.public)
+	}
+}
+
+func TestReplyOfAnInvalidProposalIsNotPosted(t *testing.T) {
+	e := newEnv(t)
+	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
+	r := e.start()
+	p := e.proposals(r.ID)[0]
+
+	// item revise
+	ip := taskProp("Buy oat milk")
+	ip.Reply = new("trust me")
+	e.rv.revision, e.rv.revProblem = ip, "rule problem"
+	n := len(e.dc.sentOrder)
+	e.say(testUser, r.DiscordThreadID, "oat", p.DiscordMessageID)
+	e.bot.Wait()
+	if len(e.dc.sentOrder) != n {
+		t.Fatalf("reply posted for an item with a problem: %q", e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1]).Content)
+	}
+
+	// capture create and revise
+	cp := noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	cp.Reply = new("trust me")
+	e.rv.capProp, e.rv.capProblem = cp, "path is not in the vault"
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	n = len(e.dc.sentOrder)
+	c := e.openCaptures()[0]
+	e.rv.revision, e.rv.revProblem = cp, "still bad"
+	e.say(testUser, testChannel, "again", c.DiscordMessageID)
+	e.bot.Wait()
+	if len(e.dc.sentOrder) != n {
+		t.Fatal("reply posted for a capture revision with a problem")
+	}
+
+	// /note
+	pub := len(e.dc.public)
+	e.noteCommand(testChannel, "read Hyperion", false)
+	if len(e.dc.public)-pub != 1 {
+		t.Fatalf("/note posted %d messages, want only the capture", len(e.dc.public)-pub)
+	}
+	for _, m := range e.dc.msgs {
+		if m.Content == "trust me" {
+			t.Fatal("an invalid proposal's reply was posted")
+		}
+	}
+}
+
+func TestPanicInReviseStillEndsWithCross(t *testing.T) {
+	e := newEnv(t)
+	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
+	r := e.start()
+	p := e.proposals(r.ID)[0]
+	e.rv.revisePanic = true
+	e.say(testUser, r.DiscordThreadID, "oat", p.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactions["u-oat"], []string{"❌"}) {
+		t.Fatalf("reactions after panic = %v (log %v)", e.dc.reactions["u-oat"], e.dc.reactLog)
+	}
+
+	e.rv.revisePanic = false
+	e.rv.capProp = noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	c := e.openCaptures()[0]
+	e.rv.revisePanic = true
+	e.say(testUser, testChannel, "again", c.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactions["u-again"], []string{"❌"}) {
+		t.Fatalf("capture reactions after panic = %v", e.dc.reactions["u-again"])
+	}
+	// the review lock was released: the next reply is served
+	e.rv.revisePanic = false
+	e.rv.revision = taskProp("Buy oat milk")
+	e.say(testUser, r.DiscordThreadID, "oat again", p.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactions["u-oat again"], []string{"✅"}) {
+		t.Fatalf("reactions after recovery = %v", e.dc.reactions["u-oat again"])
+	}
+}
+
+func TestFailingCaptureReviseShowsCrossAndCappedError(t *testing.T) {
+	e := newEnv(t)
+	e.rv.capProp = noteProp("create", "10-Resources/Books.md", "Books", "- Dune")
+	e.say(testUser, testChannel, "read Dune", "")
+	e.bot.Wait()
+	c := e.openCaptures()[0]
+	e.rv.capErr = errors.New(strings.Repeat("z", 800))
+	e.dc.reactLog = nil
+	e.say(testUser, testChannel, "again", c.DiscordMessageID)
+	e.bot.Wait()
+	if !slices.Equal(e.dc.reactLog, []string{"+👀", "-👀", "+❌"}) {
+		t.Fatalf("reactions = %v", e.dc.reactLog)
+	}
+	m := e.dc.msg(e.dc.sentOrder[len(e.dc.sentOrder)-1])
+	if m.Ref == nil || m.Ref.MessageID != "u-again" || !strings.HasPrefix(m.Content, "Could not revise that capture: ") ||
+		len([]rune(m.Content)) > len("Could not revise that capture: ")+maxErrReply {
+		t.Fatalf("error reply = %q", m.Content)
+	}
+}

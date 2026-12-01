@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -54,13 +55,16 @@ type fakeDiscord struct {
 	cleared      []string          // the scopes overwritten with no commands
 	parent       map[string]string // channel ID -> parent channel ID, for threads
 	channelErr   error
-	sendErr      error // when set, every send fails with it
+	reactErr     error
+	reactions    map[string][]string // message ID -> the bot's reactions now
+	reactLog     []string            // "+emoji" and "-emoji" in call order
+	sendErr      error               // when set, every send fails with it
 	appID        string
 	guild        string
 }
 
 func newFakeDiscord() *fakeDiscord {
-	return &fakeDiscord{msgs: map[string]*shownMsg{}, guild: testGuild}
+	return &fakeDiscord{msgs: map[string]*shownMsg{}, guild: testGuild, reactions: map[string][]string{}}
 }
 
 func (d *fakeDiscord) next(prefix string) string { d.n++; return fmt.Sprintf("%s-%d", prefix, d.n) }
@@ -97,6 +101,31 @@ func (d *fakeDiscord) ChannelMessageEditComplex(m *discordgo.MessageEdit, _ ...d
 	}
 	d.events = append(d.events, "edit")
 	return &discordgo.Message{ID: m.ID}, nil
+}
+
+func (d *fakeDiscord) MessageReactionAdd(ch, msgID, emoji string, _ ...discordgo.RequestOption) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.reactErr != nil {
+		return d.reactErr
+	}
+	d.reactions[msgID] = append(d.reactions[msgID], emoji)
+	d.reactLog = append(d.reactLog, "+"+emoji)
+	return nil
+}
+
+func (d *fakeDiscord) MessageReactionRemove(ch, msgID, emoji, user string, _ ...discordgo.RequestOption) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.reactErr != nil {
+		return d.reactErr
+	}
+	if user != "@me" {
+		return fmt.Errorf("removing another user's reaction")
+	}
+	d.reactions[msgID] = slices.DeleteFunc(d.reactions[msgID], func(e string) bool { return e == emoji })
+	d.reactLog = append(d.reactLog, "-"+emoji)
+	return nil
 }
 
 func (d *fakeDiscord) ThreadStartComplex(ch string, data *discordgo.ThreadStart, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
@@ -237,10 +266,11 @@ type fakeReviewer struct {
 	planDirs    [][]string // the plan dirs of each ProposeItem call's context
 	onPropose   func()
 	// captures: the proposal and problem every capture gets, and the texts Capture was asked about.
-	capProp    proposer.Proposal
-	capProblem string
-	capErr     error
-	captured   []string
+	capProp     proposer.Proposal
+	capProblem  string
+	capErr      error
+	revisePanic bool
+	captured    []string
 }
 
 func (r *fakeReviewer) Capture(_ context.Context, text string) (review.Item, error) {
@@ -287,6 +317,9 @@ func (r *fakeReviewer) ReviseItem(_ context.Context, _ *review.Context, it revie
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reviseCalls = append(r.reviseCalls, reviseCall{Task: it.Task.ID, History: history, Message: msg})
+	if r.revisePanic {
+		panic("revise exploded")
+	}
 	return r.revision, r.revProblem, nil
 }
 
