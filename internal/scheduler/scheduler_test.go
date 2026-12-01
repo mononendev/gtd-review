@@ -480,7 +480,7 @@ func TestDailyWithAWeeklyReviewOpenOnlyReminds(t *testing.T) {
 	if len(f.rv.calls) != 0 {
 		t.Fatalf("calls = %v, want none", f.rv.calls)
 	}
-	want := fmt.Sprintf("thread-%d: ⏰ Weekly review still open · phase 3 of 6 · 2 open items", r.ID)
+	want := fmt.Sprintf("thread-%d: ⏰ Weekly review still open · phase 3 of 7 · 2 open items", r.ID)
 	if !slices.Equal(f.rv.said, []string{want}) {
 		t.Fatalf("said = %q, want %q", f.rv.said, want)
 	}
@@ -496,12 +496,12 @@ func TestPesterTextForOneAndNoOpenItems(t *testing.T) {
 	if err := f.s.Nudge(ctx, f.rv); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, f.rv.said[0], "phase 1 of 6 · no open items, tap Done on the header")
+	contains(t, f.rv.said[0], "phase 1 of 7 · no open items, tap Done on the header")
 	f.addItem(r.ID, utc(2026, 11, 20, 15, 0))
 	if err := f.s.Nudge(ctx, f.rv); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, f.rv.said[1], "phase 1 of 6 · 1 open item")
+	contains(t, f.rv.said[1], "phase 1 of 7 · 1 open item")
 }
 
 func TestNudgeWithAWeeklyReviewOpenRemindsEveryTime(t *testing.T) {

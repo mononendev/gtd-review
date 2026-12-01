@@ -268,7 +268,7 @@ func (s *Scheduler) pester(ctx context.Context, rv Reviews, rev store.Review) er
 	default:
 		state = fmt.Sprintf("%d open items", n)
 	}
-	text := fmt.Sprintf("⏰ Weekly review still open · phase %d of 6 · %s", rev.Phase, state)
+	text := fmt.Sprintf("⏰ Weekly review still open · phase %d of 7 · %s", rev.Phase, state)
 	if err := rv.Remind(rev.DiscordThreadID, text); err != nil {
 		return fmt.Errorf("post reminder: %w", err)
 	}

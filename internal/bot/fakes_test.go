@@ -18,6 +18,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/todoist"
+	"github.com/mononendev/gtd-review/internal/vault"
 )
 
 const (
@@ -289,6 +290,9 @@ type fakeReviewer struct {
 	scanPaths []string
 	scanErr   error
 	noteIndex []string
+	// weekly vault links: the report CheckLinks returns.
+	links    vault.LinkReport
+	linksErr error
 }
 
 func (r *fakeReviewer) Capture(_ context.Context, text string) (review.Item, error) {
@@ -322,6 +326,10 @@ func (r *fakeReviewer) ScanDailyNotes(context.Context) ([]proposer.ScannedAction
 }
 
 func (r *fakeReviewer) NoteIndex() []string { return r.noteIndex }
+
+func (r *fakeReviewer) CheckLinks(context.Context) (vault.LinkReport, error) {
+	return r.links, r.linksErr
+}
 
 func (r *fakeReviewer) Warms() bool { return false }
 
@@ -464,6 +472,8 @@ type fakeApplier struct {
 	dry     bool
 	gone    bool
 	failure string
+	// Apply: failKind makes applies of that kind fail; dry makes the default result a dry run.
+	failKind apply.Kind
 }
 
 func (a *fakeApplier) Comment(ctx context.Context, proposalID int64, text string) (apply.StepResult, bool, error) {
@@ -502,8 +512,11 @@ func (a *fakeApplier) Apply(ctx context.Context, req apply.Request) (apply.Resul
 		<-a.gate
 	}
 	if !ok {
-		res = apply.Result{Status: apply.StatusApplied, Outcome: "filed",
+		res = apply.Result{Status: apply.StatusApplied, Outcome: "filed", DryRun: a.dry,
 			Steps: []apply.StepResult{{Step: "move", Status: "ok"}, {Step: "update", Status: "ok"}}}
+		if a.failKind != "" && a.failKind == req.Kind {
+			res = apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "write_note", Status: store.StepFailed, Error: "note changed since the review read it"}}}
+		}
 	}
 	_, claimed, err := a.st.ClaimForApply(ctx, req.ProposalID)
 	if err != nil {

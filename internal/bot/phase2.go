@@ -318,7 +318,7 @@ var outcomeLabels = []struct{ key, label string }{
 	{"noted", "noted"}, {"filed", "filed"}, {"someday", "someday"}, {"deleted", "deleted"},
 	{"done_now", "done now"}, {"kept", "kept"}, {"rescheduled", "rescheduled"}, {"next_set", "next set"},
 	{"activated", "activated"}, {"resolved", "resolved"}, {"followed_up", "followed up"}, {"captured", "to Inbox"},
-	{"skipped", "skipped"},
+	{"skipped", "skipped"}, {"linked", "linked"}, {"unlinked", "unlinked"},
 }
 
 func wrapUpText(counts map[string]int, left int, closed bool) string {

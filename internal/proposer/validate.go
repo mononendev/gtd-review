@@ -2,6 +2,7 @@ package proposer
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,16 +20,19 @@ type ValidationContext struct {
 	Source     string          // SourceInbox (default), SourceCapture or SourceActivate
 	// NoteExists reports whether a vault-relative path exists (create needs it absent, append present).
 	NoteExists func(path string) bool
+	// ResolveLink returns the vault paths a wikilink target names (see vault.Graph.Resolve).
+	ResolveLink func(target string) []string
 }
 
 // Validation builds the context for one item from the review's prompt context.
-func (pc PromptContext) Validation(candidates []NoteCandidate, noteExists func(string) bool) ValidationContext {
+func (pc PromptContext) Validation(candidates []NoteCandidate, noteExists func(string) bool, resolveLink func(string) []string) ValidationContext {
 	return ValidationContext{
-		Projects:   pc.Projects,
-		Labels:     pc.Labels,
-		PlanDirs:   pc.PlanDirs,
-		Candidates: candidates,
-		NoteExists: noteExists,
+		Projects:    pc.Projects,
+		Labels:      pc.Labels,
+		PlanDirs:    pc.PlanDirs,
+		Candidates:  candidates,
+		NoteExists:  noteExists,
+		ResolveLink: resolveLink,
 	}
 }
 
@@ -265,6 +269,52 @@ func validateNote(n *NoteProposal, vc ValidationContext) error {
 	}
 	if n.Mode == NoteAppend && !exists {
 		return fmt.Errorf("note.path %q does not exist; use create or an existing path", n.Path)
+	}
+	return validateNoteLinks(n, vc)
+}
+
+// validateNoteLinks checks the wikilinks in the body, the new note's name and link_from.
+func validateNoteLinks(n *NoteProposal, vc ValidationContext) error {
+	links := vault.ParseWikiLinks(n.Body)
+	if vc.ResolveLink == nil {
+		if n.Mode == NoteCreate || len(links) > 0 || n.LinkFrom != nil {
+			return fmt.Errorf("note links cannot be checked: no vault lookup")
+		}
+		return nil
+	}
+	for _, l := range links {
+		if vault.IsAttachment(l.Target) {
+			continue
+		}
+		switch got := vc.ResolveLink(l.Target); len(got) {
+		case 0:
+			return fmt.Errorf("note.body links [[%s]], but no vault note has that name; link only notes from <vault_notes> or the candidate notes", l.Target)
+		case 1:
+		default:
+			return fmt.Errorf("note.body links [[%s]], which names several notes (%s); write [[folder/%s]]", l.Target, strings.Join(got, ", "), l.Target)
+		}
+	}
+	if n.Mode == NoteCreate {
+		name := strings.TrimSuffix(path.Base(n.Path), ".md")
+		if got := vc.ResolveLink(name); len(got) > 0 {
+			return fmt.Errorf("note.path %q: a note named %q already exists at %s; choose another file name", n.Path, name, got[0])
+		}
+	}
+	if n.LinkFrom == nil {
+		return nil
+	}
+	lf := *n.LinkFrom
+	switch {
+	case n.Mode == NoteAppend || strings.HasPrefix(n.Path, "Daily Notes/"):
+		return fmt.Errorf("note.link_from must be null for append and for Daily Notes files")
+	case vault.CheckPath(lf) != nil:
+		return fmt.Errorf("note.link_from %q: %v", lf, vault.CheckPath(lf))
+	case strings.HasPrefix(lf, "Daily Notes/"):
+		return fmt.Errorf("note.link_from %q: a Daily Notes file cannot be a hub", lf)
+	case lf == n.Path:
+		return fmt.Errorf("note.link_from %q: must differ from note.path", lf)
+	case !vc.NoteExists(lf):
+		return fmt.Errorf("note.link_from %q: that note does not exist", lf)
 	}
 	return nil
 }

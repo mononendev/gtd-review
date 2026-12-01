@@ -308,6 +308,14 @@ func kindLabel(k apply.Kind) string {
 		return "📥 To Inbox"
 	case apply.KindKeepNext:
 		return "🎯 Next kept"
+	case apply.KindLinkEdit:
+		return "link fix"
+	case apply.KindRelink:
+		return "relink"
+	case apply.KindUnlink:
+		return "unlink"
+	case apply.KindLinkFrom:
+		return "link"
 	}
 	return ""
 }

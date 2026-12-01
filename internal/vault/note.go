@@ -160,16 +160,55 @@ func (v *Vault) WriteNote(req NoteRequest) error {
 		return fmt.Errorf("vault: write note: unknown mode %q", req.Mode)
 	}
 
+	return v.commitFile(req.Path, target, dir, content, mode, req.Mode == ModeCreate)
+}
+
+// RewriteNote replaces the text of an existing note in place with what edit returns for the whole current file (not
+// the 64 KiB ReadNote view). It fails when edit does; an unchanged result writes nothing. The file keeps its mode.
+func (v *Vault) RewriteNote(p string, edit func(old string) (string, error)) error {
+	if err := CheckPath(p); err != nil {
+		return fmt.Errorf("vault: rewrite note: %w", err)
+	}
+	target := filepath.Join(v.root, filepath.FromSlash(p))
+	dir := filepath.Dir(target)
+	if err := v.checkInside(dir, writeRoot(p)); err != nil {
+		return fmt.Errorf("vault: rewrite note: %w", err)
+	}
+	fi, err := os.Lstat(target)
+	if err != nil {
+		return fmt.Errorf("vault: rewrite %s: %w", p, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("vault: rewrite %s: not a regular file", p)
+	}
+	old, err := os.ReadFile(target)
+	if err != nil {
+		return fmt.Errorf("vault: rewrite %s: %w", p, err)
+	}
+	next, err := edit(string(old))
+	if err != nil {
+		return fmt.Errorf("vault: rewrite %s: %w", p, err)
+	}
+	if next == string(old) {
+		return nil
+	}
+	return v.commitFile(p, target, dir, next, fi.Mode().Perm(), false)
+}
+
+// commitFile writes content next to target in a temp file and commits it: create hard-links it to target (never
+// overwriting a file that appeared meanwhile), otherwise it renames it over target. It then syncs the directory and
+// reads the target back.
+func (v *Vault) commitFile(relPath, target, dir, content string, mode os.FileMode, create bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("vault: mkdir %s: %w", path.Dir(req.Path), err)
+		return fmt.Errorf("vault: mkdir %s: %w", path.Dir(relPath), err)
 	}
 	// Re-check after MkdirAll: a symlinked directory must not lead out of the notes tree.
-	if err := v.checkInside(dir, writeRoot(req.Path)); err != nil {
+	if err := v.checkInside(dir, writeRoot(relPath)); err != nil {
 		return fmt.Errorf("vault: write note: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("vault: temp file for %s: %w", req.Path, err)
+		return fmt.Errorf("vault: temp file for %s: %w", relPath, err)
 	}
 	tmpName := tmp.Name()
 	committed := false
@@ -180,47 +219,47 @@ func (v *Vault) WriteNote(req NoteRequest) error {
 	}()
 	if _, err := tmp.WriteString(content); err != nil {
 		tmp.Close()
-		return fmt.Errorf("vault: write temp for %s: %w", req.Path, err)
+		return fmt.Errorf("vault: write temp for %s: %w", relPath, err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		tmp.Close()
-		return fmt.Errorf("vault: chmod temp for %s: %w", req.Path, err)
+		return fmt.Errorf("vault: chmod temp for %s: %w", relPath, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return fmt.Errorf("vault: sync temp for %s: %w", req.Path, err)
+		return fmt.Errorf("vault: sync temp for %s: %w", relPath, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("vault: close temp for %s: %w", req.Path, err)
+		return fmt.Errorf("vault: close temp for %s: %w", relPath, err)
 	}
-	if req.Mode == ModeCreate {
+	if create {
 		if err := v.link(tmpName, target); err != nil {
 			if errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("vault: create %s: file exists", req.Path)
+				return fmt.Errorf("vault: create %s: file exists", relPath)
 			}
-			return fmt.Errorf("vault: link into %s: %w", req.Path, err)
+			return fmt.Errorf("vault: link into %s: %w", relPath, err)
 		}
 		if err := os.Remove(tmpName); err != nil && !errors.Is(err, os.ErrNotExist) {
 			committed = true // the deferred cleanup would fail the same way
-			return fmt.Errorf("vault: remove temp for %s: %w", req.Path, err)
+			return fmt.Errorf("vault: remove temp for %s: %w", relPath, err)
 		}
 		committed = true
 	} else {
 		if err := v.rename(tmpName, target); err != nil {
-			return fmt.Errorf("vault: rename into %s: %w", req.Path, err)
+			return fmt.Errorf("vault: rename into %s: %w", relPath, err)
 		}
 		committed = true
 	}
 	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("vault: sync dir for %s: %w", req.Path, err)
+		return fmt.Errorf("vault: sync dir for %s: %w", relPath, err)
 	}
 
 	got, err := os.ReadFile(target)
 	if err != nil {
-		return fmt.Errorf("vault: read back %s: %w", req.Path, err)
+		return fmt.Errorf("vault: read back %s: %w", relPath, err)
 	}
 	if string(got) != content {
-		return fmt.Errorf("vault: read back %s: content differs from what was written", req.Path)
+		return fmt.Errorf("vault: read back %s: content differs from what was written", relPath)
 	}
 	return nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/todoist"
+	"github.com/mononendev/gtd-review/internal/vault"
 )
 
 // Reviewer is the part of *review.Runner the bot uses.
@@ -30,6 +31,8 @@ type Reviewer interface {
 	ActivationItem(ctx context.Context, t todoist.Task) (review.Item, error)
 	ScanDailyNotes(ctx context.Context) ([]proposer.ScannedAction, []string, error)
 	NoteIndex() []string
+	// CheckLinks scans the vault notes changed in the last 7 days for link fixes.
+	CheckLinks(ctx context.Context) (vault.LinkReport, error)
 	// Warms reports whether Warm does anything; Warm loads the review prompt into the proposer's cache.
 	Warms() bool
 	Warm(ctx context.Context, c *review.Context) error

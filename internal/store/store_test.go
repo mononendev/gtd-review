@@ -627,21 +627,21 @@ func TestCaptureConstraints(t *testing.T) {
 	}
 }
 
-func TestWeeklyReviewPhase6(t *testing.T) {
+func TestWeeklyReviewPhase7(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	r := mustReview(t, s, store.KindWeekly)
-	for n := 2; n <= 6; n++ {
+	for n := 2; n <= 7; n++ {
 		if err := s.SetReviewPhase(ctx, r.ID, n); err != nil {
 			t.Fatalf("phase %d: %v", n, err)
 		}
 	}
 	got, err := s.GetReview(ctx, r.ID)
-	if err != nil || got.Kind != store.KindWeekly || got.Phase != 6 {
+	if err != nil || got.Kind != store.KindWeekly || got.Phase != 7 {
 		t.Fatalf("review = %+v, %v", got, err)
 	}
-	if err := s.SetReviewPhase(ctx, r.ID, 7); err == nil {
-		t.Error("phase 7 accepted")
+	if err := s.SetReviewPhase(ctx, r.ID, 8); err == nil {
+		t.Error("phase 8 accepted")
 	}
 }
 
@@ -652,12 +652,22 @@ func TestNewProposalKindsInsert(t *testing.T) {
 	for _, kind := range []string{
 		store.ProposalNextMultiple, store.ProposalZombie, store.ProposalSomedayList, store.ProposalSomedayActivate,
 		store.ProposalSomedayStale, store.ProposalWaitingFor, store.ProposalNotesCandidate, store.ProposalBrainDump,
+		store.ProposalLinkEdit, store.ProposalDeadLink, store.ProposalOrphanNote,
 	} {
 		for _, task := range []string{"", "t1"} {
 			p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: kind, TodoistTaskID: task, RawContent: "x"})
 			if err != nil || p.Kind != kind || p.TodoistTaskID != task {
 				t.Errorf("kind %s task %q: %+v, %v", kind, task, p, err)
 			}
+		}
+	}
+	for _, outcome := range []string{store.OutcomeLinked, store.OutcomeUnlinked} {
+		p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: store.ProposalDeadLink, RawContent: "n.md"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := s.CloseItem(ctx, p.ID, outcome); err != nil || !ok || got.Outcome != outcome {
+			t.Errorf("close %s = %+v ok=%v err=%v", outcome, got, ok, err)
 		}
 	}
 }

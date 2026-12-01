@@ -46,7 +46,28 @@ func testVC(exists bool) ValidationContext {
 	return testPC().Validation(
 		[]NoteCandidate{{Path: "10-Resources/Development/x.md", Excerpt: "x"}},
 		func(string) bool { return exists },
+		func(target string) []string {
+			if strings.EqualFold(target, "x") && !exists {
+				return nil // x.md is not in the vault yet
+			}
+			return testResolve(target)
+		},
 	)
+}
+
+// testResolve is a tiny vault: Ceph is unique, Dup is ambiguous, x exists once.
+func testResolve(target string) []string {
+	switch strings.ToLower(strings.TrimSuffix(target, ".md")) {
+	case "ceph":
+		return []string{"10-Resources/Dev/Ceph.md"}
+	case "dup":
+		return []string{"10-Resources/A/Dup.md", "10-Resources/B/Dup.md"}
+	case "x":
+		return []string{"10-Resources/Development/x.md"}
+	case "taken":
+		return []string{"10-Resources/Other/Taken.md"}
+	}
+	return nil
 }
 
 func TestBuildSchema(t *testing.T) {
@@ -181,6 +202,26 @@ func TestValidate(t *testing.T) {
 		{"related note on note action", note("create", func(p *Proposal) { p.RelatedNote = ptr("10-Resources/Development/x.md") }), false, "only valid for action=task"},
 		{"plan_dir not allowed", task(func(p *Proposal) { p.PlanDir = ptr("/tmp") }), false, "plan_dir"},
 		{"note create ok", validNote("create"), false, ""},
+		{"body links existing note", note("create", func(p *Proposal) {
+			p.Note.Path = "10-Resources/Development/n.md"
+			p.Note.Body = "see [[Ceph#Pools|pools]] and ![[a.png]]"
+		}), false, ""},
+		{"body links missing note", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/Development/n.md"; p.Note.Body = "see [[Nope]]" }), false, "no vault note has that name"},
+		{"body links ambiguous note", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/Development/n.md"; p.Note.Body = "see [[Dup]]" }), false, "write [[folder/Dup]]"},
+		{"create with existing basename", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/Elsewhere/Taken.md" }), false, "already exists at 10-Resources/Other/Taken.md"},
+		{"link_from on append", note("append", func(p *Proposal) { p.Note.LinkFrom = ptr("10-Resources/Dev/Ceph.md") }), true, "link_from must be null"},
+		{"link_from on Daily Notes", note("create", func(p *Proposal) {
+			p.Note.Path = "Daily Notes/11-30-2026.md"
+			p.Note.LinkFrom = ptr("10-Resources/Dev/Ceph.md")
+		}), false, "link_from must be null"},
+		{"link_from is Daily Notes", note("create", func(p *Proposal) {
+			p.Note.Path = "10-Resources/Development/n.md"
+			p.Note.LinkFrom = ptr("Daily Notes/11-30-2026.md")
+		}), false, "link_from"},
+		{"link_from is the note itself", note("create", func(p *Proposal) {
+			p.Note.Path = "10-Resources/Development/n.md"
+			p.Note.LinkFrom = ptr(p.Note.Path)
+		}), false, "must differ"},
 		{"note append ok", validNote("append"), true, ""},
 		{"note create existing", validNote("create"), true, "already exists"},
 		{"note append missing", validNote("append"), false, "does not exist"},
@@ -580,7 +621,7 @@ func TestSystemPromptNoteIndex(t *testing.T) {
 }
 
 func TestReplyField(t *testing.T) {
-	vc := testPC().Validation(nil, func(string) bool { return false })
+	vc := testPC().Validation(nil, func(string) bool { return false }, testResolve)
 	p := validTask()
 	p.Reply = ptr("Moved it to Cars because the part is for the truck.")
 	if err := Validate(p, vc); err != nil {
@@ -734,5 +775,32 @@ func TestVaultNotesRuleByProposer(t *testing.T) {
 	}
 	if strings.Contains(Instructions+LocalInstructions, "{{") {
 		t.Error("unfilled placeholder")
+	}
+}
+
+func TestNoteLinkFrom(t *testing.T) {
+	hub := "10-Resources/Dev/Ceph.md"
+	vc := testVC(false)
+	vc.NoteExists = func(p string) bool { return p == hub }
+	p := validNote(NoteCreate)
+	p.Note.Path = "10-Resources/Development/n.md"
+	p.Note.LinkFrom = &hub
+	if err := Validate(p, vc); err != nil {
+		t.Fatalf("valid link_from: %v", err)
+	}
+	p.Note.LinkFrom = ptr("10-Resources/Dev/Missing.md")
+	if err := Validate(p, vc); err == nil || !strings.Contains(err.Error(), "link_from") {
+		t.Errorf("missing hub: %v", err)
+	}
+	vc.ResolveLink = nil
+	p.Note.LinkFrom = &hub
+	if err := Validate(p, vc); err == nil || !strings.Contains(err.Error(), "no vault lookup") {
+		t.Errorf("no ResolveLink: %v", err)
+	}
+	// An old stored row without the link_from key still parses.
+	old := `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":{"path":"10-Resources/a.md","mode":"create","title":"t","body":"b"},"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null}`
+	got, err := ParseProposal([]byte(old))
+	if err != nil || got.Note == nil || got.Note.LinkFrom != nil {
+		t.Errorf("old row: %+v %v", got, err)
 	}
 }

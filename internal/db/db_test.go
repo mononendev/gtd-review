@@ -78,3 +78,35 @@ func TestMigrationAddsReplyToStoredProposals(t *testing.T) {
 		t.Errorf("proposal without JSON changed: null=%v err=%v", isNull, err)
 	}
 }
+
+// 0009 inserts the Vault links phase before brain dump: an open weekly review in brain dump (6) moves to 7, a closed
+// one keeps its phase.
+func TestMigrationMovesOpenBrainDumpToPhase7(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	// Back to the 0008 phase range, as the database is before 0009.
+	if _, err := pool.Exec(ctx, `alter table reviews drop constraint reviews_phase_check;
+		alter table reviews add constraint reviews_phase_check check (phase between 1 and 6)`); err != nil {
+		t.Fatal(err)
+	}
+	var openID, closedID int64
+	if err := pool.QueryRow(ctx, `INSERT INTO reviews (kind, phase, ended_at, end_reason) VALUES ('weekly', 6, now(), 'done') RETURNING id`).Scan(&closedID); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO reviews (kind, phase) VALUES ('weekly', 6) RETURNING id`).Scan(&openID); err != nil {
+		t.Fatal(err)
+	}
+	sqlText, err := fs.ReadFile(migrations.FS, "0009_vault_links.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(sqlText)); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]int{openID: 7, closedID: 6} {
+		var phase int
+		if err := pool.QueryRow(ctx, `SELECT phase FROM reviews WHERE id=$1`, id).Scan(&phase); err != nil || phase != want {
+			t.Errorf("review %d phase = %d, want %d (err %v)", id, phase, want, err)
+		}
+	}
+}

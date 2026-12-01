@@ -111,8 +111,10 @@ func BuildSchema(pc PromptContext, source string) map[string]any {
 				"mode":  map[string]any{"type": "string", "enum": []any{NoteCreate, NoteAppend}},
 				"title": map[string]any{"type": "string"},
 				"body":  map[string]any{"type": "string"},
+
+				"link_from": nullableString(),
 			},
-			"required":             []any{"path", "mode", "title", "body"},
+			"required":             []any{"path", "mode", "title", "body", "link_from"},
 			"additionalProperties": false,
 		},
 		"first_actions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

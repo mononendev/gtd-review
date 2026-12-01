@@ -40,6 +40,10 @@ const (
 	KindFollowUp   Kind = "follow_up"  // weekly waiting-for: create Request.Text as a task beside it, close it
 	KindKeepNext   Kind = "keep_next"  // weekly next_multiple: Request.NextTaskID keeps next, the other holders lose it
 	KindToInbox    Kind = "to_inbox"   // weekly notes candidate or brain dump line: create an Inbox task
+	KindLinkEdit   Kind = "link_edit"  // weekly link_edit: rewrite the note with the stored edits
+	KindRelink     Kind = "relink"     // weekly dead_link: point the link at Request.NotePath (one of the options)
+	KindUnlink     Kind = "unlink"     // weekly dead_link: replace the link with its display text
+	KindLinkFrom   Kind = "link_from"  // weekly orphan_note: append a link to the note on hub Request.NotePath
 )
 
 // Request is one apply call. Retry is informational for the caller; with Retry set, steps already ok for this
@@ -51,6 +55,7 @@ type Request struct {
 	NextTaskID string
 	Text       string   // follow_up: the new task's title
 	Labels     []string // follow_up: the new task's labels
+	NotePath   string   // link_from: the hub note that gets the link; relink: the note the dead link points to
 	Retry      bool
 }
 
@@ -111,6 +116,7 @@ type NoteWriter interface {
 	References() (vault.References, error)
 	Exists(p string) (bool, error)
 	WriteNote(req vault.NoteRequest) error
+	RewriteNote(p string, edit func(string) (string, error)) error
 }
 
 // Deps are the collaborators of an Apply.
@@ -321,6 +327,9 @@ var noTask = map[string]bool{
 	store.ProposalCapture:        true,
 	store.ProposalNotesCandidate: true,
 	store.ProposalBrainDump:      true,
+	store.ProposalLinkEdit:       true,
+	store.ProposalDeadLink:       true,
+	store.ProposalOrphanNote:     true,
 }
 
 // storedProposal decodes the proposal stored in the row. The string is the refusal text, "" when the proposal is
@@ -366,6 +375,10 @@ func (s *service) runNoTask(ctx context.Context, p store.Proposal, req Request) 
 			pl = plan{outcome: store.OutcomeDiscarded}
 		default:
 			return s.refused(ctx, p, nil, fmt.Sprintf("%q does not apply to a vault capture", req.Kind))
+		}
+	} else if p.Kind == store.ProposalLinkEdit || p.Kind == store.ProposalDeadLink || p.Kind == store.ProposalOrphanNote {
+		if pl = s.planLink(p, req); pl.problem != "" {
+			return s.refused(ctx, p, nil, pl.problem)
 		}
 	} else {
 		if req.Kind != KindToInbox {
@@ -459,7 +472,11 @@ func (s *service) planCapture(p store.Proposal, prop proposer.Proposal) (plan, e
 		body += "\n"
 	}
 	s.bindNote(&write, n, body)
-	return plan{outcome: "noted", steps: []step{write}}, nil
+	pl := plan{outcome: "noted", steps: []step{write}}
+	if n.Mode == proposer.NoteCreate && n.LinkFrom != nil {
+		pl.steps = append(pl.steps, s.linkFromStep(n))
+	}
+	return pl, nil
 }
 
 // execute runs the planned steps in order, records them and finishes the claimed row.
@@ -745,6 +762,9 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 			s.bindNote(&write, n, body)
 		}
 		pl.steps = append(pl.steps, write)
+		if n.Mode == proposer.NoteCreate && n.LinkFrom != nil {
+			pl.steps = append(pl.steps, s.linkFromStep(n))
+		}
 		links = append(links, s.noteURI(n.Path))
 	}
 	sectionID := ""
@@ -998,7 +1018,12 @@ func (s *service) planNote(ctx context.Context, p store.Proposal, prop proposer.
 	} else {
 		s.bindNote(&write, n, body)
 	}
-	return plan{outcome: "noted", steps: []step{write, s.deleteStep()}}, nil
+	pl := plan{outcome: "noted", steps: []step{write}}
+	if n.Mode == proposer.NoteCreate && n.LinkFrom != nil {
+		pl.steps = append(pl.steps, s.linkFromStep(n))
+	}
+	pl.steps = append(pl.steps, s.deleteStep())
+	return pl, nil
 }
 
 // checkNote refuses a note whose path or mode the vault writer would not take.
@@ -1008,6 +1033,9 @@ func checkNote(n *proposer.NoteProposal) error {
 	}
 	if n.Mode != proposer.NoteCreate && n.Mode != proposer.NoteAppend {
 		return fmt.Errorf("note mode %q is not create or append", n.Mode)
+	}
+	if n.LinkFrom != nil && n.Mode != proposer.NoteCreate {
+		return errors.New("note link_from is only valid for create")
 	}
 	return nil
 }
@@ -1027,6 +1055,88 @@ func (s *service) bindNote(st *step, n *proposer.NoteProposal, body string) {
 	st.run = func(context.Context, todoist.Task) (*todoist.Task, error) {
 		return nil, s.Vault.WriteNote(req)
 	}
+}
+
+// linkFromStep appends a bullet link to the new note n at the end of its hub note n.LinkFrom. It follows n's write
+// step. The note name is safe to link by basename because validation keeps a new note's basename unique.
+func (s *service) linkFromStep(n *proposer.NoteProposal) step {
+	return s.appendLinkStep(*n.LinkFrom, n.Path, strings.TrimSuffix(n.Path[strings.LastIndex(n.Path, "/")+1:], ".md"))
+}
+
+// appendLinkStep is the write_note step that appends "- [[name]]" to the hub note; target is the path it links to.
+func (s *service) appendLinkStep(hub, target, name string) step {
+	st := step{
+		name: StepWriteNote, detail: "link " + hub + " -> " + target,
+		request: map[string]any{"path": hub, "mode": vault.ModeAppend, "link_to": target},
+	}
+	if err := vault.CheckPath(hub); err != nil {
+		st.err = fmt.Errorf("link_from: %w", err)
+		return st
+	}
+	req := vault.NoteRequest{Path: hub, Mode: vault.ModeAppend, Body: "- " + vault.FormatWikiLink(name, "", "", false)}
+	st.run = func(context.Context, todoist.Task) (*todoist.Task, error) {
+		return nil, s.Vault.WriteNote(req)
+	}
+	return st
+}
+
+// rewriteStep is the write_note step that applies link edits to the note p in place.
+func (s *service) rewriteStep(p string, edits []vault.LinkEdit) step {
+	st := step{name: StepWriteNote, detail: "rewrite " + p, request: map[string]any{"path": p, "mode": "rewrite", "edits": edits}}
+	if err := vault.CheckPath(p); err != nil {
+		st.err = fmt.Errorf("note path: %w", err)
+		return st
+	}
+	st.run = func(context.Context, todoist.Task) (*todoist.Task, error) {
+		return nil, s.Vault.RewriteNote(p, func(cur string) (string, error) { return vault.ApplyEdits(cur, edits) })
+	}
+	return st
+}
+
+// planLink builds the steps of a weekly link row: link_edit (a fix that needs no choice), dead_link (relink to one
+// of its options, or unlink) and orphan_note (link it from one of its hubs).
+func (s *service) planLink(p store.Proposal, req Request) plan {
+	invalid := func(err error) plan { return refuse("stored proposal is invalid: " + err.Error()) }
+	switch {
+	case p.Kind == store.ProposalLinkEdit && req.Kind == KindLinkEdit:
+		var ne vault.NoteEdits
+		if err := json.Unmarshal(p.Proposal, &ne); err != nil {
+			return invalid(err)
+		}
+		return plan{outcome: store.OutcomeLinked, steps: []step{s.rewriteStep(ne.Path, ne.Edits)}}
+	case p.Kind == store.ProposalDeadLink && (req.Kind == KindRelink || req.Kind == KindUnlink):
+		var d vault.DeadLink
+		if err := json.Unmarshal(p.Proposal, &d); err != nil {
+			return invalid(err)
+		}
+		edit := vault.LinkEdit{Start: d.Link.Start, End: d.Link.End, Old: d.Old}
+		outcome := store.OutcomeLinked
+		if req.Kind == KindUnlink {
+			edit.New, edit.Why, outcome = d.Link.Display(), "unlink", store.OutcomeUnlinked
+		} else {
+			i := slices.IndexFunc(d.Options, func(o vault.LinkOption) bool { return o.Path == req.NotePath })
+			if i < 0 {
+				return refuse("that note is not one of the options")
+			}
+			opt := d.Options[i]
+			alias := d.Link.Alias
+			if alias == "" && d.Link.Target != opt.Name {
+				alias = d.Link.Target
+			}
+			edit.New, edit.Why = vault.FormatWikiLink(opt.Name, d.Link.Heading, alias, d.Link.Embed), "relink"
+		}
+		return plan{outcome: outcome, steps: []step{s.rewriteStep(d.Path, []vault.LinkEdit{edit})}}
+	case p.Kind == store.ProposalOrphanNote && req.Kind == KindLinkFrom:
+		var o vault.Orphan
+		if err := json.Unmarshal(p.Proposal, &o); err != nil {
+			return invalid(err)
+		}
+		if !slices.ContainsFunc(o.Hubs, func(h vault.LinkOption) bool { return h.Path == req.NotePath }) {
+			return refuse("that note is not one of the options")
+		}
+		return plan{outcome: store.OutcomeLinked, steps: []step{s.appendLinkStep(req.NotePath, o.Path, o.Name)}}
+	}
+	return refuse(fmt.Sprintf("%q does not apply to this item", req.Kind))
 }
 
 // noteBody builds the text written to the vault: the proposal's body, the task description, every comment and the

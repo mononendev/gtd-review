@@ -42,6 +42,9 @@ const (
 	ProposalWaitingFor      = "waiting_for"
 	ProposalNotesCandidate  = "notes_candidate"
 	ProposalBrainDump       = "brain_dump"
+	ProposalLinkEdit        = "link_edit"   // weekly vault links: edits that need no choice (JSON vault.NoteEdits)
+	ProposalDeadLink        = "dead_link"   // weekly vault links: a dead link with no single fix (JSON vault.DeadLink)
+	ProposalOrphanNote      = "orphan_note" // weekly vault links: a note with no inbound link (JSON vault.Orphan)
 	// ProposalCapture is a vault capture sent to the bot: no review (ReviewID 0, stored NULL) and no Todoist task.
 	ProposalCapture = "capture"
 
@@ -55,6 +58,8 @@ const (
 	OutcomeFollowedUp = "followed_up"
 	OutcomeCaptured   = "captured"
 	OutcomeSkipped    = "skipped"
+	OutcomeLinked     = "linked"
+	OutcomeUnlinked   = "unlinked"
 
 	EndDone       = "done"
 	EndSuperseded = "superseded"

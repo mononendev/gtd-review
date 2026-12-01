@@ -207,9 +207,10 @@ func ptrSlice(p *[]string) []string {
 }
 
 type fakeVault struct {
-	notes map[string]string
-	errs  []error
-	calls []vault.NoteRequest
+	notes    map[string]string
+	errs     []error
+	calls    []vault.NoteRequest
+	rewrites []string
 }
 
 func (v *fakeVault) References() (vault.References, error) {
@@ -226,6 +227,20 @@ func (v *fakeVault) WriteNote(r vault.NoteRequest) error {
 		}
 	}
 	v.notes[r.Path] = r.Body
+	return nil
+}
+
+func (v *fakeVault) RewriteNote(p string, edit func(string) (string, error)) error {
+	cur, ok := v.notes[p]
+	if !ok {
+		return fmt.Errorf("no note %s", p)
+	}
+	next, err := edit(cur)
+	if err != nil {
+		return err
+	}
+	v.notes[p] = next
+	v.rewrites = append(v.rewrites, p)
 	return nil
 }
 

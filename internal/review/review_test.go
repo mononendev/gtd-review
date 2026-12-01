@@ -512,3 +512,43 @@ func TestValidationRetriesCounter(t *testing.T) {
 		t.Errorf("retries = %d, want 0", n)
 	}
 }
+
+func TestCandidatesFollowLinks(t *testing.T) {
+	root := t.TempDir()
+	for p, body := range map[string]string{
+		"10-Resources/Dev/Ceph.md":  "# Ceph\ncluster",
+		"10-Resources/Zebra.md":     "# Zebra\nstripes, see [[Hub]]",
+		"10-Resources/Hub.md":       "# Hub\nindex",
+		"10-Resources/Unrelated.md": "# Unrelated\nnothing",
+		"Daily Notes/11-29-2026.md": "zebra [[Hub]]",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, _ := vault.Open(root)
+	r := New(fakeTodo{}, v, fakeProposer{}, Options{})
+	it, err := r.Item(context.Background(), todoist.Task{ID: "t", Content: "zebra", Description: "check [[Ceph]] and [[Missing]]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, c := range it.Input.Candidates {
+		got = append(got, c.Path)
+	}
+	// Linked note first, then the search hit (the daily note ranks as a hit too), then the neighbour of the hit.
+	want := []string{"10-Resources/Dev/Ceph.md", "10-Resources/Zebra.md", "Daily Notes/11-29-2026.md", "10-Resources/Hub.md"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("candidates = %v, want %v", got, want)
+	}
+
+	// Without a graph only the search hits remain.
+	for _, c := range r.candidates(nil, "zebra", "[[Ceph]]") {
+		if c.Path == "10-Resources/Dev/Ceph.md" || c.Path == "10-Resources/Hub.md" {
+			t.Errorf("nil graph added %s", c.Path)
+		}
+	}
+}

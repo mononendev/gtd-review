@@ -23,8 +23,11 @@ import (
 const InvalidPrefix = "invalid: "
 
 const (
-	maxCandidates = 5
-	maxExamples   = 8
+	maxSearchCandidates   = 5
+	maxLinkedCandidates   = 3
+	maxNeighborCandidates = 2
+	maxCandidates         = 8 // total cap, enforced by candidates and again by dated after the daily note
+	maxExamples           = 8
 )
 
 // Options configures a Runner. Zero values give time.Now, slog.Default and no plan directories.
@@ -157,7 +160,7 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 }
 
 // Inbox returns the open Inbox tasks, oldest first, each with its comments, its raw capture text (the task content
-// when the activity log has none or fails) and up to 5 candidate vault notes.
+// when the activity log has none or fails) and up to 8 candidate vault notes.
 func (r *Runner) Inbox(ctx context.Context) ([]Item, error) {
 	projects, err := r.todo.ListProjects(ctx)
 	if err != nil {
@@ -178,9 +181,13 @@ func (r *Runner) Inbox(ctx context.Context) ([]Item, error) {
 		}
 		return tasks[a].ID < tasks[b].ID
 	})
+	g, err := r.v.Graph()
+	if err != nil {
+		return nil, fmt.Errorf("review: vault links: %w", err)
+	}
 	items := make([]Item, 0, len(tasks))
 	for _, t := range tasks {
-		it, err := r.item(ctx, t)
+		it, err := r.item(ctx, t, g)
 		if err != nil {
 			return nil, err
 		}
@@ -190,9 +197,15 @@ func (r *Runner) Inbox(ctx context.Context) ([]Item, error) {
 }
 
 // Item builds the item for one task (the bot uses it to re-propose a changed task).
-func (r *Runner) Item(ctx context.Context, t todoist.Task) (Item, error) { return r.item(ctx, t) }
+func (r *Runner) Item(ctx context.Context, t todoist.Task) (Item, error) {
+	g, err := r.v.Graph()
+	if err != nil {
+		return Item{}, fmt.Errorf("review: vault links: %w", err)
+	}
+	return r.item(ctx, t, g)
+}
 
-func (r *Runner) item(ctx context.Context, t todoist.Task) (Item, error) {
+func (r *Runner) item(ctx context.Context, t todoist.Task, g *vault.Graph) (Item, error) {
 	capture, err := r.todo.CaptureText(ctx, t.ID)
 	if err != nil {
 		r.opts.Logger.Warn("capture text unavailable; using task content", "task_id", t.ID, "err", err)
@@ -214,9 +227,8 @@ func (r *Runner) item(ctx context.Context, t todoist.Task) (Item, error) {
 			in.Comments = append(in.Comments, c.Content)
 		}
 	}
-	for _, c := range r.v.Search(strings.TrimSpace(capture+" "+t.Content), maxCandidates) {
-		in.Candidates = append(in.Candidates, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
-	}
+	in.Candidates = r.candidates(g, strings.TrimSpace(capture+" "+t.Content),
+		append([]string{t.Content, capture, t.Description}, in.Comments...)...)
 	r.dated(&in)
 	return Item{Task: t, Capture: capture, Fingerprint: todoist.Fingerprint(t), Input: in}, nil
 }
@@ -224,7 +236,11 @@ func (r *Runner) item(ctx context.Context, t todoist.Task) (Item, error) {
 // ActivationItem builds the item for a Someday/Maybe task that Alex wants to activate. It is an Inbox-style item
 // whose proposal must be a next action in a real project.
 func (r *Runner) ActivationItem(ctx context.Context, t todoist.Task) (Item, error) {
-	it, err := r.item(ctx, t)
+	g, err := r.v.Graph()
+	if err != nil {
+		return Item{}, fmt.Errorf("review: vault links: %w", err)
+	}
+	it, err := r.item(ctx, t, g)
 	if err != nil {
 		return Item{}, err
 	}
@@ -349,10 +365,12 @@ func (r *Runner) Capture(ctx context.Context, text string) (Item, error) {
 	if text == "" {
 		return Item{}, fmt.Errorf("review: empty capture")
 	}
-	in := proposer.ProposalInput{Source: proposer.SourceCapture, Content: text, AddedAt: r.opts.Now()}
-	for _, c := range r.v.Search(text, maxCandidates) {
-		in.Candidates = append(in.Candidates, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
+	g, err := r.v.Graph()
+	if err != nil {
+		return Item{}, fmt.Errorf("review: vault links: %w", err)
 	}
+	in := proposer.ProposalInput{Source: proposer.SourceCapture, Content: text, AddedAt: r.opts.Now()}
+	in.Candidates = r.candidates(g, text, text)
 	r.dated(&in)
 	return Item{Capture: text, Input: in}, nil
 }
@@ -361,11 +379,104 @@ func (r *Runner) Capture(ctx context.Context, text string) (Item, error) {
 // the task ID. Propose it with ProposeItem and revise it with ReviseItem.
 func (r *Runner) ReplayItem(id, text string, addedAt time.Time) Item {
 	in := proposer.ProposalInput{TaskID: id, Content: text, AddedAt: addedAt}
-	for _, c := range r.v.Search(text, maxCandidates) {
-		in.Candidates = append(in.Candidates, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
+	g, err := r.v.Graph()
+	if err != nil {
+		r.opts.Logger.Warn("vault links unavailable", "err", err)
+		g = nil
 	}
+	in.Candidates = r.candidates(g, text, text)
 	r.dated(&in)
 	return Item{Task: todoist.Task{ID: id}, Capture: text, Input: in}
+}
+
+// candidates builds the candidate notes of an item: the notes that a [[wikilink]] in linkText names (at most
+// maxLinkedCandidates, in text order), then the search hits for search, then the link neighbours of the hits (at most
+// maxNeighborCandidates, best connected first). g may be nil; then only the search hits are returned.
+func (r *Runner) candidates(g *vault.Graph, search string, linkText ...string) []proposer.NoteCandidate {
+	var out []proposer.NoteCandidate
+	seen := map[string]bool{}
+	add := func(c vault.Candidate) {
+		if !seen[c.Path] {
+			seen[c.Path] = true
+			out = append(out, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
+		}
+	}
+	addPath := func(p string) {
+		if seen[p] {
+			return
+		}
+		if c, ok := r.v.Note(p); ok {
+			add(c)
+		}
+	}
+	if g != nil {
+		linked := 0
+		for _, text := range linkText {
+			for _, l := range vault.ParseWikiLinks(text) {
+				if linked >= maxLinkedCandidates {
+					break
+				}
+				got := g.Resolve(l.Target)
+				if len(got) != 1 || vault.CheckPath(got[0]) != nil || seen[got[0]] {
+					continue
+				}
+				before := len(out)
+				addPath(got[0])
+				if len(out) > before {
+					linked++
+				}
+			}
+		}
+	}
+	hits := r.v.Search(search, maxSearchCandidates)
+	for _, h := range hits {
+		add(h)
+	}
+	if g == nil {
+		return out
+	}
+	score := map[string]int{}
+	for _, h := range hits {
+		for _, n := range g.Neighbors(h.Path) {
+			score[n]++
+		}
+	}
+	var nbrs []string
+	for p := range score {
+		if !seen[p] && vault.CheckPath(p) == nil && !strings.HasPrefix(p, "Daily Notes/") {
+			nbrs = append(nbrs, p)
+		}
+	}
+	sort.Slice(nbrs, func(i, j int) bool {
+		a, b := nbrs[i], nbrs[j]
+		if score[a] != score[b] {
+			return score[a] > score[b]
+		}
+		if ia, ib := len(g.Inbound(a)), len(g.Inbound(b)); ia != ib {
+			return ia > ib
+		}
+		return a < b
+	})
+	taken := 0
+	for _, p := range nbrs {
+		if taken >= maxNeighborCandidates {
+			break
+		}
+		before := len(out)
+		addPath(p)
+		if len(out) > before {
+			taken++
+		}
+	}
+	if len(out) > maxCandidates {
+		out = out[:maxCandidates]
+	}
+	return out
+}
+
+// CheckLinks scans the vault notes changed in the last 7 days for link fixes (the weekly review's Vault links phase).
+func (r *Runner) CheckLinks(context.Context) (vault.LinkReport, error) {
+	return r.v.CheckLinks(r.opts.Now().Add(-7 * 24 * time.Hour))
 }
 
 // ValidationRetries counts the validation retries (second calls after an invalid answer) so far.
@@ -409,7 +520,11 @@ func (r *Runner) noteExists(path string) bool {
 
 // check validates p and applies the bot-side rules. A proposal that passes is recorded in state.
 func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer.RuleState) (proposer.Proposal, string) {
-	vc := c.Prompt.Validation(it.Input.Candidates, r.noteExists)
+	g, err := r.v.Graph()
+	if err != nil {
+		return p, "vault link check failed: " + err.Error()
+	}
+	vc := c.Prompt.Validation(it.Input.Candidates, r.noteExists, g.Resolve)
 	vc.Source = it.Input.Source
 	p = proposer.Canonicalize(p, vc)
 	if err := proposer.Validate(p, vc); err != nil {

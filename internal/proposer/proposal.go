@@ -69,6 +69,9 @@ type NoteProposal struct {
 	Mode  string `json:"mode"`
 	Title string `json:"title"`
 	Body  string `json:"body"`
+	// LinkFrom is the existing note that gets a link to a new note (create only); null otherwise. ParseProposal does
+	// not require the key, so rows stored before it existed still parse.
+	LinkFrom *string `json:"link_from"`
 }
 
 // Proposal is the only thing the LLM produces. Every key is required in the JSON; null means "not set".

@@ -324,12 +324,12 @@ func (e *env) openReviewID() int64 {
 
 func TestBrainDumpAddsEachLineToTheInbox(t *testing.T) {
 	e := newEnv(t)
-	r := e.weeklyAt(6)
-	head, ok := e.sentContaining("Phase 6 · Brain dump")
+	r := e.weeklyAt(7)
+	head, ok := e.sentContaining("Phase 7 · Brain dump")
 	if !ok || !strings.Contains(head.Content, "Each line you send here becomes an Inbox task (no tap)") {
 		t.Fatalf("heading = %+v", head)
 	}
-	if got := e.dc.msg(r.HeaderMessageID).Content; !strings.Contains(got, "Phase 6 of 6 · Brain dump") {
+	if got := e.dc.msg(r.HeaderMessageID).Content; !strings.Contains(got, "Phase 7 of 7 · Brain dump") {
 		t.Fatalf("header = %q", got)
 	}
 	e.scriptCaptured(3, false)
@@ -350,7 +350,7 @@ func TestBrainDumpAddsEachLineToTheInbox(t *testing.T) {
 	if _, ok := e.sentContaining("📥 3 tasks added to the Inbox"); !ok {
 		t.Fatal("no reply")
 	}
-	if e.phase(r.ID) != 6 {
+	if e.phase(r.ID) != 7 {
 		t.Fatal("phase moved")
 	}
 
@@ -363,7 +363,7 @@ func TestBrainDumpAddsEachLineToTheInbox(t *testing.T) {
 
 func TestBrainDumpDryRunFailureAndLineCap(t *testing.T) {
 	e := newEnv(t)
-	r := e.weeklyAt(6)
+	r := e.weeklyAt(7)
 	e.scriptCaptured(1, true)
 	e.say(testUser, r.DiscordThreadID, "one", "")
 	e.bot.Wait()
@@ -498,11 +498,11 @@ func TestWeeklyReviewEndToEnd(t *testing.T) {
 			e.bot.Wait()
 
 			// 6: two lines, then Done.
-			if e.phase(r.ID) != 6 {
+			if e.phase(r.ID) != 7 {
 				t.Fatalf("phase = %d", e.phase(r.ID))
 			}
 			header := e.dc.msg(r.HeaderMessageID)
-			contains(t, header.Content, "Phase 6 of 6 · Brain dump")
+			contains(t, header.Content, "Phase 7 of 7 · Brain dump")
 			var maxID int64
 			for _, p := range e.proposals(r.ID) {
 				maxID = max(maxID, p.ID)
@@ -528,7 +528,7 @@ func TestWeeklyReviewEndToEnd(t *testing.T) {
 			if !slices.Equal(kinds, want) {
 				t.Fatalf("applied kinds = %v", kinds)
 			}
-			if rev, err := e.st.GetReview(ctx, r.ID); err != nil || rev.Phase != 6 {
+			if rev, err := e.st.GetReview(ctx, r.ID); err != nil || rev.Phase != 7 {
 				t.Fatalf("review = %+v %v", rev, err)
 			}
 

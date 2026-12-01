@@ -88,14 +88,17 @@ daily and weekly review slot, and at the start of every review, so the first ite
 | Command | Does |
 |---|---|
 | `/review` | start a review of the Todoist Inbox |
-| `/weekly-review` | start a weekly review (six phases: Inbox, project sweep, Someday/Maybe, waiting-for, daily notes, brain dump) |
+| `/weekly-review` | start a weekly review (seven phases: Inbox, project sweep, Someday/Maybe, waiting-for, daily notes, vault links, brain dump) |
 | `/review-status` | show the open review |
 | `/plan prompt:<text> dir:<dir>` | start an omp plan session (only when plan sessions are configured) |
 | `/note text:<text>` | capture a note for the vault: the bot proposes a note write, `✅ Write` needs a tap (dry-run makes no vault write) |
 
 Free text from the configured user in the review channel and its threads (`thread` mode) or in the DM (`dm` mode) is a
 `/note` too, unless it is a reply to an item message, an item waits for its `✏️ Discuss` message, or it starts with `//`. A message that starts with `//` is always ignored, even as a reply to an item or capture message and even while a `✏️ Discuss` is pending (the Discuss stays armed for the next message).
-In phase 6 (brain dump) of a weekly review, free text in that review is not a `/note`: each line becomes a Todoist Inbox task at once, with no tap (dry-run adds nothing).
+In phase 7 (brain dump) of a weekly review, free text in that review is not a `/note`: each line becomes a Todoist Inbox task at once, with no tap (dry-run adds nothing).
+In phase 6 (vault links), the bot checks the vault notes under the write roots that changed in the last 7 days. It turns
+plain-text note titles into `[[wikilinks]]`, re-points a dead link with one clear target, and links an orphan note from
+its one hub note, with no tap. Other dead links and orphans get one row each with a select and Skip. Dry-run writes nothing.
 
 ## Schedule
 

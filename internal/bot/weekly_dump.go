@@ -11,7 +11,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
-// Weekly review phase 6: every line Alex sends in the thread becomes an Inbox task, with no tap. The phase stays
+// Weekly review phase 7: every line Alex sends in the thread becomes an Inbox task, with no tap. The phase stays
 // open until Done.
 
 const maxBrainDumpLines = 20
@@ -19,7 +19,7 @@ const maxBrainDumpLines = 20
 func dumpPrepare(b *Bot, _ context.Context, rev store.Review) (func(ctx context.Context) error, error) {
 	return func(ctx context.Context) error {
 		b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID,
-			"**Phase 6 · Brain dump** — What's on your mind? Each line you send here becomes an Inbox task (no tap). Tap Done on the header when you are finished.")
+			"**Phase 7 · Brain dump** — What's on your mind? Each line you send here becomes an Inbox task (no tap). Tap Done on the header when you are finished.")
 		return nil
 	}, nil
 }
@@ -120,7 +120,7 @@ func (b *Bot) brainDump(ctx context.Context, rev store.Review, m *discordgo.Mess
 }
 
 func init() {
-	registerPhase(store.KindWeekly, 6, phase{name: "Brain dump", prepare: dumpPrepare, waitForDone: true})
+	registerPhase(store.KindWeekly, 7, phase{name: "Brain dump", prepare: dumpPrepare, waitForDone: true})
 	// The rows have no message; the view exists for Done, which edits the messages of open items.
 	registerKind(store.ProposalBrainDump, kindView{
 		text:    func(_ *Bot, p store.Proposal) string { return "📥 " + truncate(oneLine(p.RawContent), maxCapture) },

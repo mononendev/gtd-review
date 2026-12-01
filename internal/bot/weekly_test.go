@@ -92,7 +92,7 @@ func TestWeeklyEmptyInboxAdvancesToProjectSweep(t *testing.T) {
 	e := newEnv(t)
 	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sd", Name: "Someday/Maybe"}}
 	r := e.startWeekly()
-	if e.phase(r.ID) != 6 {
+	if e.phase(r.ID) != 7 {
 		t.Fatalf("phase = %d", e.phase(r.ID))
 	}
 	got := strings.Join(e.posted(), "\n")
@@ -117,7 +117,7 @@ func TestInboxGateWarnsWhenLeavingWithOpenItems(t *testing.T) {
 	if e.phase(r.ID) != 2 {
 		t.Fatalf("phase = %d", e.phase(r.ID))
 	}
-	contains(t, e.dc.msg(r.HeaderMessageID).Content, "Phase 2 of 6 · Project sweep")
+	contains(t, e.dc.msg(r.HeaderMessageID).Content, "Phase 2 of 7 · Project sweep")
 }
 
 func TestInboxGateStaysQuietAtZero(t *testing.T) {
