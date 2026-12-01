@@ -2,6 +2,8 @@ package todoist
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -17,5 +19,34 @@ func TestCommentFileAttachmentDecodes(t *testing.T) {
 	var n Comment
 	if err := json.Unmarshal([]byte(`{"id":"c2","file_attachment":null}`), &n); err != nil || n.FileAttachment != nil {
 		t.Errorf("null attachment = %+v, err %v", n.FileAttachment, err)
+	}
+}
+
+func TestIsGone(t *testing.T) {
+	cases := []struct {
+		name string
+		task Task
+		err  error
+		want bool
+	}{
+		{"404", Task{}, fmt.Errorf("%w: GET /tasks/1", ErrNotFound), true},
+		{"checked", Task{ID: "1", Checked: true}, nil, true},
+		{"deleted", Task{ID: "1", IsDeleted: true}, nil, true},
+		{"open", Task{ID: "1"}, nil, false},
+		{"other error", Task{}, errors.New("boom"), false},
+	}
+	for _, c := range cases {
+		if got := IsGone(c.task, c.err); got != c.want {
+			t.Errorf("%s: IsGone = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRecurring(t *testing.T) {
+	if (Task{}).Recurring() || (Task{Due: &Due{Date: "2026-12-01"}}).Recurring() {
+		t.Error("a task without a recurring due is not recurring")
+	}
+	if !(Task{Due: &Due{Date: "2026-12-01", IsRecurring: true}}).Recurring() {
+		t.Error("a recurring due is recurring")
 	}
 }

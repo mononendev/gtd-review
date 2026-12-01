@@ -89,7 +89,10 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries := r.v.NoteEntries()
+	entries, err := r.v.NoteEntries()
+	if err != nil {
+		return nil, err
+	}
 	index := make([]string, len(entries))
 	for i, e := range entries {
 		index[i] = e.Path
@@ -285,8 +288,8 @@ func (r *Runner) Warm(ctx context.Context, c *Context) error {
 	return w.Warm(ctx, c.Prompt)
 }
 
-// NoteIndex lists every note path under the vault's write roots, sorted.
-func (r *Runner) NoteIndex() []string { return r.v.NoteIndex() }
+// NoteIndex lists every note path under the vault's write roots, sorted. A vault read error fails the call.
+func (r *Runner) NoteIndex() ([]string, error) { return r.v.NoteIndex() }
 
 const (
 	scanDays      = 7

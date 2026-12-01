@@ -348,6 +348,7 @@ func eq(t *testing.T, name string, got, want any) {
 
 func TestTaskWithMoveNextRelatedNote(t *testing.T) {
 	e := newEnv(t)
+	e.td.labels = []todoist.Label{{Name: "errands"}}
 	task := inbox("t1")
 	task.Description = "old desc"
 	p := e.add(task, prop("task", func(p *proposer.Proposal) {
@@ -379,6 +380,7 @@ func TestTaskWithMoveNextRelatedNote(t *testing.T) {
 
 func TestTaskNoMoveNoNext(t *testing.T) {
 	e := newEnv(t)
+	e.td.labels = []todoist.Label{{Name: "work"}}
 	task := inbox("t1")
 	task.ProjectID = "pSoft"
 	p := e.add(task, prop("task", func(p *proposer.Proposal) { p.Project = new("Software"); p.Labels = []string{"work"} }))
@@ -510,7 +512,7 @@ func TestNoteWriteFailureKeepsTask(t *testing.T) {
 	eq(t, "steps", stepNames(res), "write_note:failed")
 	eq(t, "writes (no delete)", len(e.td.writes), 0)
 	// Retry succeeds.
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry status", res.Status, apply.StatusApplied)
 	eq(t, "retry steps", stepNames(res), "write_note:ok,delete:ok")
 }
@@ -582,7 +584,7 @@ func TestSetNext(t *testing.T) {
 	eq(t, "waiting_for status", res.Status, apply.StatusRefused)
 	eq(t, "writes", len(e.td.writes), 0)
 
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a", Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a"})
 	eq(t, "status", res.Status, apply.StatusApplied)
 	eq(t, "outcome", res.Outcome, "next_set")
 	eq(t, "labels", e.td.tasks["a"].Labels, []string{"en", "next", "work"})
@@ -594,9 +596,49 @@ func TestSetNext(t *testing.T) {
 	eq(t, "other project", res.Status, apply.StatusRefused)
 
 	// A chosen task that is gone is refused, not marked gone.
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp2.ID, Kind: apply.KindSetNext, NextTaskID: "nope", Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: cp2.ID, Kind: apply.KindSetNext, NextTaskID: "nope"})
 	eq(t, "gone pick", res.Status, apply.StatusRefused)
 	eq(t, "row", e.status(cp2.ID), "failed")
+}
+
+func TestSetNextAppliesWhenChosenTaskChangedSinceMenu(t *testing.T) {
+	e := newEnv(t)
+	cp, _ := e.st.InsertProposal(context.Background(), store.Proposal{ReviewID: e.rev.ID, Kind: "next_coverage", TodoistProjectID: "pSoft", RawContent: "x", Fingerprint: "menu-time"})
+	e.td.tasks["a"] = todoist.Task{ID: "a", Content: "edited since the menu", ProjectID: "pSoft", Labels: []string{"work"}}
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "labels", e.td.tasks["a"].Labels, []string{"next", "work"})
+}
+
+func TestSetNextAppliesWhenChosenTaskChangedAfterEarlierStep(t *testing.T) {
+	e := newEnv(t)
+	cp, _ := e.st.InsertProposal(context.Background(), store.Proposal{ReviewID: e.rev.ID, Kind: "next_coverage", TodoistProjectID: "pSoft", RawContent: "x"})
+	chosen := todoist.Task{ID: "a", Content: "A", ProjectID: "pSoft", Labels: []string{"work"}}
+	e.td.tasks["a"] = chosen
+	// An earlier attempt of this proposal left a fingerprint of the chosen task; then the task changed in Todoist.
+	if _, err := e.st.RecordApplyStep(context.Background(), store.ApplyStep{
+		ProposalID: cp.ID, Step: apply.StepMove, Status: store.StepOK, TaskFingerprintAfter: todoist.Fingerprint(chosen),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chosen.Content = "A, edited"
+	e.td.tasks["a"] = chosen
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: cp.ID, Kind: apply.KindSetNext, NextTaskID: "a"})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "labels", e.td.tasks["a"].Labels, []string{"next", "work"})
+}
+
+func TestTaskUnknownLabelRefused(t *testing.T) {
+	e := newEnv(t)
+	e.td.labels = []todoist.Label{{Name: "calls"}}
+	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.Labels = []string{"bogus"} }))
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "problem", res.Problem, "unknown label bogus")
+	eq(t, "writes", len(e.td.writes), 0)
+
+	p2 := e.add(inbox("t2"), prop("task", func(p *proposer.Proposal) { p.Labels = []string{"calls"} }))
+	eq(t, "known label", e.apply(config.WriteLive, apply.Request{ProposalID: p2.ID, Kind: apply.KindApply}).Status, apply.StatusApplied)
 }
 
 func TestSetNextRefusedWhenProjectHasNext(t *testing.T) {
@@ -629,6 +671,7 @@ func TestGuard(t *testing.T) {
 			t.Errorf("Task = %+v", res.Task)
 		}
 		eq(t, "writes", len(e.td.writes), 0)
+		eq(t, "row after stale", e.status(p.ID), "failed")
 		// The row is in a state MarkStale accepts.
 		np, err := e.st.MarkStale(context.Background(), p.ID, todoist.Fingerprint(*res.Task), res.Task.Content, nil, "changed")
 		if err != nil || np.Status != "proposed" || e.status(p.ID) != "stale" {
@@ -661,7 +704,7 @@ func TestGuard(t *testing.T) {
 		eq(t, "db", e.status(p.ID), "failed")
 		// Retry works once Todoist is back.
 		e.td.getErr = nil
-		eq(t, "retry", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash, Retry: true}).Status, apply.StatusApplied)
+		eq(t, "retry", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindTrash}).Status, apply.StatusApplied)
 	})
 }
 
@@ -678,7 +721,7 @@ func TestRuleRecheckRefuses(t *testing.T) {
 	task := inbox("t1")
 	p := e.add(task, prop("task", func(p *proposer.Proposal) { p.Project = new("Software"); p.Next = true }))
 	// Another task took next after the proposal was made.
-	e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"@next"}}
+	e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"next"}}
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "status", res.Status, apply.StatusRefused)
 	if !strings.Contains(res.Problem, "project Software already has next: holder") {
@@ -689,12 +732,13 @@ func TestRuleRecheckRefuses(t *testing.T) {
 
 	// A holder that is waiting_for does not block.
 	e.td.tasks["h"] = todoist.Task{ID: "h", Content: "holder", ProjectID: "pSoft", Labels: []string{"next", "waiting_for"}}
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "status after holder waits", res.Status, apply.StatusApplied)
 }
 
 func TestPartialFailureThenRetry(t *testing.T) {
 	e := newEnv(t)
+	e.td.labels = []todoist.Label{{Name: "work"}}
 	p := e.add(inbox("t1"), prop("task", func(p *proposer.Proposal) { p.Project = new("Software"); p.Labels = []string{"work"}; p.Next = true }))
 	e.td.failOn["update"] = errors.New("HTTP 503")
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
@@ -705,7 +749,7 @@ func TestPartialFailureThenRetry(t *testing.T) {
 	eq(t, "guard fingerprint is post-move", fp, todoist.Fingerprint(e.td.tasks["t1"]))
 
 	// Retry: the move is not repeated, the guard passes against the post-move state.
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry status", res.Status, apply.StatusApplied)
 	eq(t, "retry steps (move no longer planned: task already there)", stepNames(res), "update:ok")
 	n := 0
@@ -727,7 +771,7 @@ func TestRetryStaleWhenChangedAfterPartial(t *testing.T) {
 	ch.Content = "edited by hand"
 	e.td.tasks["t1"] = ch
 	n := len(e.td.writes)
-	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "status", res.Status, apply.StatusStale)
 	eq(t, "writes", len(e.td.writes), n)
 }
@@ -809,7 +853,7 @@ func TestRetryWithDifferentKindDoesNotSkipSteps(t *testing.T) {
 	e.td.failOn["move"] = errors.New("HTTP 503")
 	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday})
 	eq(t, "someday", stepNames(res), "move:failed")
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindSomeday})
 	eq(t, "retry status", res.Status, apply.StatusApplied)
 	eq(t, "retry steps", stepNames(res), "move:ok,update:ok")
 	eq(t, "project", e.td.tasks["t1"].ProjectID, "pSome")
@@ -824,7 +868,7 @@ func TestNoteAppendNotRepeatedOnRetry(t *testing.T) {
 	e.td.failOn["delete"] = errors.New("HTTP 503")
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "first", stepNames(res), "write_note:ok,delete:failed")
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry", stepNames(res), "write_note:ok,delete:ok")
 	eq(t, "WriteNote calls", len(e.v.calls), 1)
 }
@@ -955,7 +999,7 @@ func TestTaskNoteFailureStopsBeforeTodoistWrites(t *testing.T) {
 	eq(t, "todoist writes", len(e.td.writes), 0)
 	eq(t, "db status", e.status(p.ID), "failed")
 	// Retry writes the note and files the task.
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry steps", stepNames(res), "write_note:ok,move:ok,update:ok")
 }
 
@@ -968,7 +1012,7 @@ func TestTaskNoteNotRepeatedWhenTodoistFails(t *testing.T) {
 	e.td.failOn["move"] = errors.New("HTTP 503")
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "first", stepNames(res), "write_note:ok,move:failed")
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry", stepNames(res), "write_note:ok,move:ok,update:ok")
 	eq(t, "WriteNote calls", len(e.v.calls), 1)
 }
@@ -1081,7 +1125,7 @@ func TestCaptureWriteFailureRetries(t *testing.T) {
 	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "status", res.Status, apply.StatusFailed)
 	eq(t, "db", e.status(p.ID), "failed")
-	res = e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res = e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry", res.Status, apply.StatusApplied)
 	eq(t, "calls", len(e.v.calls), 2)
 }
@@ -1101,7 +1145,7 @@ func TestCaptureAppendNotRepeatedOnRetry(t *testing.T) {
 	if err := e.st.FinishApply(ctx, p.ID, "failed", ""); err != nil {
 		t.Fatal(err)
 	}
-	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: true})
+	res := e.applyCapture(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	eq(t, "retry", stepNames(res), "write_note:ok")
 	eq(t, "status", res.Status, apply.StatusApplied)
 	eq(t, "WriteNote calls", len(e.v.calls), 0)
@@ -1253,7 +1297,6 @@ func TestFollowUpRetryDoesNotCreateTwice(t *testing.T) {
 	req := apply.Request{ProposalID: p.ID, Kind: apply.KindFollowUp, Text: "call Bob"}
 	res := e.apply(config.WriteLive, req)
 	eq(t, "first", stepNames(res), "create:ok,close:failed")
-	req.Retry = true
 	res = e.apply(config.WriteLive, req)
 	eq(t, "status", res.Status, apply.StatusApplied)
 	eq(t, "retry", stepNames(res), "create:ok,close:ok")
@@ -1264,7 +1307,7 @@ func TestKeepNext(t *testing.T) {
 	e := newEnv(t)
 	k := todoist.Task{ID: "k", Content: "keeper", ProjectID: "pSoft", Labels: []string{"next", "en"}}
 	e.td.tasks["h1"] = todoist.Task{ID: "h1", ProjectID: "pSoft", Labels: []string{"next", "work", "en"}}
-	e.td.tasks["h2"] = todoist.Task{ID: "h2", ProjectID: "pSoft", Labels: []string{"@next"}}
+	e.td.tasks["h2"] = todoist.Task{ID: "h2", ProjectID: "pSoft", Labels: []string{"next"}}
 	e.td.tasks["o"] = todoist.Task{ID: "o", ProjectID: "pSoft", Labels: []string{"work"}}
 	p := e.addRow(store.ProposalNextMultiple, &k, "", "Project Software has 3 next actions",
 		map[string]any{"holders": []string{"k", "h1", "h2"}})
@@ -1406,7 +1449,7 @@ func TestToInboxRetryDoesNotCreateTwice(t *testing.T) {
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
 	eq(t, "status", res.Status, apply.StatusApplied)
 	// An applied row cannot be claimed again, so the duplicate tap creates nothing.
-	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox, Retry: true})
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindToInbox})
 	eq(t, "dup", res.Status, apply.StatusDuplicate)
 	eq(t, "created", len(e.td.created), 1)
 }

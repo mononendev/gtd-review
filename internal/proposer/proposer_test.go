@@ -228,7 +228,7 @@ func TestValidate(t *testing.T) {
 		{"note without object", note("create", func(p *Proposal) { p.Note = nil }), false, "note object"},
 		{"note outside Resources", note("create", func(p *Proposal) { p.Note.Path = "00-System/x.md" }), false, "must be under"},
 		{"note not md", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/x.txt" }), false, ".md"},
-		{"note with ..", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/../x.md" }), false, "path contains .."},
+		{"note with ..", note("create", func(p *Proposal) { p.Note.Path = "10-Resources/../x.md" }), false, "path must be relative and clean"},
 		{"note under Daily Notes", note("append", func(p *Proposal) { p.Note.Path = "Daily Notes/11-30-2026.md" }), true, ""},
 		{"daily note placeholder", note("create", func(p *Proposal) { p.Note.Path = "Daily Notes/MM-DD-YYYY.md" }), false, "real digits"},
 		{"daily note in subfolder", note("create", func(p *Proposal) { p.Note.Path = "Daily Notes/2026/11-30-2026.md" }), false, "real digits"},
@@ -316,6 +316,27 @@ func TestCheckRules(t *testing.T) {
 			t.Errorf("%s: unexpected problem %q", c.name, got)
 		case c.want != "" && !strings.Contains(got, c.want):
 			t.Errorf("%s: problem = %q, want substring %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestCheckNext(t *testing.T) {
+	cases := []struct {
+		name       string
+		project    string
+		waitingFor bool
+		holders    []TaskRef
+		want       string
+	}{
+		{"holder blocks", "Software", false, []TaskRef{{Content: "ship"}}, "project Software already has next: ship"},
+		{"waiting_for holder does not block", "Software", false, []TaskRef{{Content: "ship", WaitingFor: true}}, ""},
+		{"someday", "Someday/Maybe", false, nil, "next is never set on Someday/Maybe"},
+		{"waiting_for task", "x", true, nil, "next and waiting_for never go together"},
+		{"free project", "x", false, nil, ""},
+	}
+	for _, c := range cases {
+		if got := CheckNext(c.project, c.waitingFor, c.holders); got != c.want {
+			t.Errorf("%s: CheckNext = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

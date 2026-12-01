@@ -158,25 +158,6 @@ func TestKeepNextSendsKeepNextAndRejectsForeignTask(t *testing.T) {
 	}
 }
 
-func TestKeepNextStaleShowsSelectAgain(t *testing.T) {
-	e := newEnv(t)
-	e.setupSweepData()
-	r := e.startWeekly()
-	p := e.kindRows(r.ID, store.ProposalNextMultiple)[0]
-	e.ap.results[p.ID] = apply.Result{Status: apply.StatusStale, Task: &todoist.Task{ID: "s1", Content: "write spec"}}
-	e.pick(testUser, customID("keepnext", p.ID), "s1")
-	e.bot.Wait()
-	m := e.dc.msg(p.DiscordMessageID)
-	contains(t, m.Content, "🔄 the chosen task changed in Todoist, pick again")
-	if selectID(m.Comps) == "" {
-		t.Fatal("select menu is gone")
-	}
-	got, _ := e.st.GetProposal(t.Context(), p.ID)
-	if got.Status != store.StatusFailed {
-		t.Fatalf("status = %q", got.Status)
-	}
-}
-
 func TestZombieKeepClosesWithKeptOutcome(t *testing.T) {
 	e := newEnv(t)
 	e.setupSweepData()

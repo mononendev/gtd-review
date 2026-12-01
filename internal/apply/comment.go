@@ -26,7 +26,7 @@ func (s *service) Comment(ctx context.Context, proposalID int64, text string) (S
 	}
 	task, err := s.Todoist.GetTask(ctx, p.TodoistTaskID)
 	switch {
-	case errors.Is(err, todoist.ErrNotFound) || (err == nil && (task.Checked || task.IsDeleted)):
+	case todoist.IsGone(task, err):
 		return StepResult{}, true, nil
 	case err != nil:
 		return s.commentFailed(ctx, p, fmt.Errorf("fetch task: %w", err))

@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type recorder struct{ slept []time.Duration }
@@ -589,7 +591,7 @@ func TestListProjectsSectionsLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantL := []Label{{ID: "l1", Name: "next"}, {ID: "l2", Name: "@waiting_for"}}
+	wantL := []Label{{ID: "l1", Name: "next"}, {ID: "l2", Name: "waiting_for"}}
 	if fmt.Sprint(labels) != fmt.Sprint(wantL) {
 		t.Errorf("labels = %+v, want %+v", labels, wantL)
 	}
@@ -607,5 +609,61 @@ func TestAPIErrorFormat(t *testing.T) {
 	exact := &APIError{Status: 400, Body: strings.Repeat("y", 300)}
 	if got, want := exact.Error(), "todoist: HTTP 400: "+strings.Repeat("y", 300); got != want {
 		t.Errorf("300-byte Error() = %q, want %q", got, want)
+	}
+}
+
+func TestAPIErrorTruncatesAtRune(t *testing.T) {
+	e := &APIError{Status: 400, Body: strings.Repeat("a", 299) + "é"}
+	if got := e.Error(); !utf8.ValidString(got) {
+		t.Errorf("Error() is not valid UTF-8: %q", got)
+	}
+}
+
+func TestOversizeResponseIsAnError(t *testing.T) {
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, strings.Repeat(" ", maxBody+1))
+	})
+	_, err := c.GetTask(context.Background(), "1")
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("err=%v, want response exceeds", err)
+	}
+}
+
+func TestRetry429RetryAfterOverCapFailsFast(t *testing.T) {
+	var n atomic.Int32
+	c, rec := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		w.Header().Set("Retry-After", "86400")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := c.GetTask(context.Background(), "1")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 429 {
+		t.Fatalf("err=%v, want 429 APIError", err)
+	}
+	if n.Load() != 1 || len(rec.slept) != 0 {
+		t.Errorf("requests=%d slept=%v, want 1 and none", n.Load(), rec.slept)
+	}
+}
+
+func TestDecodeNormalizesLabels(t *testing.T) {
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":"1","labels":["@next","home","next","@waiting_for"," @en "]}`)
+	})
+	tk, err := c.GetTask(context.Background(), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"en", "home", "next", "waiting_for"}; !slices.Equal(tk.Labels, want) {
+		t.Errorf("Labels=%v want %v", tk.Labels, want)
+	}
+	var l Label
+	if err := json.Unmarshal([]byte(`{"id":"1","name":"@waiting_for"}`), &l); err != nil || l.Name != "waiting_for" {
+		t.Errorf("label=%+v err=%v", l, err)
+	}
+	a := Task{ID: "1", Labels: []string{"@next"}}
+	b := Task{ID: "1", Labels: []string{"next"}}
+	if Fingerprint(a) != Fingerprint(b) {
+		t.Error("fingerprint differs between @next and next")
 	}
 }

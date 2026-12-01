@@ -1,6 +1,8 @@
 package vault
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -82,35 +84,19 @@ func (v *Vault) Search(query string, limit int) []Candidate {
 		score int
 	}
 	var hits []scored
-	err := filepath.WalkDir(v.root, func(p string, d fs.DirEntry, err error) error {
+	err := walkNotes(v.root, func(rel string, err error) error {
+		slog.Warn("vault: search skipped a note", "path", rel, "err", err)
+		return nil
+	}, func(rel string, d fs.DirEntry) error {
+		head, err := readHead(filepath.Join(v.root, filepath.FromSlash(rel)))
 		if err != nil {
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if p != v.root && strings.HasPrefix(d.Name(), ".") {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".md") {
-			return nil
-		}
-		head, err := readHead(p)
-		if err != nil {
+			slog.Warn("vault: search skipped a note", "path", rel, "err", err)
 			return nil
 		}
 		words := tokens(strings.TrimSuffix(d.Name(), ".md"))
 		for t := range tokens(firstHeading(head)) {
 			words[t] = true
 		}
-		rel, err := filepath.Rel(v.root, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
 		// Body text only counts in the notes Alex can write to, not in 00-System or 20-Archive.
 		bodyOK := writeRoot(rel) != ""
 		var body map[string]bool
@@ -161,54 +147,77 @@ type NoteEntry struct {
 
 // NoteIndex returns the vault-relative path of every Markdown note under the WriteRoots, sorted. Hidden files and
 // directories (such as .obsidian or .trash) are skipped. A missing root contributes nothing.
-func (v *Vault) NoteIndex() []string {
-	entries := v.NoteEntries()
+func (v *Vault) NoteIndex() ([]string, error) {
+	entries, err := v.NoteEntries()
+	if err != nil {
+		return nil, err
+	}
 	out := make([]string, len(entries))
 	for i, e := range entries {
 		out[i] = e.Path
 	}
-	return out
+	return out, nil
 }
 
-// NoteEntries is NoteIndex with each note's modification time, sorted by path. A file whose info cannot be read is
-// skipped.
-func (v *Vault) NoteEntries() []NoteEntry {
+// NoteEntries is NoteIndex with each note's modification time, sorted by path. A read error fails the call.
+func (v *Vault) NoteEntries() ([]NoteEntry, error) {
 	var out []NoteEntry
+	fail := func(rel string, err error) error { return fmt.Errorf("vault: index %s: %w", rel, err) }
 	for _, root := range WriteRoots {
 		base := filepath.Join(v.root, root)
-		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				if d != nil && d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if p != base && strings.HasPrefix(d.Name(), ".") {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() || !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".md") {
-				return nil
-			}
-			rel, err := filepath.Rel(v.root, p)
-			if err != nil {
-				return nil
-			}
+		if _, err := os.Lstat(base); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		err := walkNotes(base, fail, func(rel string, d fs.DirEntry) error {
 			info, err := d.Info()
 			if err != nil {
-				return nil
+				return fail(rel, err)
 			}
-			out = append(out, NoteEntry{Path: filepath.ToSlash(rel), ModTime: info.ModTime()})
+			out = append(out, NoteEntry{Path: root + "/" + rel, ModTime: info.ModTime()})
 			return nil
 		})
 		if err != nil {
-			slog.Warn("vault index walk failed", "root", root, "error", err)
+			return nil, err
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
-	return out
+	return out, nil
+}
+
+// walkNotes calls fn for every regular Markdown file under root outside hidden (dot-prefixed) files and directories.
+// rel is the slash-separated path relative to root. A walk error is passed to onErr with the path it concerns
+// (relative to root, "" for root itself); onErr returns nil to skip it or an error to stop the walk. An error from fn
+// stops the walk.
+func walkNotes(root string, onErr func(rel string, err error) error, fn func(rel string, d fs.DirEntry) error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return rerr
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			rel = ""
+		}
+		if err != nil {
+			if oerr := onErr(rel, err); oerr != nil {
+				return oerr
+			}
+			if d != nil && d.IsDir() && rel != "" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if rel != "" && strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
+		return fn(rel, d)
+	})
 }
 
 // Note returns the note at vault-relative path p as a candidate (path and excerpt); ok is false when it is not a

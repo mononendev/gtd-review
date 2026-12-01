@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +13,16 @@ import (
 )
 
 // WriteRoots are the only vault folders a note may be written into.
-var WriteRoots = []string{"10-Resources", "Daily Notes", "Swole"}
+var WriteRoots = []string{"10-Resources", DailyDir, "Swole"}
+
+// DailyDir is the vault folder of the daily notes.
+const DailyDir = "Daily Notes"
+
+// DailyPath returns the vault-relative path of the daily note of day.
+func DailyPath(day time.Time) string { return DailyDir + "/" + day.Format("01-02-2006") + ".md" }
+
+// IsDaily reports whether p is under the daily-notes folder.
+func IsDaily(p string) bool { return strings.HasPrefix(p, DailyDir+"/") }
 
 // writeRoot returns the write root that contains p (a vault-relative path), or "".
 func writeRoot(p string) string {
@@ -41,16 +51,14 @@ type NoteRequest struct {
 	Body  string
 }
 
-// CheckPath reports whether p is a path the writer accepts: relative and clean, under one of WriteRoots, no "..", no
-// hidden (dot-prefixed) file or directory such as .obsidian, ending in .md.
+// CheckPath reports whether p is a path the writer accepts: relative and clean, under one of WriteRoots, no ".."
+// segment, no hidden (dot-prefixed) file or directory such as .obsidian, ending in .md.
 func CheckPath(p string) error {
 	switch {
 	case p == "":
 		return errors.New("path is empty")
 	case strings.ContainsAny(p, "\x00\\"):
 		return errors.New("path contains a NUL or backslash")
-	case strings.Contains(p, ".."):
-		return errors.New("path contains ..")
 	case path.IsAbs(p) || path.Clean(p) != p:
 		return errors.New("path must be relative and clean")
 	case writeRoot(p) == "":
@@ -129,15 +137,22 @@ func (v *Vault) WriteNote(req NoteRequest) error {
 	}
 
 	var content string
+	var oldBytes []byte
 	mode := os.FileMode(0o644)
 	switch req.Mode {
 	case ModeCreate:
-		if _, err := os.Lstat(target); err == nil {
+		content = strings.TrimRight(req.Body, "\n") + "\n"
+		if fi, err := os.Lstat(target); err == nil {
+			// A retry after a failure past the commit finds its own content; that is success.
+			if fi.Mode().IsRegular() {
+				if have, err := os.ReadFile(target); err == nil && string(have) == content {
+					return nil
+				}
+			}
 			return fmt.Errorf("vault: create %s: file exists", req.Path)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("vault: create %s: %w", req.Path, err)
 		}
-		content = strings.TrimRight(req.Body, "\n") + "\n"
 	case ModeAppend:
 		fi, err := os.Lstat(target)
 		if err != nil {
@@ -155,12 +170,16 @@ func (v *Vault) WriteNote(req NoteRequest) error {
 		if t := strings.TrimSpace(req.Title); t != "" {
 			add = "## " + oneLine(t) + "\n\n" + add
 		}
+		if strings.HasSuffix(strings.TrimRight(string(old), "\n")+"\n", add) {
+			return nil // a retry after a failure past the commit: the section is already there
+		}
 		content = strings.TrimRight(string(old), "\n") + "\n\n" + add
+		oldBytes = old
 	default:
 		return fmt.Errorf("vault: write note: unknown mode %q", req.Mode)
 	}
 
-	return v.commitFile(req.Path, target, dir, content, mode, req.Mode == ModeCreate)
+	return v.commitFile(req.Path, target, dir, content, mode, oldBytes)
 }
 
 // RewriteNote replaces the text of an existing note in place with what edit returns for the whole current file (not
@@ -192,13 +211,15 @@ func (v *Vault) RewriteNote(p string, edit func(old string) (string, error)) err
 	if next == string(old) {
 		return nil
 	}
-	return v.commitFile(p, target, dir, next, fi.Mode().Perm(), false)
+	return v.commitFile(p, target, dir, next, fi.Mode().Perm(), old)
 }
 
-// commitFile writes content next to target in a temp file and commits it: create hard-links it to target (never
-// overwriting a file that appeared meanwhile), otherwise it renames it over target. It then syncs the directory and
-// reads the target back.
-func (v *Vault) commitFile(relPath, target, dir, content string, mode os.FileMode, create bool) error {
+// commitFile writes content next to target in a temp file and commits it: with old nil (create) it hard-links the
+// temp file to target (never overwriting a file that appeared meanwhile). Otherwise old is the text content was built
+// from; commitFile refuses when target no longer holds it, then renames the temp file over target. It then syncs the
+// directory and reads the target back.
+func (v *Vault) commitFile(relPath, target, dir, content string, mode os.FileMode, old []byte) error {
+	create := old == nil
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("vault: mkdir %s: %w", path.Dir(relPath), err)
 	}
@@ -245,6 +266,12 @@ func (v *Vault) commitFile(relPath, target, dir, content string, mode os.FileMod
 		}
 		committed = true
 	} else {
+		v.beforeCommit()
+		if now, err := os.ReadFile(target); err != nil {
+			return fmt.Errorf("vault: %s: re-read before commit: %w", relPath, err)
+		} else if !bytes.Equal(now, old) {
+			return fmt.Errorf("vault: %s: changed while writing", relPath)
+		}
 		if err := v.rename(tmpName, target); err != nil {
 			return fmt.Errorf("vault: rename into %s: %w", relPath, err)
 		}

@@ -4,19 +4,29 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 )
 
-// NormalizeLabels maps "@next" to "next", drops empties and duplicates, and
-// sorts. Other labels, including "en", are unchanged.
+// normalizeLabel trims space and maps "@next", "@waiting_for" and "@en" to
+// their plain names. Other labels are unchanged.
+func normalizeLabel(l string) string {
+	l = strings.TrimSpace(l)
+	switch l {
+	case "@next", "@waiting_for", "@en":
+		return l[1:]
+	}
+	return l
+}
+
+// NormalizeLabels applies normalizeLabel to each label, drops empties and
+// duplicates, and sorts. Task and Label values are already normalized at
+// decode.
 func NormalizeLabels(labels []string) []string {
 	out := make([]string, 0, len(labels))
 	for _, l := range labels {
-		l = strings.TrimSpace(l)
-		if l == "@next" {
-			l = "next"
-		}
+		l = normalizeLabel(l)
 		if l != "" {
 			out = append(out, l)
 		}
@@ -38,15 +48,6 @@ func PriorityToAPI(p string) (int, bool) {
 		return 1, true
 	}
 	return 0, false
-}
-
-// PriorityFromAPI converts the API value 1..4 to "p4".."p1"; other values
-// return "".
-func PriorityFromAPI(v int) string {
-	if v < 1 || v > 4 {
-		return ""
-	}
-	return "p" + string(rune('0'+5-v))
 }
 
 // fingerprintView fixes field order and shape for Fingerprint.
@@ -87,4 +88,10 @@ func Fingerprint(t Task) string {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// IsGone reports whether a GetTask result means the task no longer exists for review purposes: Todoist answered 404,
+// or the task is completed or deleted.
+func IsGone(t Task, err error) bool {
+	return errors.Is(err, ErrNotFound) || (err == nil && (t.Checked || t.IsDeleted))
 }

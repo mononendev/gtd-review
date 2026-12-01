@@ -20,9 +20,10 @@ const (
 	// DefaultBaseURL is the Todoist API v1 root.
 	DefaultBaseURL = "https://api.todoist.com/api/v1"
 
-	maxAttempts = 4 // for 429 and 5xx
-	pageLimit   = 200
-	maxBody     = 16 << 20
+	maxAttempts   = 4 // for 429 and 5xx
+	pageLimit     = 200
+	maxBody       = 16 << 20
+	maxRetryAfter = 30 * time.Second
 	// maxActivityPages bounds CaptureText; the filtered result is one event.
 	maxActivityPages = 10
 )
@@ -44,7 +45,7 @@ type APIError struct {
 func (e *APIError) Error() string {
 	body := e.Body
 	if len(body) > 300 {
-		body = body[:300] + "..."
+		body = strings.ToValidUTF8(body[:300], "") + "..."
 	}
 	return fmt.Sprintf("todoist: HTTP %d: %s", e.Status, body)
 }
@@ -138,10 +139,13 @@ func (c *Client) send(ctx context.Context, retry5xx bool, method, path string, q
 		if err != nil {
 			return fmt.Errorf("todoist: %s %s: %w", method, path, err)
 		}
-		data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 		resp.Body.Close()
 		if rerr != nil {
 			return fmt.Errorf("todoist: read %s %s: %w", method, path, rerr)
+		}
+		if len(data) > maxBody && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return fmt.Errorf("todoist: %s %s: response exceeds %d bytes", method, path, maxBody)
 		}
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
@@ -162,6 +166,9 @@ func (c *Client) send(ctx context.Context, retry5xx bool, method, path string, q
 		delay := backoff(attempt)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			if s, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && s >= 0 {
+				if time.Duration(s)*time.Second > maxRetryAfter {
+					return &APIError{Status: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+				}
 				delay = time.Duration(s) * time.Second
 			}
 		}
@@ -284,7 +291,7 @@ func (c *Client) UpdateTask(ctx context.Context, cur Task, p UpdateParams) (Task
 		return Task{}, errors.New("todoist: UpdateParams: DueString and ClearDue are exclusive")
 	}
 	if p.DueString != nil || p.ClearDue {
-		if cur.Due != nil && cur.Due.IsRecurring {
+		if cur.Recurring() {
 			return Task{}, ErrRecurringDateChange
 		}
 		if p.ClearDue {
@@ -310,7 +317,7 @@ func (c *Client) UpdateDue(ctx context.Context, cur Task, date string) (Task, er
 		return Task{}, fmt.Errorf("todoist: UpdateDue: date %q is not YYYY-MM-DD", date)
 	}
 	body := map[string]any{"due_date": date}
-	if cur.Due != nil && cur.Due.IsRecurring {
+	if cur.Recurring() {
 		if strings.Contains(cur.Due.Date, "T") || cur.Due.String == "" {
 			return Task{}, ErrRecurringDateChange
 		}
@@ -323,7 +330,7 @@ func (c *Client) UpdateDue(ctx context.Context, cur Task, date string) (Task, er
 	if t.Due == nil || t.Due.Date != date {
 		return t, fmt.Errorf("todoist: UpdateDue: task %s due is not %s after update", cur.ID, date)
 	}
-	if cur.Due != nil && cur.Due.IsRecurring && !t.Due.IsRecurring {
+	if cur.Recurring() && !t.Due.IsRecurring {
 		return t, fmt.Errorf("todoist: UpdateDue: task %s lost its recurrence: %w", cur.ID, ErrRecurringDateChange)
 	}
 	return t, nil

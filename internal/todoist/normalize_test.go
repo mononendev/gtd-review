@@ -13,7 +13,7 @@ func TestNormalizeLabels(t *testing.T) {
 	}{
 		{"nil", nil, []string{}},
 		{"@next to next and dedupe", []string{"@next", "next", "calls"}, []string{"calls", "next"}},
-		{"keeps en", []string{"next", "en", "@waiting_for"}, []string{"@waiting_for", "en", "next"}},
+		{"keeps en", []string{"next", "en", "@waiting_for"}, []string{"en", "next", "waiting_for"}},
 		{"drops empty", []string{"", " home "}, []string{"home"}},
 	}
 	for _, tt := range tests {
@@ -31,15 +31,9 @@ func TestPriorityHelpers(t *testing.T) {
 		if got, ok := PriorityToAPI(p); !ok || got != api {
 			t.Errorf("PriorityToAPI(%q)=%d,%v", p, got, ok)
 		}
-		if got := PriorityFromAPI(api); got != p {
-			t.Errorf("PriorityFromAPI(%d)=%q", api, got)
-		}
 	}
 	if _, ok := PriorityToAPI("p5"); ok {
 		t.Error("p5 accepted")
-	}
-	if PriorityFromAPI(0) != "" || PriorityFromAPI(5) != "" {
-		t.Error("out-of-range value mapped")
 	}
 }
 

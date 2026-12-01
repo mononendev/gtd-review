@@ -39,6 +39,24 @@ func (s *RuleState) Accept(p Proposal, ref TaskRef) {
 	}
 }
 
+// CheckNext applies the rules of a task that carries next: it is not waiting_for, it is not in Someday/Maybe and
+// no other open task of the project holds next (a waiting_for holder does not count; holders are the project's
+// live holders). It returns the problem, or "" when the rules pass. project is "" when the task has none.
+func CheckNext(project string, waitingFor bool, holders []TaskRef) string {
+	if waitingFor {
+		return "next and waiting_for never go together"
+	}
+	if project == SomedayProject {
+		return "next is never set on " + SomedayProject
+	}
+	for _, h := range holders {
+		if !h.WaitingFor {
+			return fmt.Sprintf("project %s already has next: %s", project, h.Content)
+		}
+	}
+	return ""
+}
+
 // CheckRules applies the bot-side rules, which the code enforces and never trusts the model for. It returns the
 // problem to show under a ❓, or "" when the proposal passes. The apply step re-runs it against live tasks.
 func CheckRules(p Proposal, st RuleState) string {
@@ -49,21 +67,15 @@ func CheckRules(p Proposal, st RuleState) string {
 		return "next is a flag, not a label"
 	}
 	if p.Next {
-		if slices.Contains(p.Labels, LabelWaitingFor) {
-			return "next and waiting_for never go together"
-		}
-		if p.Project != nil && *p.Project == SomedayProject {
-			return "next is never set on " + SomedayProject
-		}
 		if p.Action != ActionTask {
 			return "next is only valid for action=task"
 		}
+		project, holders := "", []TaskRef(nil)
 		if p.Project != nil {
-			for _, h := range st.NextHolders[*p.Project] {
-				if !h.WaitingFor {
-					return fmt.Sprintf("project %s already has next: %s", *p.Project, h.Content)
-				}
-			}
+			project, holders = *p.Project, st.NextHolders[*p.Project]
+		}
+		if problem := CheckNext(project, slices.Contains(p.Labels, LabelWaitingFor), holders); problem != "" {
+			return problem
 		}
 	}
 	if p.Action == ActionTask && p.Priority != nil && *p.Priority == "p1" && st.P1 >= MaxP1 {

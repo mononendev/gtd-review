@@ -367,7 +367,7 @@ func (b *Bot) launch(ctx context.Context, l store.Launch, dirs []string) (text s
 		}
 		t, err := b.todo.GetTask(ctx, p.TodoistTaskID)
 		switch {
-		case errors.Is(err, todoist.ErrNotFound) || (err == nil && (t.IsDeleted || t.Checked)):
+		case todoist.IsGone(t, err):
 			// gone: the prompt falls back to the stored capture
 		case err != nil:
 			b.log.Warn("bot: fetch task for plan prompt", "task_id", p.TodoistTaskID, "err", err)
@@ -443,7 +443,7 @@ func (b *Bot) fileStep(ctx context.Context, p store.Proposal) (ran bool) {
 		return false
 	}
 	defer b.lockReview(p.ReviewID)()
-	res, err := b.applyLocked(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindApply, Retry: p.Status == store.StatusFailed})
+	res, err := b.applyLocked(ctx, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
 	if err != nil {
 		b.log.Error("bot: apply before plan launch", "proposal_id", p.ID, "err", err)
 	}

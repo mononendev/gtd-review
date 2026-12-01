@@ -30,8 +30,8 @@ func (b *Bot) lookupFailed(i *discordgo.Interaction, what string, err error) {
 func open(status string) bool { return status == store.StatusProposed || status == store.StatusFailed }
 
 // onApply handles ✅, 💤, 🗑 and Keep today for one item.
-func (b *Bot) onApply(ctx context.Context, i *discordgo.Interaction, proposalID int64, kind apply.Kind, retry bool) {
-	b.onApplyReq(ctx, i, apply.Request{ProposalID: proposalID, Kind: kind, Retry: retry})
+func (b *Bot) onApply(ctx context.Context, i *discordgo.Interaction, proposalID int64, kind apply.Kind) {
+	b.onApplyReq(ctx, i, apply.Request{ProposalID: proposalID, Kind: kind})
 }
 
 // onApplyReq applies one item, then lets the review move on when that was its last open item.
@@ -140,10 +140,6 @@ func (b *Bot) restaleInbox(ctx context.Context, rev store.Review, old store.Prop
 	bg := context.WithoutCancel(ctx)
 	np, err := b.st.MarkStale(bg, old.ID, fp, res.Task.Content, raw, problem)
 	if err != nil {
-		// Leave the item retryable instead of stuck in applying.
-		if ferr := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); ferr != nil {
-			b.log.Error("bot: release stale item", "proposal_id", old.ID, "err", ferr)
-		}
 		return fmt.Errorf("mark stale: %w", err)
 	}
 	if turns, terr := b.st.Turns(bg, np.ID); terr != nil {
@@ -403,7 +399,7 @@ func init() {
 		verbApply: apply.KindApply, verbSomeday: apply.KindSomeday, verbTrash: apply.KindTrash,
 	} {
 		registerComponent(verb, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
-			b.onApply(ctx, i, id, kind, false)
+			b.onApply(ctx, i, id, kind)
 		}})
 	}
 	registerComponent(verbRetry, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, extra string) {
@@ -411,7 +407,7 @@ func init() {
 		if kind == "" {
 			kind = string(apply.KindApply)
 		}
-		req := apply.Request{ProposalID: id, Kind: apply.Kind(kind), DueDate: date, Retry: true}
+		req := apply.Request{ProposalID: id, Kind: apply.Kind(kind), DueDate: date}
 		p, err := b.st.GetProposal(ctx, id)
 		if err != nil {
 			b.lookupFailed(i, "item", err)

@@ -30,7 +30,7 @@ type Reviewer interface {
 	ReviseItem(ctx context.Context, c *review.Context, it review.Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error)
 	ActivationItem(ctx context.Context, t todoist.Task) (review.Item, error)
 	ScanDailyNotes(ctx context.Context) ([]proposer.ScannedAction, []string, error)
-	NoteIndex() []string
+	NoteIndex() ([]string, error)
 	// CheckLinks scans the vault notes changed in the last 7 days for link fixes.
 	CheckLinks(ctx context.Context) (vault.LinkReport, error)
 	// Warms reports whether Warm does anything; Warm loads the review prompt into the proposer's cache.

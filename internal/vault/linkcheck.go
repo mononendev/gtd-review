@@ -56,7 +56,7 @@ var (
 	bareURLRe  = regexp.MustCompile(`https?://\S+`)
 	headingRe  = regexp.MustCompile(`(?m)^#.*$`)
 	wikiAnyRe  = regexp.MustCompile(`!?\[\[[^\]\n]*\]\]`)
-	mentionDir = []string{"00-System/", "20-Archive/", "Daily Notes/"}
+	mentionDir = []string{"00-System/", "20-Archive/", DailyDir + "/"}
 )
 
 // mentionTitle is a note title that plain text may mention.
@@ -155,7 +155,7 @@ func (v *Vault) CheckLinks(since time.Time) (LinkReport, error) {
 	for _, p := range changed {
 		text, err := v.ReadNote(p)
 		if err != nil {
-			continue
+			return rep, err
 		}
 		var edits []LinkEdit
 		occupied := mentionSpans(text)
@@ -220,7 +220,7 @@ func (v *Vault) CheckLinks(since time.Time) (LinkReport, error) {
 	}
 
 	for _, p := range changed {
-		if strings.HasPrefix(p, "Daily Notes/") {
+		if IsDaily(p) {
 			continue
 		}
 		inbound := extra[p]
@@ -250,7 +250,7 @@ func (v *Vault) CheckLinks(since time.Time) (LinkReport, error) {
 				if len(o.Hubs) == 5 {
 					break
 				}
-				if c.Path == p || CheckPath(c.Path) != nil || strings.HasPrefix(c.Path, "Daily Notes/") {
+				if c.Path == p || CheckPath(c.Path) != nil || IsDaily(c.Path) {
 					continue
 				}
 				o.Hubs = append(o.Hubs, LinkOption{Path: c.Path, Name: g.LinkName(c.Path)})
@@ -328,7 +328,7 @@ func hubCandidates(g *Graph, p string) []string {
 	parent := path.Dir(dir)
 	var res []string
 	for _, q := range g.paths {
-		if q == p || writeRoot(q) == "" || strings.HasPrefix(q, "Daily Notes/") {
+		if q == p || writeRoot(q) == "" || IsDaily(q) {
 			continue
 		}
 		qd := path.Dir(q)

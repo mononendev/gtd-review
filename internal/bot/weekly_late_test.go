@@ -211,7 +211,7 @@ func TestFollowUpModalValidatesStoresAndRetryRepeats(t *testing.T) {
 	e.click(testUser, retry)
 	e.bot.Wait()
 	reqs = e.ap.requests()
-	if len(reqs) != 2 || reqs[1].Kind != apply.KindFollowUp || !reqs[1].Retry || reqs[1].Text != "call the vendor" ||
+	if len(reqs) != 2 || reqs[1].Kind != apply.KindFollowUp || reqs[1].Text != "call the vendor" ||
 		!slices.Equal(reqs[1].Labels, []string{"calls", "next"}) {
 		t.Fatalf("retry reqs = %+v", reqs)
 	}

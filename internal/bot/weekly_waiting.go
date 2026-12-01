@@ -265,7 +265,7 @@ func init() {
 		},
 	})
 	registerComponent(verbResolve, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
-		b.onApply(ctx, i, id, apply.KindResolve, false)
+		b.onApply(ctx, i, id, apply.KindResolve)
 	}})
 	registerComponent(verbFollowUp, componentHandler{modal: func(b *Bot, i *discordgo.Interaction, id int64) {
 		b.openFollowUpModal(i, id)

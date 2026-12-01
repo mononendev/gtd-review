@@ -243,7 +243,7 @@ func TestRetryReplaysKind(t *testing.T) {
 	e.bot.Wait()
 
 	reqs := e.ap.requests()
-	if len(reqs) != 2 || reqs[1].Kind != apply.KindSomeday || !reqs[1].Retry {
+	if len(reqs) != 2 || reqs[1].Kind != apply.KindSomeday {
 		t.Fatalf("requests = %+v", reqs)
 	}
 	contains(t, e.dc.msg(p.DiscordMessageID).Content, "✅ applied")

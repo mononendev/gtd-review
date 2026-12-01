@@ -3,7 +3,6 @@ package vault
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -203,8 +202,8 @@ func ApplyEdits(text string, edits []LinkEdit) (string, error) {
 	return b.String(), nil
 }
 
-// Graph reads every Markdown note of the vault (outside hidden directories) and builds its wikilink graph. Files that
-// cannot be read are skipped; only a failing root walk is an error.
+// Graph reads every Markdown note of the vault (outside hidden directories) whole and builds its wikilink graph. Any
+// read error fails the call.
 func (v *Vault) Graph() (*Graph, error) {
 	g := &Graph{
 		byName: map[string][]string{},
@@ -213,37 +212,19 @@ func (v *Vault) Graph() (*Graph, error) {
 		mod:    map[string]time.Time{},
 	}
 	links := map[string][]WikiLink{}
-	err := filepath.WalkDir(v.root, func(p string, d fs.DirEntry, err error) error {
+	fail := func(rel string, err error) error { return err }
+	err := walkNotes(v.root, fail, func(rel string, d fs.DirEntry) error {
+		b, err := os.ReadFile(filepath.Join(v.root, filepath.FromSlash(rel)))
 		if err != nil {
-			if p == v.root {
-				return err
-			}
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+			return err
 		}
-		if d.IsDir() {
-			if p != v.root && strings.HasPrefix(d.Name(), ".") {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".md") {
-			return nil
-		}
-		text, mod, err := readCapped(p)
+		info, err := d.Info()
 		if err != nil {
-			return nil
+			return err
 		}
-		rel, err := filepath.Rel(v.root, p)
-		if err != nil {
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
 		g.paths = append(g.paths, rel)
-		g.mod[rel] = mod
-		links[rel] = ParseWikiLinks(text)
+		g.mod[rel] = info.ModTime()
+		links[rel] = ParseWikiLinks(string(b))
 		return nil
 	})
 	if err != nil {
@@ -280,23 +261,6 @@ func (g *Graph) deadLinks(text string) []WikiLink {
 		}
 	}
 	return dead
-}
-
-func readCapped(p string) (string, time.Time, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxReadBytes))
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return string(b), fi.ModTime(), nil
 }
 
 // Resolve returns the notes a link target names: by file name (case-insensitive), or by trailing path when the target

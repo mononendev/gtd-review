@@ -76,6 +76,6 @@ func init() {
 	registerPhase(store.KindWeekly, 5, phase{name: "Daily notes", prepare: notesPrepare})
 	registerKind(store.ProposalNotesCandidate, kindView{text: notesText, buttons: notesButtons, left: "_not added_"})
 	registerComponent(verbToInbox, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
-		b.onApply(ctx, i, id, apply.KindToInbox, false)
+		b.onApply(ctx, i, id, apply.KindToInbox)
 	}})
 }

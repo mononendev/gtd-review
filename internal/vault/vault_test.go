@@ -177,7 +177,7 @@ func TestNoteIndex(t *testing.T) {
 	put(t, v.root, "Swole/Bench.md", "x")
 	put(t, v.root, "20-Archive/old.md", "x")
 	put(t, v.root, ".obsidian/x.md", "x")
-	got := strings.Join(v.NoteIndex(), "|")
+	got := strings.Join(noteIndex(t, v), "|")
 	want := "10-Resources/A/z.md|10-Resources/B.md|Daily Notes/11-30-2026.md|Swole/Bench.md"
 	if got != want {
 		t.Errorf("NoteIndex = %s, want %s", got, want)
@@ -219,7 +219,7 @@ func TestSearchExcerpt(t *testing.T) {
 }
 
 func TestCheckPath(t *testing.T) {
-	good := []string{"Daily Notes/11-30-2026.md", "Swole/Lifts/week 1.md", "10-Resources/a.md", "10-Resources/Development/gtd-review sync check.md", "10-Resources/a/b/c.md"}
+	good := []string{"Daily Notes/11-30-2026.md", "Swole/Lifts/week 1.md", "10-Resources/a.md", "10-Resources/Development/gtd-review sync check.md", "10-Resources/a/b/c.md", "10-Resources/a..b.md", "10-Resources/Wait... what.md"}
 	for _, p := range good {
 		if err := CheckPath(p); err != nil {
 			t.Errorf("CheckPath(%q) = %v", p, err)
@@ -229,7 +229,8 @@ func TestCheckPath(t *testing.T) {
 		"":                               "empty",
 		"/10-Resources/a.md":             "absolute",
 		"10-Resources/../00-System/a.md": "dotdot",
-		"10-Resources/a..b.md":           "dotdot inside a name",
+		"10-Resources/a/../../x.md":      "dotdot climbing out",
+		"Swole/..md":                     "hidden dot name",
 		"00-System/a.md":                 "outside",
 		"00-System/Utility/a.md":         "system",
 		"20-Archive/a.md":                "archive",
@@ -601,7 +602,7 @@ func TestRenderNoteValueWithPlaceholder(t *testing.T) {
 
 func TestReadNote(t *testing.T) {
 	v := newVault(t)
-	put(t, v.Root(), "Daily Notes/11-30-2026.md", "# Day\nwalk")
+	put(t, v.root, "Daily Notes/11-30-2026.md", "# Day\nwalk")
 	got, err := v.ReadNote("Daily Notes/11-30-2026.md")
 	if err != nil || got != "# Day\nwalk" {
 		t.Fatalf("ReadNote = %q, %v", got, err)
@@ -612,13 +613,13 @@ func TestReadNote(t *testing.T) {
 	if _, err := v.ReadNote("../x.md"); err == nil {
 		t.Error("bad path accepted")
 	}
-	if err := os.Symlink(filepath.Join(v.Root(), "Daily Notes/11-30-2026.md"), filepath.Join(v.Root(), "Daily Notes/link.md")); err != nil {
+	if err := os.Symlink(filepath.Join(v.root, "Daily Notes/11-30-2026.md"), filepath.Join(v.root, "Daily Notes/link.md")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := v.ReadNote("Daily Notes/link.md"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("symlink: err = %v", err)
 	}
-	put(t, v.Root(), "Daily Notes/big.md", strings.Repeat("x", 100<<10))
+	put(t, v.root, "Daily Notes/big.md", strings.Repeat("x", 100<<10))
 	got, err = v.ReadNote("Daily Notes/big.md")
 	if err != nil || len(got) != 64<<10 {
 		t.Errorf("big note: len %d, err %v; want 64 KiB", len(got), err)
@@ -638,11 +639,23 @@ func TestNoteEntriesModTimes(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(v.root, "Swole/Bench.md"), recent, recent); err != nil {
 		t.Fatal(err)
 	}
-	got := v.NoteEntries()
+	got, err := v.NoteEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[0].Path != "10-Resources/B.md" || got[1].Path != "Swole/Bench.md" {
 		t.Fatalf("entries = %+v", got)
 	}
 	if !got[0].ModTime.Equal(old) || !got[1].ModTime.Equal(recent) {
 		t.Errorf("mod times = %v, %v", got[0].ModTime, got[1].ModTime)
 	}
+}
+
+func noteIndex(t *testing.T, v *Vault) []string {
+	t.Helper()
+	got, err := v.NoteIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }

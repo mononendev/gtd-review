@@ -93,17 +93,6 @@ func nextMultipleButtons(p store.Proposal) []discordgo.MessageComponent {
 	})}
 }
 
-// restaleNextMultiple sends a next-multiple item back to its select menu.
-func restaleNextMultiple(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, _ apply.Result) error {
-	bg := context.WithoutCancel(ctx)
-	if err := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); err != nil {
-		return err
-	}
-	b.edit(rev.DiscordThreadID, old.DiscordMessageID,
-		compose(nextMultipleText(old), "🔄 the chosen task changed in Todoist, pick again"), b.buttons(old, buttonOpts{}))
-	return nil
-}
-
 // onKeepNext handles the select menu of a next-multiple message.
 func (b *Bot) onKeepNext(ctx context.Context, i *discordgo.Interaction, proposalID int64) {
 	vals := i.MessageComponentData().Values
@@ -140,8 +129,7 @@ func init() {
 		buttons: func(_ *Bot, p store.Proposal, _ buttonOpts) []discordgo.MessageComponent {
 			return nextMultipleButtons(p)
 		},
-		restale: restaleNextMultiple,
-		left:    leftAsItIs,
+		left: leftAsItIs,
 	})
 	registerComponent(verbKeepNext, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onKeepNext(ctx, i, id)
@@ -243,7 +231,10 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 	if err != nil {
 		return nil, fmt.Errorf("read tasks: %w", err)
 	}
-	index := b.rv.NoteIndex()
+	index, err := b.rv.NoteIndex()
+	if err != nil {
+		return nil, fmt.Errorf("read vault note index: %w", err)
+	}
 	return func(ctx context.Context) error {
 		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects))
 		if err != nil || closed {

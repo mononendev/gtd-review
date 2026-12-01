@@ -367,6 +367,6 @@ func init() {
 		b.onLinkPick(ctx, i, id, apply.KindLinkFrom)
 	}})
 	registerComponent(verbUnlink, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
-		b.onApply(ctx, i, id, apply.KindUnlink, false)
+		b.onApply(ctx, i, id, apply.KindUnlink)
 	}})
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,5 +153,34 @@ func TestMentionsSkipCodeLinksAndHeadings(t *testing.T) {
 	}
 	if len(rep.Edits) != 0 {
 		t.Errorf("Edits = %+v, want none", rep.Edits)
+	}
+}
+
+func TestCheckLinksFailsOnUnreadableNote(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	v := newVault(t)
+	put(t, v.root, "10-Resources/Locked.md", "text")
+	put(t, v.root, "10-Resources/Open.md", "text")
+	if err := os.Chmod(filepath.Join(v.root, "10-Resources/Locked.md"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(v.root, "10-Resources/Locked.md"), 0o644) })
+	if _, err := v.CheckLinks(time.Now().Add(-time.Hour)); err == nil {
+		t.Error("CheckLinks = nil error with an unreadable note")
+	}
+}
+
+func TestGraphReadsWholeFile(t *testing.T) {
+	v := newVault(t)
+	put(t, v.root, "10-Resources/A.md", strings.Repeat("x", 66000)+" [[B]] "+strings.Repeat("y", 5000))
+	put(t, v.root, "10-Resources/B.md", "# B\n")
+	g, err := v.Graph()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Inbound("10-Resources/B.md"); !reflect.DeepEqual(got, []string{"10-Resources/A.md"}) {
+		t.Errorf("Inbound(B) = %v, want [A.md]", got)
 	}
 }

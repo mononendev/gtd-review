@@ -46,8 +46,7 @@ const (
 	KindLinkFrom   Kind = "link_from"  // weekly orphan_note: append a link to the note on hub Request.NotePath
 )
 
-// Request is one apply call. Retry is informational for the caller; with Retry set, steps already ok for this
-// proposal are skipped.
+// Request is one apply call. Steps already ok for this proposal are skipped, so a repeated request resumes.
 type Request struct {
 	ProposalID int64
 	Kind       Kind
@@ -56,7 +55,6 @@ type Request struct {
 	Text       string   // follow_up: the new task's title
 	Labels     []string // follow_up: the new task's labels
 	NotePath   string   // link_from: the hub note that gets the link; relink: the note the dead link points to
-	Retry      bool
 }
 
 // Status is the overall result of an Apply.
@@ -177,8 +175,10 @@ func (s *service) Apply(ctx context.Context, req Request) (Result, error) {
 	}
 	res, err := s.run(ctx, p, req)
 	if err != nil {
-		// Infrastructure fault: do not leave the row applying. Best effort; the original error wins.
-		_ = s.finish(ctx, p, store.StatusFailed, "")
+		// Do not leave the row applying; the original error is returned.
+		if ferr := s.finish(ctx, p, store.StatusFailed, ""); ferr != nil {
+			s.Logger.Error("apply: release claimed proposal", "proposal_id", p.ID, "err", ferr)
+		}
 	}
 	return res, err
 }
@@ -269,7 +269,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	// Fetch.
 	task, err := s.Todoist.GetTask(ctx, taskID)
 	switch {
-	case errors.Is(err, todoist.ErrNotFound) || (err == nil && (task.Checked || task.IsDeleted)):
+	case todoist.IsGone(task, err):
 		if chosen {
 			return s.refused(ctx, p, nil, "the chosen task is gone")
 		}
@@ -289,20 +289,10 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	if err != nil {
 		return Result{}, err
 	}
-	expected, err := s.Store.LastFingerprint(ctx, p.ID)
-	if err != nil {
-		return Result{}, err
-	}
-	if chosen {
-		// The proposal's fingerprint is not the chosen task's; only a step of this proposal left one.
-		expected = ""
-		for _, st := range steps {
-			if st.Status == store.StepOK && st.TaskFingerprintAfter != "" {
-				expected = st.TaskFingerprintAfter
-			}
+	if !chosen && todoist.Fingerprint(task) != expectedFingerprint(p, steps) {
+		if err := s.finish(ctx, p, store.StatusFailed, ""); err != nil {
+			return Result{}, err
 		}
-	}
-	if (expected != "" || !chosen) && todoist.Fingerprint(task) != expected {
 		fresh := task
 		return Result{Status: StatusStale, Task: &fresh, DryRun: s.dry()}, nil
 	}
@@ -317,6 +307,18 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	}
 
 	return s.execute(ctx, p, steps, pl, task)
+}
+
+// expectedFingerprint is the fingerprint the task must still have: the one after the latest ok step that recorded
+// one, else the proposal's own.
+func expectedFingerprint(p store.Proposal, steps []store.ApplyStep) string {
+	expected := p.Fingerprint
+	for _, st := range steps {
+		if st.Status == store.StepOK && st.TaskFingerprintAfter != "" {
+			expected = st.TaskFingerprintAfter
+		}
+	}
+	return expected
 }
 
 // maxFollowUpText is the longest follow-up title, in runes.
@@ -399,12 +401,6 @@ func (s *service) runNoTask(ctx context.Context, p store.Proposal, req Request) 
 	return s.execute(ctx, p, steps, pl, todoist.Task{})
 }
 
-// scannedAction is the stored JSON of a notes candidate (proposer.ScannedAction).
-type scannedAction struct {
-	NotePath string `json:"note_path"`
-	Quote    string `json:"quote"`
-}
-
 // planToInbox builds the create step of a notes candidate or brain dump line: a task in the Inbox project whose
 // title is the row's raw text. A candidate links its daily note and quotes the source line.
 func (s *service) planToInbox(ctx context.Context, p store.Proposal) (plan, error) {
@@ -430,7 +426,7 @@ func (s *service) planToInbox(ctx context.Context, p store.Proposal) (plan, erro
 		if len(p.Proposal) == 0 {
 			return refuse("proposal has no stored action"), nil
 		}
-		var a scannedAction
+		var a proposer.ScannedAction
 		if err := json.Unmarshal(p.Proposal, &a); err != nil {
 			return refuse("stored proposal is invalid: " + err.Error()), nil
 		}
@@ -622,13 +618,7 @@ func (s *service) planDue(task todoist.Task, date, outcome string) plan {
 	}}}
 }
 
-func isRecurring(t todoist.Task) bool { return t.Due != nil && t.Due.IsRecurring }
-
-func hasLabel(labels []string, l string) bool {
-	return slices.Contains(todoist.NormalizeLabels(labels), l)
-}
-
-// lookup resolves projects and sections by name, case-insensitively.
+// findProject returns the live project named name, case-insensitively. An Inbox project matches proposer.InboxProject.
 func findProject(projects []todoist.Project, name string) (todoist.Project, bool) {
 	for _, pr := range projects {
 		if pr.IsArchived || pr.IsDeleted {
@@ -665,10 +655,10 @@ func (s *service) liveHolders(ctx context.Context, projectID, self string) ([]pr
 	}
 	var out []proposer.TaskRef
 	for _, t := range tasks {
-		if t.ID == self || t.Checked || t.IsDeleted || !hasLabel(t.Labels, proposer.LabelNext) {
+		if t.ID == self || t.Checked || t.IsDeleted || !slices.Contains(t.Labels, proposer.LabelNext) {
 			continue
 		}
-		out = append(out, proposer.TaskRef{ID: t.ID, Content: t.Content, WaitingFor: hasLabel(t.Labels, proposer.LabelWaitingFor)})
+		out = append(out, proposer.TaskRef{ID: t.ID, Content: t.Content, WaitingFor: slices.Contains(t.Labels, proposer.LabelWaitingFor)})
 	}
 	return out, nil
 }
@@ -700,7 +690,7 @@ func (s *service) updateStep(params todoist.UpdateParams, request map[string]any
 }
 
 func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.Proposal, task todoist.Task) (plan, error) {
-	if prop.Due != nil && isRecurring(task) {
+	if prop.Due != nil && task.Recurring() {
 		return refuse(ProblemRecurring), nil
 	}
 	projects, err := s.Todoist.ListProjects(ctx)
@@ -716,24 +706,26 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 		}
 		targetID, targetName = pr.ID, *prop.Project
 	}
-	state := proposer.RuleState{}
+	if problem := proposer.CheckRules(prop, proposer.RuleState{}); problem != "" {
+		return refuse(problem), nil
+	}
 	if prop.Next {
 		holders, err := s.liveHolders(ctx, targetID, task.ID)
 		if err != nil {
 			return plan{}, err
 		}
-		state.NextHolders = map[string][]proposer.TaskRef{}
-		if prop.Project != nil {
-			state.NextHolders[*prop.Project] = holders
-		} else {
-			// CheckRules keys holders by the proposal's project; without one the task stays where it is.
-			p := targetName
-			prop.Project = &p
-			state.NextHolders[p] = holders
+		if problem := proposer.CheckNext(targetName, false, holders); problem != "" {
+			return refuse(problem), nil
 		}
 	}
-	if problem := proposer.CheckRules(prop, state); problem != "" {
-		return refuse(problem), nil
+	if len(prop.Labels) > 0 {
+		l, err := s.unknownLabel(ctx, prop.Labels)
+		if err != nil {
+			return plan{}, err
+		}
+		if l != "" {
+			return refuse("unknown label " + l), nil
+		}
 	}
 
 	var pl plan
@@ -755,7 +747,7 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 			return refuse("related note and note are the same note"), nil
 		}
 		write := s.noteStep(n)
-		body, err := s.noteBody(ctx, p, *n, task)
+		body, err := s.noteBody(ctx, p, *n, task, projectName(projects, task.ProjectID))
 		if err != nil {
 			write.err = err
 		} else {
@@ -843,7 +835,7 @@ func (s *service) noteURI(path string) string {
 }
 
 func (s *service) planSomeday(ctx context.Context, task todoist.Task) (plan, error) {
-	if isRecurring(task) {
+	if task.Recurring() {
 		return refuse(ProblemRecurring), nil
 	}
 	projects, err := s.Todoist.ListProjects(ctx)
@@ -880,24 +872,14 @@ func (s *service) planSetNext(ctx context.Context, p store.Proposal, task todois
 	if err != nil {
 		return plan{}, err
 	}
-	labels := append(slices.Clone(todoist.NormalizeLabels(task.Labels)), proposer.LabelNext)
-	labels = slices.DeleteFunc(labels, func(l string) bool { return l == proposer.LabelEn })
-	if problem := nextRuleProblem(name, labels, holders); problem != "" {
+	if problem := proposer.CheckNext(name, slices.Contains(task.Labels, proposer.LabelWaitingFor), holders); problem != "" {
 		return refuse(problem), nil
 	}
-	labels = todoist.NormalizeLabels(labels)
+	labels := todoist.NormalizeLabels(append(slices.Clone(task.Labels), proposer.LabelNext))
 	return plan{outcome: store.OutcomeNextSet, steps: []step{s.updateStep(
 		todoist.UpdateParams{Labels: &labels},
 		map[string]any{"task_id": task.ID, "labels": labels},
 	)}}, nil
-}
-
-// nextRuleProblem re-runs the next rules for a task that is about to carry next (labels may include it) in a
-// project, against the live holders. "" means the rules pass.
-func nextRuleProblem(projectName string, labels []string, holders []proposer.TaskRef) string {
-	return proposer.CheckRules(proposer.Proposal{
-		Action: proposer.ActionTask, Project: &projectName, Labels: slices.DeleteFunc(slices.Clone(labels), func(l string) bool { return l == proposer.LabelNext }), Next: true,
-	}, proposer.RuleState{NextHolders: map[string][]proposer.TaskRef{projectName: holders}})
 }
 
 // planKeepNext keeps next on the chosen task of a next_multiple row and takes it off the other holders the sweep
@@ -909,7 +891,7 @@ func (s *service) planKeepNext(_ context.Context, p store.Proposal, task todoist
 	if task.ProjectID != p.TodoistProjectID {
 		return refuse("the chosen task is not in the project"), nil
 	}
-	if !hasLabel(task.Labels, proposer.LabelNext) {
+	if !slices.Contains(task.Labels, proposer.LabelNext) {
 		return refuse("the chosen task no longer has next"), nil
 	}
 	var stored struct {
@@ -933,8 +915,7 @@ func (s *service) planKeepNext(_ context.Context, p store.Proposal, task todoist
 }
 
 // unNextStep takes next off a task. The task is read again first: a holder that is gone, lost next or moved out of
-// the project meanwhile
-// needs no write. It returns no task, so the keeper stays the current task.
+// the project meanwhile needs no write. It returns no task, so the keeper stays the current task.
 func (s *service) unNextStep(id, projectID string) step {
 	return step{
 		name: StepUpdate, detail: "unnext " + id,
@@ -947,7 +928,7 @@ func (s *service) unNextStep(id, projectID string) step {
 			if err != nil {
 				return nil, err
 			}
-			if t.Checked || t.IsDeleted || t.ProjectID != projectID || !hasLabel(t.Labels, proposer.LabelNext) {
+			if t.Checked || t.IsDeleted || t.ProjectID != projectID || !slices.Contains(t.Labels, proposer.LabelNext) {
 				return nil, nil
 			}
 			labels := slices.DeleteFunc(todoist.NormalizeLabels(t.Labels), func(l string) bool {
@@ -959,6 +940,20 @@ func (s *service) unNextStep(id, projectID string) step {
 	}
 }
 
+// unknownLabel returns the first of labels that is not a live Todoist label, "" when all exist.
+func (s *service) unknownLabel(ctx context.Context, labels []string) (string, error) {
+	known, err := s.Todoist.ListLabels(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, l := range labels {
+		if !slices.ContainsFunc(known, func(k todoist.Label) bool { return k.Name == l }) {
+			return l, nil
+		}
+	}
+	return "", nil
+}
+
 // planFollowUp creates req.Text as a task next to the waiting task, in its project and section, then closes the
 // waiting task.
 func (s *service) planFollowUp(ctx context.Context, req Request, task todoist.Task) (plan, error) {
@@ -966,14 +961,10 @@ func (s *service) planFollowUp(ctx context.Context, req Request, task todoist.Ta
 	if slices.Contains(labels, proposer.LabelEn) {
 		return refuse("label en is not allowed"), nil
 	}
-	known, err := s.Todoist.ListLabels(ctx)
-	if err != nil {
+	if l, err := s.unknownLabel(ctx, labels); err != nil {
 		return plan{}, err
-	}
-	for _, l := range labels {
-		if !slices.ContainsFunc(known, func(k todoist.Label) bool { return k.Name == l }) {
-			return refuse("unknown label " + l), nil
-		}
+	} else if l != "" {
+		return refuse("unknown label " + l), nil
 	}
 	if slices.Contains(labels, proposer.LabelNext) {
 		if slices.Contains(labels, proposer.LabelWaitingFor) {
@@ -987,7 +978,7 @@ func (s *service) planFollowUp(ctx context.Context, req Request, task todoist.Ta
 		if err != nil {
 			return plan{}, err
 		}
-		if problem := nextRuleProblem(projectName(projects, task.ProjectID), labels, holders); problem != "" {
+		if problem := proposer.CheckNext(projectName(projects, task.ProjectID), false, holders); problem != "" {
 			return refuse(problem), nil
 		}
 	}
@@ -1012,8 +1003,7 @@ func (s *service) planNote(ctx context.Context, p store.Proposal, prop proposer.
 		return refuse(err.Error()), nil
 	}
 	write := s.noteStep(n)
-	body, err := s.noteBody(ctx, p, *n, task)
-	if err != nil {
+	if body, err := s.noteActionBody(ctx, p, *n, task); err != nil {
 		write.err = err
 	} else {
 		s.bindNote(&write, n, body)
@@ -1024,6 +1014,19 @@ func (s *service) planNote(ctx context.Context, p store.Proposal, prop proposer.
 	}
 	pl.steps = append(pl.steps, s.deleteStep())
 	return pl, nil
+}
+
+// noteActionBody is noteBody for a note action: only a created note names the task's project.
+func (s *service) noteActionBody(ctx context.Context, p store.Proposal, n proposer.NoteProposal, task todoist.Task) (string, error) {
+	project := ""
+	if n.Mode == proposer.NoteCreate {
+		projects, err := s.Todoist.ListProjects(ctx)
+		if err != nil {
+			return "", fmt.Errorf("read projects: %w", err)
+		}
+		project = projectName(projects, task.ProjectID)
+	}
+	return s.noteBody(ctx, p, n, task, project)
 }
 
 // checkNote refuses a note whose path or mode the vault writer would not take.
@@ -1141,7 +1144,7 @@ func (s *service) planLink(p store.Proposal, req Request) plan {
 
 // noteBody builds the text written to the vault: the proposal's body, the task description, every comment and the
 // raw capture. For create it fills the note template.
-func (s *service) noteBody(ctx context.Context, p store.Proposal, n proposer.NoteProposal, task todoist.Task) (string, error) {
+func (s *service) noteBody(ctx context.Context, p store.Proposal, n proposer.NoteProposal, task todoist.Task, project string) (string, error) {
 	comments, err := s.Todoist.ListComments(ctx, task.ID)
 	if err != nil {
 		return "", fmt.Errorf("read comments: %w", err)
@@ -1180,11 +1183,7 @@ func (s *service) noteBody(ctx context.Context, p store.Proposal, n proposer.Not
 	if err != nil {
 		return "", err
 	}
-	projects, err := s.Todoist.ListProjects(ctx)
-	if err != nil {
-		return "", fmt.Errorf("read projects: %w", err)
-	}
 	return vault.RenderNote(refs.NoteTemplate, vault.NoteFields{
-		Title: n.Title, Created: s.Now(), Source: p.RawContent, Project: projectName(projects, task.ProjectID), Notes: notes,
+		Title: n.Title, Created: s.Now(), Source: p.RawContent, Project: project, Notes: notes,
 	})
 }

@@ -24,14 +24,15 @@ func (s *scanProposer) ScanNotes(_ context.Context, in proposer.ScanInput) ([]pr
 	return s.out, s.err
 }
 
-func scanRunner(t *testing.T, p proposer.Proposer) (*Runner, *vault.Vault) {
+func scanRunner(t *testing.T, p proposer.Proposer) (*Runner, *vault.Vault, string) {
 	t.Helper()
-	v, err := vault.Open(t.TempDir())
+	dir := t.TempDir()
+	v, err := vault.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC) // Sunday
-	return New(fakeTodo{}, v, p, Options{Now: func() time.Time { return now }}), v
+	return New(fakeTodo{}, v, p, Options{Now: func() time.Time { return now }}), v, dir
 }
 
 func writeDaily(t *testing.T, v *vault.Vault, name, body string) {
@@ -43,10 +44,10 @@ func writeDaily(t *testing.T, v *vault.Vault, name, body string) {
 
 func TestScanDailyNotes(t *testing.T) {
 	sp := &scanProposer{}
-	r, v := scanRunner(t, sp)
+	r, v, dir := scanRunner(t, sp)
 	writeDaily(t, v, "12-05-2026", "- [ ] call dentist")
 	writeDaily(t, v, "12-03-2026", "- [ ] pay rent")
-	if err := os.WriteFile(filepath.Join(v.Root(), "Daily Notes", "12-04-2026.md"), []byte("  \n"), 0o644); err != nil { // blank: skipped
+	if err := os.WriteFile(filepath.Join(dir, "Daily Notes", "12-04-2026.md"), []byte("  \n"), 0o644); err != nil { // blank: skipped
 		t.Fatal(err)
 	}
 	writeDaily(t, v, "12-06-2026", "today") // today: not scanned
@@ -79,7 +80,7 @@ func TestScanDailyNotes(t *testing.T) {
 
 func TestScanDailyNotesNoNotesNoCall(t *testing.T) {
 	sp := &scanProposer{}
-	r, _ := scanRunner(t, sp)
+	r, _, _ := scanRunner(t, sp)
 	actions, paths, err := r.ScanDailyNotes(context.Background())
 	if err != nil || actions != nil || paths != nil || len(sp.calls) != 0 {
 		t.Errorf("got %v %v %v, %d calls", actions, paths, err, len(sp.calls))
@@ -88,7 +89,7 @@ func TestScanDailyNotesNoNotesNoCall(t *testing.T) {
 
 func TestScanDailyNotesCapsAndErrors(t *testing.T) {
 	sp := &scanProposer{}
-	r, v := scanRunner(t, sp)
+	r, v, _ := scanRunner(t, sp)
 	writeDaily(t, v, "12-05-2026", "x")
 	for i := 0; i < 20; i++ {
 		sp.out = append(sp.out, proposer.ScannedAction{Text: "a", NotePath: "Daily Notes/12-05-2026.md"})
@@ -100,7 +101,7 @@ func TestScanDailyNotesCapsAndErrors(t *testing.T) {
 	if _, _, err := r.ScanDailyNotes(context.Background()); err == nil {
 		t.Error("scanner error swallowed")
 	}
-	r2, v2 := scanRunner(t, fakeProposer{})
+	r2, v2, _ := scanRunner(t, fakeProposer{})
 	writeDaily(t, v2, "12-05-2026", "x")
 	if _, _, err := r2.ScanDailyNotes(context.Background()); err == nil {
 		t.Error("proposer without ScanNotes accepted")
@@ -108,7 +109,7 @@ func TestScanDailyNotesCapsAndErrors(t *testing.T) {
 }
 
 func TestActivationItem(t *testing.T) {
-	r, _ := scanRunner(t, fakeProposer{})
+	r, _, _ := scanRunner(t, fakeProposer{})
 	it, err := r.Inbox(context.Background())
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,9 @@
 package todoist
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Due is Todoist's due object. Timezone is null for floating times.
 type Due struct {
@@ -20,7 +23,7 @@ type Task struct {
 	ProjectID   string    `json:"project_id"`
 	SectionID   string    `json:"section_id"`
 	ParentID    string    `json:"parent_id"`
-	Labels      []string  `json:"labels"`
+	Labels      []string  `json:"labels"` // normalized at decode (NormalizeLabels)
 	Due         *Due      `json:"due"`
 	Priority    int       `json:"priority"` // API value: 4 is p1, 1 is p4
 	Checked     bool      `json:"checked"`
@@ -28,6 +31,16 @@ type Task struct {
 	NoteCount   int       `json:"note_count"`
 	AddedAt     time.Time `json:"added_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// UnmarshalJSON decodes a task and normalizes its labels.
+func (t *Task) UnmarshalJSON(b []byte) error {
+	type plain Task
+	if err := json.Unmarshal(b, (*plain)(t)); err != nil {
+		return err
+	}
+	t.Labels = NormalizeLabels(t.Labels)
+	return nil
 }
 
 // Project is a Todoist project.
@@ -53,6 +66,16 @@ type Section struct {
 type Label struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+}
+
+// UnmarshalJSON decodes a label and normalizes its name.
+func (l *Label) UnmarshalJSON(b []byte) error {
+	type plain Label
+	if err := json.Unmarshal(b, (*plain)(l)); err != nil {
+		return err
+	}
+	l.Name = normalizeLabel(l.Name)
+	return nil
 }
 
 // FileAttachment is the file of a comment. Todoist v1 documents file_name, file_url and file_type; resource_type
@@ -102,8 +125,8 @@ type CreateParams struct {
 }
 
 // UpdateParams holds the optional fields of UpdateTask. Nil fields are not
-// sent. Labels are normalized (NormalizeLabels) before sending, and the caller
-// decides whether `en` is in the list. DueString and ClearDue change the due
+// sent. Labels are normalized (NormalizeLabels) before sending, and UpdateTask
+// keeps "en" exactly as the task has it. DueString and ClearDue change the due
 // date and are refused for recurring tasks; use UpdateDue for those.
 type UpdateParams struct {
 	Content     *string
@@ -113,3 +136,6 @@ type UpdateParams struct {
 	DueString   *string
 	ClearDue    bool
 }
+
+// Recurring reports whether the task has a recurring due date.
+func (t Task) Recurring() bool { return t.Due != nil && t.Due.IsRecurring }

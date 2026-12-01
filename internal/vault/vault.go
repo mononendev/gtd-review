@@ -16,6 +16,9 @@ type Vault struct {
 	// rename and link are os.Rename and os.Link; tests replace them to inject failures and races.
 	rename func(oldpath, newpath string) error
 	link   func(oldpath, newpath string) error
+	// beforeCommit runs just before an append or rewrite renames its temp file over the target; tests use it to
+	// change the target at that moment.
+	beforeCommit func()
 }
 
 // Open returns the vault rooted at root. The directory must exist.
@@ -27,11 +30,8 @@ func Open(root string) (*Vault, error) {
 	if !fi.IsDir() {
 		return nil, fmt.Errorf("vault: open %q: not a directory", root)
 	}
-	return &Vault{root: root, rename: os.Rename, link: os.Link}, nil
+	return &Vault{root: root, rename: os.Rename, link: os.Link, beforeCommit: func() {}}, nil
 }
-
-// Root returns the vault directory.
-func (v *Vault) Root() string { return v.root }
 
 // References holds the contents of the daily-review skill files. The vault is read on every call, so edits made in
 // Obsidian take effect without a restart.

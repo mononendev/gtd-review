@@ -395,7 +395,7 @@ func TestFailedRescheduleRetriesWithItsDate(t *testing.T) {
 	e.click(testUser, retry)
 	e.bot.Wait()
 	reqs := e.p2reqs()
-	if got := reqs[len(reqs)-1]; got.Kind != apply.KindReschedule || got.DueDate != "2026-12-07" || !got.Retry {
+	if got := reqs[len(reqs)-1]; got.Kind != apply.KindReschedule || got.DueDate != "2026-12-07" {
 		t.Fatalf("retry request = %+v", got)
 	}
 }

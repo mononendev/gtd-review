@@ -325,7 +325,7 @@ func (r *fakeReviewer) ScanDailyNotes(context.Context) ([]proposer.ScannedAction
 	return r.scan, r.scanPaths, r.scanErr
 }
 
-func (r *fakeReviewer) NoteIndex() []string { return r.noteIndex }
+func (r *fakeReviewer) NoteIndex() ([]string, error) { return r.noteIndex, nil }
 
 func (r *fakeReviewer) CheckLinks(context.Context) (vault.LinkReport, error) {
 	return r.links, r.linksErr

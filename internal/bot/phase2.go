@@ -113,7 +113,7 @@ func overdueOrder(tasks []todoist.Task, projects []todoist.Project) []todoist.Ta
 func overdueInfoFor(t todoist.Task, names map[string]string) overdueInfo {
 	o := overdueInfo{Project: names[t.ProjectID]}
 	if t.Due != nil {
-		o.Due, o.DueString, o.Recurring = t.Due.Date, t.Due.String, t.Due.IsRecurring
+		o.Due, o.DueString, o.Recurring = t.Due.Date, t.Due.String, t.Recurring()
 	}
 	return o
 }
@@ -512,24 +512,10 @@ func (b *Bot) restaleInfo(ctx context.Context, rev store.Review, old store.Propo
 	}
 	np, err := b.st.MarkStale(bg, old.ID, todoist.Fingerprint(*res.Task), res.Task.Content, raw, "")
 	if err != nil {
-		if ferr := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); ferr != nil {
-			b.log.Error("bot: release stale item", "proposal_id", old.ID, "err", ferr)
-		}
 		return fmt.Errorf("mark stale: %w", err)
 	}
 	b.edit(rev.DiscordThreadID, np.DiscordMessageID, compose("🔄 changed in Todoist, re-proposed", b.itemText(np)),
 		b.buttons(np, buttonOpts{}))
-	return nil
-}
-
-// restaleCoverage sends a next-coverage item back to its select menu.
-func restaleCoverage(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, _ apply.Result) error {
-	bg := context.WithoutCancel(ctx)
-	if err := b.st.FinishApply(bg, old.ID, store.StatusFailed, ""); err != nil {
-		return err
-	}
-	b.edit(rev.DiscordThreadID, old.DiscordMessageID,
-		compose(coverageText(old), "🔄 the chosen task changed in Todoist, pick again"), b.buttons(old, buttonOpts{}))
 	return nil
 }
 
@@ -547,11 +533,10 @@ func init() {
 	registerKind(store.ProposalNextCoverage, kindView{
 		text:    func(_ *Bot, p store.Proposal) string { return coverageText(p) },
 		buttons: func(_ *Bot, p store.Proposal, _ buttonOpts) []discordgo.MessageComponent { return coverageButtons(p) },
-		restale: restaleCoverage,
 		left:    leftAsItIs,
 	})
 	registerComponent(verbKeep, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
-		b.onApply(ctx, i, id, apply.KindKeepToday, false)
+		b.onApply(ctx, i, id, apply.KindKeepToday)
 	}})
 	registerComponent(verbNextPick, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onNextPick(ctx, i, id)
