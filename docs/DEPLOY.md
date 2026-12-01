@@ -59,12 +59,21 @@ members" and closes it as `superseded`. The user-install-only route is checked a
 | Command | Does |
 |---|---|
 | `/review` | start a review of the Todoist Inbox |
+| `/weekly-review` | start a weekly review (six phases: Inbox, project sweep, Someday/Maybe, waiting-for, daily notes, brain dump) |
 | `/review-status` | show the open review |
 | `/plan prompt:<text> dir:<dir>` | start an omp plan session (only when plan sessions are configured) |
 | `/note text:<text>` | capture a note for the vault: the bot proposes a note write, `✅ Write` needs a tap (dry-run makes no vault write) |
 
 Free text from the configured user in the review channel and its threads (`thread` mode) or in the DM (`dm` mode) is a
 `/note` too, unless it is a reply to an item message, an item waits for its `✏️ Discuss` message, or it starts with `//`. A message that starts with `//` is always ignored, even as a reply to an item or capture message and even while a `✏️ Discuss` is pending (the Discuss stays armed for the next message).
+In phase 6 (brain dump) of a weekly review, free text in that review is not a `/note`: each line becomes a Todoist Inbox task at once, with no tap (dry-run adds nothing).
+
+## Schedule
+
+`GTD_REVIEW_SCHEDULE` (weekdays 07:30) starts the daily review, `GTD_REVIEW_NUDGE_SCHEDULE` (weekdays 12:00) nudges it,
+and `GTD_REVIEW_WEEKLY_SCHEDULE` (default `0 19 * * 0`, Sunday 19:00) starts the weekly review, all in `TZ`. On a day
+the weekly job fires, the daily job starts nothing. While a weekly review is open, the daily and nudge slots start no
+daily review; they post a reminder in the weekly thread at every slot until Done.
 
 ## Status reactions
 
@@ -79,6 +88,9 @@ it the bot logs `add reaction` warnings and works as before, without reactions.
 `GTD_REVIEW_WRITE_MODE` is `dry-run` (the default: every apply logs what it would do, no Todoist or vault writes) or
 `live`. Switch it by changing the value in `.ci/chart/values.yaml` and merging; CI deploys it. Go live only after Alex
 has judged a dry-run review (plan step 10).
+
+In `live` mode the bot @mentions the user on the review header when a review starts and on reminders (the nudge and
+the weekly-review reminder). Item messages, phase headings and replies never mention. In `dry-run` nothing mentions.
 
 ## Plan sessions: the launcher on the agents VM
 
