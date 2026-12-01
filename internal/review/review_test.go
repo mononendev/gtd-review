@@ -438,3 +438,77 @@ func TestLoadContextRecentNotes(t *testing.T) {
 		t.Errorf("first recent note = %q, want the oldest of the newest 200", c.Prompt.RecentNotes[0])
 	}
 }
+
+type exampleTodo struct{ fakeTodo }
+
+func (exampleTodo) ListTasks(context.Context, todoist.TaskQuery) ([]todoist.Task, error) {
+	return []todoist.Task{
+		{ID: "x1", Content: "keep me", ProjectID: "p1", Labels: []string{"next"}},
+		{ID: "x2", Content: "leak me", ProjectID: "p1", Labels: []string{"next"}},
+	}, nil
+}
+
+func TestExcludeTaskIDsSkipsExamplesAndNextHolders(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "00-System/Utility/skills/daily-review/references")
+	os.MkdirAll(dir, 0o755)
+	for _, f := range []string{"../SKILL.md", "label-rules.md", "project-map.md", "obsidian-note-template.md"} {
+		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
+	}
+	v, _ := vault.Open(root)
+	r := New(exampleTodo{}, v, fakeProposer{}, Options{ExcludeTaskIDs: []string{"x2"}})
+	c, err := r.LoadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cars proposer.ProjectInfo
+	for _, p := range c.Prompt.Projects {
+		if p.Name == "Cars" {
+			cars = p
+		}
+	}
+	if len(cars.ExampleTasks) != 1 || cars.ExampleTasks[0] != "keep me" || len(cars.NextHolders) != 1 || cars.NextHolders[0].ID != "x1" {
+		t.Errorf("Cars = %+v, want only x1", cars)
+	}
+}
+
+func TestReplayItem(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "10-Resources"), 0o755)
+	os.WriteFile(filepath.Join(root, "10-Resources/printer.md"), []byte("# Printer calibration\nbed leveling steps\n"), 0o644)
+	v, _ := vault.Open(root)
+	r := New(fakeTodo{}, v, fakeProposer{}, Options{Now: func() time.Time { return time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC) }})
+	added := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	it := r.ReplayItem("e1", "printer bed leveling", added)
+	if it.Task.ID != "e1" || it.Capture != "printer bed leveling" || it.Input.TaskID != "e1" || it.Input.Content != "printer bed leveling" ||
+		!it.Input.AddedAt.Equal(added) || it.IsCapture() {
+		t.Errorf("item = %+v", it)
+	}
+	if len(it.Input.Candidates) == 0 || it.Input.Candidates[0].Path != "10-Resources/printer.md" {
+		t.Errorf("candidates = %+v", it.Input.Candidates)
+	}
+	if it.Input.DailyNotePath != "Daily Notes/12-01-2026.md" || it.Input.Today.IsZero() {
+		t.Errorf("date not set: %+v", it.Input)
+	}
+}
+
+func TestValidationRetriesCounter(t *testing.T) {
+	v, _ := vault.Open(t.TempDir())
+	c := &Context{}
+	c.Prompt.Projects = []proposer.ProjectInfo{{Name: "Inbox"}}
+	it := Item{Task: todoist.Task{ID: "a", Content: "x"}, Input: proposer.ProposalInput{TaskID: "a", Content: "x"}}
+	cl, _ := retryServer(t, noNoteJSON, goodNoteJSON)
+	r := New(fakeTodo{}, v, cl, Options{})
+	if _, _, err := r.ProposeItem(context.Background(), c, it, c.NewRuleState()); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.ValidationRetries(); n != 1 {
+		t.Errorf("retries = %d, want 1", n)
+	}
+	cl, _ = retryServer(t, goodNoteJSON)
+	r = New(fakeTodo{}, v, cl, Options{})
+	r.ProposeItem(context.Background(), c, it, c.NewRuleState())
+	if n := r.ValidationRetries(); n != 0 {
+		t.Errorf("retries = %d, want 0", n)
+	}
+}

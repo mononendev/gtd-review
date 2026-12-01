@@ -100,9 +100,14 @@ func runReview(ctx context.Context, r *review.Runner, out io.Writer) error {
 	u := r.Usage()
 	slog.Info("review tokens", "calls", u.Calls, "input_tokens", u.InputTokens, "cached_input_tokens", u.CacheReadTokens,
 		"cache_creation_tokens", u.CacheCreationTokens, "output_tokens", u.OutputTokens)
-	fmt.Fprintf(out, "\ntokens: %d calls, input %d, cached input %d (cache writes %d), output %d\n",
-		u.Calls, u.InputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.OutputTokens)
+	fmt.Fprintf(out, "\n%s\n", tokensLine(u))
 	return nil
+}
+
+// tokensLine renders the token totals of a run.
+func tokensLine(u proposer.Usage) string {
+	return fmt.Sprintf("tokens: %d calls, input %d, cached input %d (cache writes %d), output %d",
+		u.Calls, u.InputTokens, u.CacheReadTokens, u.CacheCreationTokens, u.OutputTokens)
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

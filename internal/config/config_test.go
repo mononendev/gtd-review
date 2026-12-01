@@ -240,3 +240,23 @@ func TestProposerFallback(t *testing.T) {
 		t.Errorf("bad value: %v", err)
 	}
 }
+
+func TestLoadWithOverrides(t *testing.T) {
+	t.Setenv(EnvTodoistToken, "t")
+	t.Setenv(EnvVaultPath, "/v")
+	t.Setenv(EnvProposer, "claude")
+	t.Setenv(EnvAnthropicAPIKey, "")
+	t.Setenv(EnvProposerFallback, "")
+	t.Setenv(EnvLocalBaseURL, "http://x/v1")
+	t.Setenv(EnvLocalModel, "m")
+	if _, err := LoadWithOverrides(nil, EvalRequired...); err == nil || !strings.Contains(err.Error(), EnvAnthropicAPIKey) {
+		t.Errorf("claude from env without key: %v", err)
+	}
+	c, err := LoadWithOverrides(map[string]string{EnvProposer: "local"}, EvalRequired...)
+	if err != nil || c.Proposer != ProposerLocal {
+		t.Errorf("override local: %+v %v", c.Proposer, err)
+	}
+	if _, err := LoadWithOverrides(map[string]string{EnvProposer: "x"}, EvalRequired...); err == nil {
+		t.Error("bad override accepted")
+	}
+}

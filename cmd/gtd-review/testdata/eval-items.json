@@ -1,0 +1,14 @@
+{
+  "items": [
+    {"id": "i-correct", "kind": "inbox", "text": "buy filament", "added_at": "2026-11-20T10:00:00Z", "expected_project": "3D Printing"},
+    {"id": "i-wrong", "kind": "inbox", "text": "fix the login bug", "added_at": "2026-11-20T10:05:00Z", "expected_project": "Software"},
+    {"id": "i-asked", "kind": "inbox", "text": "the thing", "added_at": "2026-11-20T10:10:00Z", "expected_project": "Software"},
+    {"id": "i-invalid", "kind": "inbox", "text": "https://example.com", "added_at": "2026-11-20T10:15:00Z", "expected_project": "Software"},
+    {"id": "i-retried", "kind": "inbox", "text": "calibrate the printer bed", "added_at": "2026-11-20T10:20:00Z", "expected_project": "3D Printing"},
+    {"id": "i-error", "kind": "inbox", "text": "unreachable model", "added_at": "2026-11-20T10:25:00Z", "expected_project": "Software"},
+    {"id": "i-someday", "kind": "inbox", "text": "learn welding one day", "added_at": "2026-11-20T10:30:00Z", "expected_project": "Someday/Maybe"},
+    {"id": "rev-fixed", "kind": "revise", "text": "order bolts", "added_at": "2026-11-20T10:35:00Z", "correction": "These are for the printer.", "expected_project": "3D Printing"},
+    {"id": "cap-ok", "kind": "capture", "text": "printer bed leveling idea", "expected_action": "note"},
+    {"id": "cap-wrong", "kind": "capture", "text": "printer enclosure sketch", "expected_action": "task"}
+  ]
+}

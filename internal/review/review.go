@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mononendev/gtd-review/internal/proposer"
@@ -18,8 +19,8 @@ import (
 	"github.com/mononendev/gtd-review/internal/vault"
 )
 
-// invalidPrefix starts a problem text that comes from proposer.Validate.
-const invalidPrefix = "invalid: "
+// InvalidPrefix starts a problem text that comes from proposer.Validate.
+const InvalidPrefix = "invalid: "
 
 const (
 	maxCandidates = 5
@@ -33,6 +34,9 @@ type Options struct {
 	PlanDirs []string // allowed plan_dir values; empty turns plan_dir off
 	// Location is the zone of "today" (the Daily Notes file name and the date in the prompt); default: the zone of Now().
 	Location *time.Location
+	// ExcludeTaskIDs lists open tasks that LoadContext leaves out of the example titles and next holders (the eval
+	// replays tasks that are still open; their own titles would leak the answer).
+	ExcludeTaskIDs []string
 }
 
 // Runner proposes for Inbox items.
@@ -41,6 +45,8 @@ type Runner struct {
 	v    *vault.Vault
 	p    proposer.Proposer
 	opts Options
+
+	retries atomic.Int64 // validation retries so far
 }
 
 // New returns a Runner.
@@ -115,7 +121,7 @@ func (r *Runner) LoadContext(ctx context.Context) (*Context, error) {
 	}
 	byProject := map[string][]todoist.Task{}
 	for _, t := range tasks {
-		if !t.Checked && !t.IsDeleted {
+		if !t.Checked && !t.IsDeleted && !slices.Contains(r.opts.ExcludeTaskIDs, t.ID) {
 			byProject[t.ProjectID] = append(byProject[t.ProjectID], t)
 		}
 	}
@@ -351,6 +357,20 @@ func (r *Runner) Capture(ctx context.Context, text string) (Item, error) {
 	return Item{Capture: text, Input: in}, nil
 }
 
+// ReplayItem builds an Inbox-style item for text that was captured earlier, without a live task: id stands in for
+// the task ID. Propose it with ProposeItem and revise it with ReviseItem.
+func (r *Runner) ReplayItem(id, text string, addedAt time.Time) Item {
+	in := proposer.ProposalInput{TaskID: id, Content: text, AddedAt: addedAt}
+	for _, c := range r.v.Search(text, maxCandidates) {
+		in.Candidates = append(in.Candidates, proposer.NoteCandidate{Path: c.Path, Excerpt: c.Excerpt})
+	}
+	r.dated(&in)
+	return Item{Task: todoist.Task{ID: id}, Capture: text, Input: in}
+}
+
+// ValidationRetries counts the validation retries (second calls after an invalid answer) so far.
+func (r *Runner) ValidationRetries() int64 { return r.retries.Load() }
+
 // today returns the current date in the review's zone.
 func (r *Runner) today() time.Time {
 	now := r.opts.Now()
@@ -393,7 +413,7 @@ func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer
 	vc.Source = it.Input.Source
 	p = proposer.Canonicalize(p, vc)
 	if err := proposer.Validate(p, vc); err != nil {
-		return p, invalidPrefix + err.Error()
+		return p, InvalidPrefix + err.Error()
 	}
 	if it.IsCapture() {
 		return p, "" // no task: the next-action and p1 rules and the review's rule state do not apply
@@ -443,7 +463,7 @@ func (r *Runner) ReviseItem(ctx context.Context, c *Context, it Item, history []
 // error as the next turn. If that call fails, the first answer and its problem stand; otherwise the second
 // answer's result does, valid or not.
 func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []proposer.Turn, raw, p proposer.Proposal, problem string, state *proposer.RuleState) (proposer.Proposal, string) {
-	validationErr, ok := strings.CutPrefix(problem, invalidPrefix)
+	validationErr, ok := strings.CutPrefix(problem, InvalidPrefix)
 	if !ok {
 		return p, problem
 	}
@@ -452,6 +472,7 @@ func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []propose
 		return p, problem
 	}
 	turns = append(turns, at, proposer.Turn{Role: proposer.RoleRejected, Content: validationErr})
+	r.retries.Add(1)
 	again, err := r.p.Revise(ctx, it.Input, turns, "")
 	if err != nil {
 		r.opts.Logger.Warn("validation retry failed", "task_id", it.Task.ID, "err", err)

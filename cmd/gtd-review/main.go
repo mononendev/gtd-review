@@ -27,6 +27,7 @@ func main() {
 	}
 	root.AddCommand(serveCmd())
 	root.AddCommand(reviewCmd())
+	root.AddCommand(evalCmd())
 	root.AddCommand(migrateCmd())
 	root.AddCommand(planLauncherCmd())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

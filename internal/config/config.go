@@ -54,6 +54,9 @@ var (
 	// ReviewRequired: what `review --dry-run --stdout` reads (no Discord, no database). The proposer decides its own
 	// variables, as in ServeRequired.
 	ReviewRequired = []string{EnvTodoistToken, EnvProposer, EnvVaultPath}
+	// EvalRequired: what `eval` reads (no Discord, no database). The proposer decides its own variables, as in
+	// ServeRequired.
+	EvalRequired = []string{EnvTodoistToken, EnvVaultPath, EnvProposer}
 	// MigrateRequired: the database only.
 	MigrateRequired = []string{EnvDB}
 )
@@ -128,6 +131,16 @@ func (c Config) Location() (*time.Location, error) { return time.LoadLocation(c.
 // Load reads the process environment, applies defaults, and fails with one error that names every missing
 // variable in required, or the first invalid value.
 func Load(required ...string) (Config, error) { return load(os.Getenv, required) }
+
+// LoadWithOverrides is Load where a key in overrides replaces the process environment value of that name.
+func LoadWithOverrides(overrides map[string]string, required ...string) (Config, error) {
+	return load(func(k string) string {
+		if v, ok := overrides[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
+	}, required)
+}
 
 func load(getenv func(string) string, required []string) (Config, error) {
 	get := func(k, def string) string {
