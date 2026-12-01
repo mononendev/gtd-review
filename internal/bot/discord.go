@@ -116,6 +116,7 @@ func retryID(proposalID int64, kind apply.Kind, date string) string {
 const (
 	cmdReview       = "review"
 	cmdReviewStatus = "review-status"
+	cmdWeeklyReview = "weekly-review"
 	cmdPlan         = "plan"
 	cmdNote         = "note"
 
@@ -141,6 +142,7 @@ func (b *Bot) commands() []*discordgo.ApplicationCommand {
 func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
 	cmds := []*discordgo.ApplicationCommand{
 		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
+		{Name: cmdWeeklyReview, Description: "Start a weekly GTD review"},
 		{Name: cmdReviewStatus, Description: "Show the open review"},
 		{Name: cmdNote, Description: "Capture a note for the vault", Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: optText, Description: "What to note", Required: true, MaxLength: 4000},

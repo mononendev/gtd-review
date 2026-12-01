@@ -198,36 +198,13 @@ func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx cont
 	}
 	return func(ctx context.Context) error {
 		reviewID := rev.ID
-		names := projectNames(projects)
-		ordered := overdueOrder(overdue, projects)
-		head := "**Phase 2 · Overdue** — nothing is overdue."
-		if len(ordered) > 0 {
-			head = fmt.Sprintf("**Phase 2 · Overdue** — %s, oldest due first.", plural(len(ordered), "task"))
-		}
-		if !b.sayIfOpen(ctx, reviewID, rev.DiscordThreadID, head) {
-			return nil
-		}
-		for _, t := range ordered {
-			raw, merr := json.Marshal(overdueInfoFor(t, names))
-			if merr != nil {
-				return merr
-			}
-			added := t.AddedAt
-			row := store.Proposal{
-				ReviewID: reviewID, Kind: store.ProposalOverdue, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-				RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
-			}
-			if !added.IsZero() {
-				row.TaskAddedAt = &added
-			}
-			closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
-			if perr != nil || closed {
-				return perr
-			}
+		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects))
+		if err != nil || closed {
+			return err
 		}
 
 		gaps := coverageGaps(projects, tasks)
-		head = "**Phase 2 · Next actions** — every active project has one."
+		head := "**Phase 2 · Next actions** — every active project has one."
 		if len(gaps) > 0 {
 			head = fmt.Sprintf("**Phase 2 · Next actions** — %s without one.", plural(len(gaps), "project"))
 		}
@@ -250,6 +227,36 @@ func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx cont
 		}
 		return nil
 	}, nil
+}
+
+// postOverdue posts the overdue heading and one item per task. closed is true when the review ended meanwhile.
+func (b *Bot) postOverdue(ctx context.Context, rev store.Review, ordered []todoist.Task, names map[string]string) (closed bool, err error) {
+	head := "**Phase 2 · Overdue** — nothing is overdue."
+	if len(ordered) > 0 {
+		head = fmt.Sprintf("**Phase 2 · Overdue** — %s, oldest due first.", plural(len(ordered), "task"))
+	}
+	if !b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID, head) {
+		return true, nil
+	}
+	for _, t := range ordered {
+		raw, merr := json.Marshal(overdueInfoFor(t, names))
+		if merr != nil {
+			return false, merr
+		}
+		added := t.AddedAt
+		row := store.Proposal{
+			ReviewID: rev.ID, Kind: store.ProposalOverdue, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
+			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t), Proposal: raw,
+		}
+		if !added.IsZero() {
+			row.TaskAddedAt = &added
+		}
+		closed, perr := b.insertAndPost(ctx, rev.DiscordThreadID, row)
+		if perr != nil || closed {
+			return closed, perr
+		}
+	}
+	return false, nil
 }
 
 // say posts a plain message and logs a failure.

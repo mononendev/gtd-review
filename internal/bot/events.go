@@ -91,6 +91,8 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 	switch name {
 	case cmdReview:
 		b.onStartCommand(ctx, i, store.KindManual)
+	case cmdWeeklyReview:
+		b.onStartCommand(ctx, i, store.KindWeekly)
 	case cmdReviewStatus:
 		r, ok, err := b.openReviewAlive(ctx)
 		switch {

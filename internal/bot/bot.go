@@ -81,6 +81,9 @@ type Bot struct {
 	parents map[string]string
 	// posting marks reviews whose phase 2 is still posting.
 	posting map[int64]bool
+	// activating marks Someday activations that are being proposed ("<review>:<task>"), so a double tap proposes once.
+	actMu      sync.Mutex
+	activating map[string]bool
 	// dirs are the allowed plan directories, read from the agents VM at each review start (guarded by mu).
 	dirs []string
 
@@ -101,7 +104,7 @@ func New(cfg Config, dc Discord, st *store.Store, rv Reviewer, todo Todo, ap app
 		cfg.Location = time.UTC
 	}
 	return &Bot{cfg: cfg, dc: dc, st: st, rv: rv, todo: todo, ap: ap, log: cfg.Logger,
-		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, propLocks: map[int64]*sync.Mutex{}, parents: map[string]string{}, posting: map[int64]bool{}}
+		ctx: context.Background(), locks: map[int64]*sync.Mutex{}, propLocks: map[int64]*sync.Mutex{}, parents: map[string]string{}, posting: map[int64]bool{}, activating: map[string]bool{}}
 }
 
 // Setup reads the guild from the review channel and registers the guild commands (thread mode), or opens the DM and

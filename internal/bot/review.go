@@ -109,14 +109,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 	if err != nil {
 		return rev, err
 	}
-	overdue := "?"
-	if tasks, terr := b.todo.ListTasksByFilter(ctx, "overdue"); terr != nil {
-		b.log.Warn("bot: overdue count", "err", terr)
-	} else {
-		overdue = fmt.Sprint(len(tasks))
-	}
-
-	name := truncate(fmt.Sprintf("%s · Inbox %d · Overdue %s", b.reviewTitle(kind, b.cfg.Now()), len(items), overdue), maxThreadName)
+	name := b.threadName(ctx, kind, len(items))
 	// The review lives in a thread, or in the DM (whose channel ID is stored where the thread ID would be).
 	channelID, headerText := b.dmID, name+fmt.Sprintf("\nProposing %d items…", len(items))
 	if !b.cfg.DM {
@@ -186,13 +179,32 @@ func cannotDM(err error) bool {
 	return re.Message.Code == discordgo.ErrCodeCannotSendMessagesToThisUser || re.Message.Code == discordgo.ErrCodeMissingAccess
 }
 
+// threadName is the thread name of a review: the title and the counts that matter for its kind.
+func (b *Bot) threadName(ctx context.Context, kind string, inbox int) string {
+	title := b.reviewTitle(kind, b.cfg.Now())
+	if kind == store.KindWeekly {
+		someday, waiting := b.weeklyCounts(ctx)
+		return truncate(fmt.Sprintf("%s · Inbox %d · Someday %s · Waiting %s", title, inbox, someday, waiting), maxThreadName)
+	}
+	overdue := "?"
+	if tasks, err := b.todo.ListTasksByFilter(ctx, "overdue"); err != nil {
+		b.log.Warn("bot: overdue count", "err", err)
+	} else {
+		overdue = fmt.Sprint(len(tasks))
+	}
+	return truncate(fmt.Sprintf("%s · Inbox %d · Overdue %s", title, inbox, overdue), maxThreadName)
+}
+
 // reviewTitle is the start of a thread name and the first line of a DM header: "📥 Daily review — Mon 30 Nov".
 func (b *Bot) reviewTitle(kind string, at time.Time) string {
-	title := "Review"
-	if kind == store.KindDaily {
+	icon, title := "📥", "Review"
+	switch kind {
+	case store.KindDaily:
 		title = "Daily review"
+	case store.KindWeekly:
+		icon, title = "🗓", "Weekly review"
 	}
-	return fmt.Sprintf("📥 %s — %s", title, at.In(b.cfg.Location).Format("Mon 2 Jan"))
+	return fmt.Sprintf("%s %s — %s", icon, title, at.In(b.cfg.Location).Format("Mon 2 Jan"))
 }
 
 // refreshHeaderLocked is refreshHeader for callers that do not hold the review lock.
