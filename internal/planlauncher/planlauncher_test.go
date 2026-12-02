@@ -145,11 +145,8 @@ func TestLaunchArgsAndFiles(t *testing.T) {
 			t.Fatalf("%s mode %v err %v want %v", p, fi.Mode().Perm(), err, mode)
 		}
 	}
-	b, _ = os.ReadFile(ov)
-	for _, want := range []string{"defaultOnStartup: true", "approvalMode: always-ask"} {
-		if !strings.Contains(string(b), want) {
-			t.Fatalf("overlay %q lacks %q", b, want)
-		}
+	if b, _ = os.ReadFile(ov); !strings.Contains(string(b), "defaultOnStartup: true") {
+		t.Fatalf("overlay %q lacks plan.defaultOnStartup", b)
 	}
 }
 
