@@ -51,12 +51,13 @@ jobs:
           curl -fsSL "https://github.com/moby/buildkit/releases/download/${BUILDKIT_VERSION}/buildkit-${BUILDKIT_VERSION}.linux-amd64.tar.gz" \
             | sudo tar -xz -C /usr/local bin/buildctl
       - name: Build and push image
+        # Secrets, not variables: the logs of a public repository are public, and GitHub masks secrets in them.
         env:
-          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
-          BUILDKIT_TLS_SERVER_NAME: ${{ vars.BUILDKIT_TLS_SERVER_NAME }}
+          IMAGE_REPOSITORY: ${{ secrets.IMAGE_REPOSITORY }}
+          BUILDKIT_TLS_SERVER_NAME: ${{ secrets.BUILDKIT_TLS_SERVER_NAME }}
         run: |
-          : "${IMAGE_REPOSITORY:?repository variable IMAGE_REPOSITORY is not set}"
-          : "${BUILDKIT_TLS_SERVER_NAME:?repository variable BUILDKIT_TLS_SERVER_NAME is not set}"
+          : "${IMAGE_REPOSITORY:?repository secret IMAGE_REPOSITORY is not set}"
+          : "${BUILDKIT_TLS_SERVER_NAME:?repository secret BUILDKIT_TLS_SERVER_NAME is not set}"
           buildctl \
             --tlscacert "$BUILDKIT_CLIENT_CA" --tlscert "$BUILDKIT_CLIENT_CERT" --tlskey "$BUILDKIT_CLIENT_KEY" \
             --tlsservername "$BUILDKIT_TLS_SERVER_NAME" \
@@ -81,10 +82,10 @@ jobs:
         run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       - name: Deploy with Helm
         env:
-          HELM_VALUES_PRODUCTION: ${{ vars.HELM_VALUES_PRODUCTION }}
+          HELM_VALUES_PRODUCTION: ${{ secrets.HELM_VALUES_PRODUCTION }}
         run: |
           if [ -z "$HELM_VALUES_PRODUCTION" ]; then
-            echo "repository variable HELM_VALUES_PRODUCTION is empty: set it to the full production values YAML" >&2
+            echo "repository secret HELM_VALUES_PRODUCTION is empty: set it to the full production values YAML" >&2
             exit 1
           fi
           printf '%s\n' "$HELM_VALUES_PRODUCTION" > .ci/chart/values-production.yaml

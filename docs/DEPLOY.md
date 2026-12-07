@@ -17,7 +17,7 @@ must not run twice), no Service, no Ingress (the bot only makes outbound connect
 The component is `enabled: true` in `.ci/chart/values.yaml`; `serve` needs every variable in the chart's `gtd-review`
 container env and stops at start, naming each missing one.
 
-## Values and CI variables
+## Values and CI secrets
 
 `.ci/chart/values.yaml` is a working example with placeholders (registry, domain, Discord IDs, hosts, project names).
 It holds no real deployment data. A real deployment passes its own full values file as an extra file:
@@ -31,15 +31,16 @@ Helm replaces lists instead of merging them, so the production file is a full co
 
 When you add an env var to the chart, add it to your production values too. Otherwise the deploy keeps the old list.
 
-CI reads three repository variables (Settings, Secrets and variables, Actions, Variables):
+CI reads three repository secrets (Settings, Secrets and variables, Actions, Secrets). They are secrets, not
+variables, because the logs of a public repository are public and GitHub masks secrets in them:
 
-| Variable | Holds |
+| Secret | Holds |
 |---|---|
 | `IMAGE_REPOSITORY` | the image repository without a tag, for example `registry.example.com/gtd-review`; CI pushes `<repo>:<version>` and uses `<repo>:buildcache` as the layer cache |
 | `BUILDKIT_TLS_SERVER_NAME` | the TLS server name of the BuildKit endpoint |
 | `HELM_VALUES_PRODUCTION` | the full production values YAML; the deploy job writes it to `.ci/chart/values-production.yaml` and fails when it is empty |
 
-For example: `gh variable set HELM_VALUES_PRODUCTION < .ci/chart/values-production.yaml`.
+For example: `gh secret set HELM_VALUES_PRODUCTION < .ci/chart/values-production.yaml`.
 
 `make` uses the same inputs: `make push IMAGE_REPOSITORY=...` (optional `BUILDER=<buildx builder>`) and
 `make deploy` (reads `HELM_VALUES`, default `.ci/chart/values-production.yaml`, and fails when the file is missing).
@@ -54,7 +55,7 @@ All come from your cluster's secret store, not from this repo.
   sessions `agents-ssh-key`, `agents-known-hosts`.
 - `gtd-review-registry-pull`: pull secret for your image registry.
 
-CI needs no secrets of its own beyond what the `homelab` runners carry and the repository variables above. The `test-go` job installs `postgresql-16`
+CI needs no other secrets beyond what the `homelab` runners carry. The `test-go` job installs `postgresql-16`
 from apt and runs the tests against that throwaway server.
 
 ## Discord mode
