@@ -194,7 +194,7 @@ func (b *Bot) onStartCommand(ctx context.Context, i *discordgo.Interaction, kind
 	}
 }
 
-// HandleMessage routes a message from Alex: a reply to an item or capture message, or the next message after
+// HandleMessage routes a message from the user: a reply to an item or capture message, or the next message after
 // ✏️ Discuss, revises that item; any other free text in the capture channels is a vault capture, unless it starts
 // with "//". A message that starts with "//" is ignored first: it beats a reply and a pending Discuss (the Discuss
 // pointer stays armed). Messages from any user other than the configured one are ignored and logged.
@@ -338,11 +338,11 @@ const (
 	reactWorking = "👀"
 	reactDone    = "✅"
 	reactFailed  = "❌"
-	// maxErrReply caps the error text of a failure reply to Alex's message.
+	// maxErrReply caps the error text of a failure reply to the user's message.
 	maxErrReply = 300
 )
 
-// working puts 👀 on Alex's message and returns the function that swaps it for ✅ (ok) or ❌. Reaction failures are
+// working puts 👀 on the user's message and returns the function that swaps it for ✅ (ok) or ❌. Reaction failures are
 // logged and never stop the work: without the Add Reactions permission the bot just works silently.
 func (b *Bot) working(m *discordgo.Message) (done func(ok bool)) {
 	b.react(m, reactWorking)
@@ -364,7 +364,7 @@ func (b *Bot) react(m *discordgo.Message, emoji string) {
 	}
 }
 
-// sayReply posts the proposer's answer to Alex as a reply to his message; nothing when it has none.
+// sayReply posts the proposer's answer to the user as a reply to their message; nothing when it has none.
 func (b *Bot) sayReply(m *discordgo.Message, reply string) {
 	if reply != "" {
 		b.reply(m, reply)

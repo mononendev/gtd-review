@@ -30,7 +30,7 @@ const (
 var webFetchTool = anthropic.WebFetchTool20260318Param{
 	MaxUses:          anthropic.Int(maxFetches),
 	MaxContentTokens: anthropic.Int(maxFetchTokens),
-	// A page that was fetched cannot lead the model to more URLs: only URLs in the item text or Alex's messages.
+	// A page that was fetched cannot lead the model to more URLs: only URLs in the item text or the user's messages.
 	URLSources: anthropic.WebFetchURLSourcesParam{
 		ServerToolResults: anthropic.WebFetchURLSourcesServerToolResultsUnionParam{
 			OfNone: &anthropic.WebFetchURLSourceNoneParam{},

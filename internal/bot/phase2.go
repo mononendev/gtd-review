@@ -269,7 +269,7 @@ func (b *Bot) say(threadID, text string) {
 	}
 }
 
-// Remind posts a reminder in a review thread. In live mode it mentions Alex.
+// Remind posts a reminder in a review thread. In live mode it mentions the user.
 func (b *Bot) Remind(threadID, text string) error {
 	_, err := b.postMention(threadID, text, nil)
 	return err

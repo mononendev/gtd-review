@@ -322,7 +322,7 @@ func TestValidationRetry(t *testing.T) {
 		t.Errorf("usage = %+v, want both calls counted", u)
 	}
 
-	// Revise: the retry keeps the history and Alex's message before the rejected answer.
+	// Revise: the retry keeps the history and the user's message before the rejected answer.
 	cl, bodies = retryServer(t, noNoteJSON, goodNoteJSON)
 	r = New(fakeTodo{}, v, cl, Options{})
 	hist := []proposer.Turn{{Role: proposer.RoleAssistant, Content: "{}"}}
@@ -331,7 +331,7 @@ func TestValidationRetry(t *testing.T) {
 		t.Fatalf("revise: %+v problem %q err %v", p, problem, err)
 	}
 	roles, texts = msgTexts((*bodies)[1])
-	// item, earlier proposal, Alex's message, the rejected answer, the rejection
+	// item, earlier proposal, the user's message, the rejected answer, the rejection
 	if strings.Join(roles, ",") != "user" || len(texts) != 5 ||
 		!strings.Contains(texts[2], "note the linked content") || !strings.Contains(texts[3], "action: \"note\"") ||
 		!strings.HasPrefix(texts[4], "Your proposal was rejected: note needs a note object") {

@@ -1,6 +1,9 @@
-REGISTRY  := registry.example.com/projects
+# Image repository without tag, for example registry.example.com/gtd-review (required for build and push)
+IMAGE_REPOSITORY ?=
 PLATFORM  := linux/amd64
-BUILDER   ?= remote-builder
+# Optional buildx builder name; the default builder is used when empty
+BUILDER   ?=
+HELM_VALUES ?= .ci/chart/values-production.yaml
 IMAGES    := gtd-review
 
 GIT_SHA    := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -30,16 +33,18 @@ bin:               ## bin/gtd-review
 install-launcher:  ## the plan-session launcher on the agents VM: ~/.local/bin/gtd-review
 	CGO_ENABLED=0 go build -o ~/.local/bin/gtd-review ./cmd/gtd-review
 
-build-%:
-	docker buildx build --builder $(BUILDER) --platform $(PLATFORM) --file docker/$*.Dockerfile --target production \
-		$(VERSION_ARGS) $(call CACHE_ARGS,$(REGISTRY)/$*) \
-		--tag $(REGISTRY)/$*:$(VERSION) --tag $(REGISTRY)/$*:latest --push .
+$(addprefix build-,$(IMAGES)): build-%:
+	@test -n "$(IMAGE_REPOSITORY)" || { echo "IMAGE_REPOSITORY is not set: make $@ IMAGE_REPOSITORY=registry.example.com/gtd-review" >&2; exit 1; }
+	docker buildx build $(if $(BUILDER),--builder $(BUILDER)) --platform $(PLATFORM) --file docker/$*.Dockerfile --target production \
+		$(VERSION_ARGS) $(call CACHE_ARGS,$(IMAGE_REPOSITORY)) \
+		--tag $(IMAGE_REPOSITORY):$(VERSION) --tag $(IMAGE_REPOSITORY):latest --push .
 
 push: $(addprefix build-,$(IMAGES))
 
-deploy:            ## helm upgrade into production with the current VERSION tag
+deploy:            ## helm upgrade into production with $(HELM_VALUES) and the current VERSION tag
+	@test -f $(HELM_VALUES) || { echo "$(HELM_VALUES) not found: create it from .ci/chart/values.yaml or set HELM_VALUES=<file>" >&2; exit 1; }
 	helm repo add mononen-charts https://mononen.github.io/charts/ >/dev/null 2>&1 || true
 	helm repo update mononen-charts >/dev/null
 	helm dependency update .ci/chart
-	helm upgrade --install gtd-review .ci/chart --namespace production \
+	helm upgrade --install gtd-review .ci/chart --namespace production -f $(HELM_VALUES) \
 		--set mononen-library-chart.global.imageDefaults.tag=$(VERSION)

@@ -7,7 +7,7 @@ CI deploys every push to `master`.
 
 One component, `gtd-review`: a Deployment with `replicas: 1` and `strategy: Recreate` (a Discord gateway session
 must not run twice), no Service, no Ingress (the bot only makes outbound connections), and one PVC
-`gtd-review-vault` (1 Gi, `ceph-rbd`). Two containers from the image `registry.example.com/projects/gtd-review`:
+`gtd-review-vault` (1 Gi, the cluster's default storage class). Two containers from your image (`IMAGE_REPOSITORY`):
 
 | Container | Command | Role |
 |---|---|---|
@@ -17,22 +17,49 @@ must not run twice), no Service, no Ingress (the bot only makes outbound connect
 The component is `enabled: true` in `.ci/chart/values.yaml`; `serve` needs every variable in the chart's `gtd-review`
 container env and stops at start, naming each missing one.
 
+## Values and CI variables
+
+`.ci/chart/values.yaml` is a working example with placeholders (registry, domain, Discord IDs, hosts, project names).
+It holds no real deployment data. A real deployment passes its own full values file as an extra file:
+
+```sh
+helm upgrade --install gtd-review .ci/chart -f .ci/chart/values-production.yaml ...
+```
+
+Helm replaces lists instead of merging them, so the production file is a full copy of `values.yaml` with your values.
+`.ci/chart/values-production.yaml` is gitignored. Never commit it.
+
+When you add an env var to the chart, add it to your production values too. Otherwise the deploy keeps the old list.
+
+CI reads three repository variables (Settings, Secrets and variables, Actions, Variables):
+
+| Variable | Holds |
+|---|---|
+| `IMAGE_REPOSITORY` | the image repository without a tag, for example `registry.example.com/gtd-review`; CI pushes `<repo>:<version>` and uses `<repo>:buildcache` as the layer cache |
+| `BUILDKIT_TLS_SERVER_NAME` | the TLS server name of the BuildKit endpoint |
+| `HELM_VALUES_PRODUCTION` | the full production values YAML; the deploy job writes it to `.ci/chart/values-production.yaml` and fails when it is empty |
+
+For example: `gh variable set HELM_VALUES_PRODUCTION < .ci/chart/values-production.yaml`.
+
+`make` uses the same inputs: `make push IMAGE_REPOSITORY=...` (optional `BUILDER=<buildx builder>`) and
+`make deploy` (reads `HELM_VALUES`, default `.ci/chart/values-production.yaml`, and fails when the file is missing).
+
 ## Secrets
 
-All live in the homelab repo (`the cluster config repo/app/`), not here.
+All come from your cluster's secret store, not from this repo.
 
-- `gtd-review-db`, key `password`: password of Postgres role `gtd_review` (database `gtd_review` on `the production Postgres cluster`),
-  written with `scripts/pg-rotate-password.sh`. The pod builds `GTD_REVIEW_DB` from it.
+- `gtd-review-db`, key `password`: password of Postgres role `gtd_review` (database `gtd_review` on your Postgres server).
+  Rotate it in the secret store. The pod builds `GTD_REVIEW_DB` from it.
 - `gtd-review-app`: keys `todoist-token`, `obsidian-auth-token`, `anthropic-api-key`, `discord-token`, and for plan
   sessions `agents-ssh-key`, `agents-known-hosts`.
-- `gtd-review-registry-pull`: pull secret for `registry.example.com`.
+- `gtd-review-registry-pull`: pull secret for your image registry.
 
-CI needs no secrets of its own beyond what the `homelab` runners carry. The `test-go` job installs `postgresql-16`
+CI needs no secrets of its own beyond what the `homelab` runners carry and the repository variables above. The `test-go` job installs `postgresql-16`
 from apt and runs the tests against that throwaway server.
 
 ## Discord mode
 
-`GTD_REVIEW_DISCORD_MODE` (chart env, default `thread`) says where reviews run. Change it in `.ci/chart/values.yaml` and
+`GTD_REVIEW_DISCORD_MODE` (chart env, default `thread`) says where reviews run. Change it in your production values and
 merge; CI deploys it, and the pod restarts with the new mode. At start the bot removes the other mode's commands:
 thread mode clears the global commands; dm mode clears the commands of the guild of `GTD_REVIEW_DISCORD_CHANNEL_ID`,
 so leave that variable set for one deploy after switching to `dm`. Without it, delete the old guild commands once by
@@ -111,7 +138,7 @@ daily review; they post a reminder in the weekly thread at every slot until Done
 
 ## Status reactions
 
-The bot reacts on each message of Alex's that it acts on (a reply or Discuss message that revises an item, free text or
+The bot reacts on each message of the configured user's that it acts on (a reply or Discuss message that revises an item, free text or
 a reply that makes or revises a capture): 👀 while it works, then ✅, or ❌ with a short error reply. Adding a new
 reaction needs **Add Reactions** (and **Read Message History**) in `thread` mode; the DM needs no permission. A server
 that invited the bot with the older permission list must grant **Add Reactions** to the bot's role or channel. Without
@@ -120,14 +147,14 @@ it the bot logs `add reaction` warnings and works as before, without reactions.
 ## Write mode
 
 `GTD_REVIEW_WRITE_MODE` is `dry-run` (the default: every apply logs what it would do, no Todoist or vault writes) or
-`live`. Switch it by changing the value in `.ci/chart/values.yaml` and merging; CI deploys it.
+`live`. Switch it by changing the value in your production values and merging; CI deploys it.
 
 In `live` mode the bot @mentions the user on the review header when a review starts and on reminders (the nudge and
 the weekly-review reminder). Item messages, phase headings and replies never mention. In `dry-run` nothing mentions.
 
 ## Project rules
 
-Five variables name the projects the review treats specially. They default to empty (no rules); the chart sets them.
+Five variables name the projects the review treats specially. They default to empty (no rules); the chart sets them (example values below).
 Lists are comma-separated, names trimmed.
 
 | Variable | Chart value | Effect |
@@ -140,10 +167,10 @@ Lists are comma-separated, names trimmed.
 
 ## Plan sessions: the launcher on the agents VM
 
-Plan sessions need `gtd-review plan-launcher` on the agents VM (`agents`, `agents.example.internal`). The pod reaches it over SSH
+Plan sessions need `gtd-review plan-launcher` on the agents VM. The pod reaches it over SSH
 with the key in Secret `gtd-review-app` (`agents-ssh-key`, with `agents-known-hosts` for the VM's host key).
 
-`serve` has no defaults for the plan-session variables and stops at start when one is unset. The chart sets all seven:
+`serve` has no defaults for the plan-session variables and stops at start when one is unset. The example chart sets all seven:
 
 | Variable | Chart value |
 |---|---|
@@ -165,10 +192,10 @@ make install-launcher   # CGO_ENABLED=0 go build -o ~/.local/bin/gtd-review ./cm
 
 Add one line to `~/.ssh/authorized_keys` on the VM, by hand, with the public key from
 `~/.config/gtd-review/agents-key.pub` (never committed). `from=` lists the node SNAT addresses the pod's traffic
-arrives from (`10.10.33.110`–`.115`, the cluster nodes):
+arrives from (your cluster nodes):
 
 ```
-from="10.10.33.110,10.10.33.111,10.10.33.112,10.10.33.113,10.10.33.114,10.10.33.115",command="/home/agent/.local/bin/gtd-review plan-launcher --root /home/agent/mononendev --root /home/agent/projects --root /home/agent/homelab",restrict ssh-ed25519 AAAA... gtd-review-plan-launch
+from="<node IP>,<node IP>,...",command="/home/<user>/.local/bin/gtd-review plan-launcher --root /home/<user>/projects --root /home/<user>/work",restrict ssh-ed25519 AAAA... gtd-review-plan-launch
 ```
 
 `restrict` disables ptys, port forwarding and agent forwarding. The launcher accepts only `list-dirs`, `launch`,

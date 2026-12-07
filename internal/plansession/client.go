@@ -207,7 +207,7 @@ func (c *Client) RelayPoll(ctx context.Context, acks []RelayAck) ([]RelayMessage
 	return res.Messages, nil
 }
 
-// RelayAnswer hands Alex's answer to the session. Waiting reports whether a `relay ask` was still waiting for it.
+// RelayAnswer hands the user's answer to the session. Waiting reports whether a `relay ask` was still waiting for it.
 func (c *Client) RelayAnswer(ctx context.Context, req RelayAnswerRequest) (waiting bool, err error) {
 	body, err := encodeRequest(req)
 	if err != nil {

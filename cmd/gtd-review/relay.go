@@ -15,12 +15,12 @@ import (
 	"github.com/mononendev/gtd-review/internal/planlauncher"
 )
 
-// relayCmd is what a session on the agents VM runs to reach Alex through Discord. It runs no config loading.
+// relayCmd is what a session on the agents VM runs to reach the user through Discord. It runs no config loading.
 func relayCmd() *cobra.Command {
 	var launch int64
 	root := &cobra.Command{
 		Use:   "relay",
-		Short: "Message Alex from a plan or assist session on the agents VM",
+		Short: "Message the user from a plan or assist session on the agents VM",
 	}
 	root.PersistentFlags().Int64Var(&launch, "launch", 0, "launch ID from the session prompt")
 	cobra.CheckErr(root.MarkPersistentFlagRequired("launch"))
@@ -74,7 +74,7 @@ func relayCmd() *cobra.Command {
 	timeout := 30 * time.Minute
 	ask := &cobra.Command{
 		Use:   "ask",
-		Short: "Send a question and print Alex's answer (text from --text or stdin)",
+		Short: "Send a question and print the user's answer (text from --text or stdin)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if timeout < time.Minute || timeout > 24*time.Hour {
@@ -121,7 +121,7 @@ func relayCmd() *cobra.Command {
 			if err := r.Result(launch, raw); err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "result sent; Alex confirms it in Discord")
+			fmt.Fprintln(cmd.OutOrStdout(), "result sent; the user confirms it in Discord")
 			return nil
 		},
 	}

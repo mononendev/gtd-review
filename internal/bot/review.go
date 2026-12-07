@@ -120,7 +120,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 			}
 			return
 		}
-		// The thread stays open so Alex sees how far it got; it must stay closable even when ctx is cancelled.
+		// The thread stays open so the user sees how far it got; it must stay closable even when ctx is cancelled.
 		bg := context.WithoutCancel(ctx)
 		var comps []discordgo.MessageComponent
 		if rev.HeaderMessageID == "" {

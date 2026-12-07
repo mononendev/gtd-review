@@ -11,7 +11,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
-// Brain dump: every line Alex sends in the thread becomes an Inbox task, with no tap. It is phase 7 of the weekly
+// Brain dump: every line the user sends in the thread becomes an Inbox task, with no tap. It is phase 7 of the weekly
 // review and the only phase of a /brain-dump session. The phase stays open until Done.
 
 const maxBrainDumpLines = 20

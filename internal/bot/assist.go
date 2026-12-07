@@ -237,7 +237,7 @@ func launchRef(l store.Launch) *discordgo.MessageReference {
 	if l.DiscordMessageID == "" {
 		return nil
 	}
-	// Alex may delete the launch message; the relay message then posts without the reply instead of failing.
+	// The user may delete the launch message; the relay message then posts without the reply instead of failing.
 	failIfNotExists := false
 	return &discordgo.MessageReference{MessageID: l.DiscordMessageID, ChannelID: l.DiscordChannelID, FailIfNotExists: &failIfNotExists}
 }

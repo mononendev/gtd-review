@@ -87,7 +87,7 @@ const (
 func blank(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
 
 // Validate checks a proposal against the contract and live data. It rejects and never repairs: the error text is
-// shown to Alex under a ❓. Callers canonicalize first (Canonicalize).
+// shown to the user under a ❓. Callers canonicalize first (Canonicalize).
 func Validate(p Proposal, vc ValidationContext) error {
 	if !slices.Contains(Actions, p.Action) {
 		return fmt.Errorf("unknown action %q", p.Action)

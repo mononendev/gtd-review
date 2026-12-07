@@ -14,7 +14,7 @@ import (
 )
 
 // profileHeader starts the profile note when the first facts create it.
-const profileHeader = "# Profile\n\nFacts Alex gave to assist sessions. Edit freely.\n\n"
+const profileHeader = "# Profile\n\nFacts the user gave to assist sessions. Edit freely.\n\n"
 
 // planAssist builds the steps of an assist result: vault note, profile facts, task description link, subtasks and
 // comment, in that order, so that a failed vault write leaves Todoist unchanged. A non-nil error is a failed read.

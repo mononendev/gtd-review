@@ -135,7 +135,7 @@ func TestFreeTextBecomesCaptureInChannelThreadAndDM(t *testing.T) {
 	if len(caps) != 3 {
 		t.Fatalf("captures = %d", len(caps))
 	}
-	// the capture is a reply to Alex's message, in the channel the text arrived in
+	// the capture is a reply to the user's message, in the channel the text arrived in
 	for i, want := range []struct{ ch, to string }{
 		{testChannel, "u-channel text"}, {r.DiscordThreadID, "u-thread text"}, {"old-thread", "u-old thread text"},
 	} {

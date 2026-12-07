@@ -49,12 +49,12 @@ const (
 	LabelEn         = "en"
 )
 
-// Item sources. An inbox item is a Todoist Inbox task; a capture is text Alex sent to the bot to put in the vault,
+// Item sources. An inbox item is a Todoist Inbox task; a capture is text the user sent to the bot to put in the vault,
 // with no Todoist task behind it.
 const (
 	SourceInbox   = "inbox"
 	SourceCapture = "capture"
-	// SourceActivate is a Someday/Maybe task that Alex wants to activate in the weekly review.
+	// SourceActivate is a Someday/Maybe task that the user wants to activate in the weekly review.
 	SourceActivate = "activate"
 )
 
@@ -213,7 +213,7 @@ type ProposalInput struct {
 
 // Turn roles.
 const (
-	RoleUser      = "user"      // Alex's correction
+	RoleUser      = "user"      // The user's correction
 	RoleAssistant = "assistant" // a proposal as JSON (see AssistantTurn)
 	RoleRejected  = "rejected"  // the validation error of the preceding assistant proposal; the model gets one retry
 )

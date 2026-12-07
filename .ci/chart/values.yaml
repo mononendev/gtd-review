@@ -1,3 +1,6 @@
+# Example values. Replace every placeholder (registry, domain, IDs, hosts, project names) for your deployment.
+# Real deployments pass their own full values file with `-f`; Helm replaces lists, so copy this file and edit it.
+# The production file is .ci/chart/values-production.yaml (gitignored); see docs/DEPLOY.md.
 mononen-library-chart:
   global:
     namespace: production
@@ -7,7 +10,7 @@ mononen-library-chart:
       enabled: false
     imageDefaults:
       pullSecrets:
-        - name: gtd-review-registry-pull   # robot pull secret, from the homelab repo (the cluster config repo)
+        - name: gtd-review-registry-pull   # pull secret for your registry, created in your cluster
 
   components:
     gtd-review:
@@ -111,7 +114,7 @@ mononen-library-chart:
               4. Submit the result with the relay result command below. Put facts I told you that later sessions need into profile_facts.
       persistentVolumeClaims:
         - name: gtd-review-vault
-          storageClassName: ceph-rbd
+          # No storageClassName: the PVC uses the cluster's default class. Set one here if yours has no default.
           accessModes: [ReadWriteOnce]
           size: 1Gi
       volumes:
@@ -133,9 +136,9 @@ mononen-library-chart:
       containers:
         - name: gtd-review
           image:
-            repository: registry.example.com/projects/gtd-review
+            repository: registry.example.com/gtd-review
           env:
-            # The homelab repo owns Secrets gtd-review-db (key password, rotated there) and gtd-review-app; Kubernetes
+            # Secrets gtd-review-db (key password) and gtd-review-app come from your cluster's secret store; Kubernetes
             # expands $(DB_PASSWORD) because it is defined earlier in this list.
             - name: DB_PASSWORD
               valueFrom:
@@ -162,11 +165,11 @@ mononen-library-chart:
             - name: GTD_REVIEW_MODEL
               value: claude-sonnet-5-5
             - name: GTD_REVIEW_DISCORD_USER_ID
-              value: "000000000000000000"   # the user
+              value: "000000000000000000"   # your Discord user ID (Developer Mode, right-click your name, Copy User ID)
             - name: GTD_REVIEW_DISCORD_MODE
               value: thread   # thread | dm; see docs/DEPLOY.md "Discord mode"
             - name: GTD_REVIEW_DISCORD_CHANNEL_ID
-              value: "000000000000000000"   # #gtd; used in thread mode only
+              value: "000000000000000000"   # ID of the channel for reviews; used in thread mode only
             - name: GTD_REVIEW_VAULT_PATH
               value: /vault
             - name: TZ
@@ -218,7 +221,7 @@ mononen-library-chart:
               memory: 256Mi
         - name: vault-sync
           image:
-            repository: registry.example.com/projects/gtd-review
+            repository: registry.example.com/gtd-review
           command: ["vault-sync"]
           env:
             - name: OBSIDIAN_AUTH_TOKEN

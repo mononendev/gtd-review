@@ -185,7 +185,7 @@ func (b *Bot) closeRelay(ctx context.Context, launchID int64) {
 	}
 }
 
-// answerRelay hands Alex's reply to an ask message to the session on the VM.
+// answerRelay hands the user's reply to an ask message to the session on the VM.
 func (b *Bot) answerRelay(ctx context.Context, m *discordgo.Message, rm store.RelayMessage) {
 	switch {
 	case rm.Kind != store.RelayAsk:

@@ -238,7 +238,7 @@ func (r *Runner) item(ctx context.Context, t todoist.Task, g *vault.Graph) (Item
 	return Item{Task: t, Capture: capture, Fingerprint: todoist.Fingerprint(t), Input: in}, nil
 }
 
-// ActivationItem builds the item for a Someday/Maybe task that Alex wants to activate. It is an Inbox-style item
+// ActivationItem builds the item for a Someday/Maybe task that the user wants to activate. It is an Inbox-style item
 // whose proposal must be a next action in a real project.
 func (r *Runner) ActivationItem(ctx context.Context, t todoist.Task) (Item, error) {
 	g, err := r.v.Graph()
@@ -363,7 +363,7 @@ func (r *Runner) ScanDailyNotes(ctx context.Context) (actions []proposer.Scanned
 // IsCapture reports whether the item is a vault capture rather than an Inbox task.
 func (it Item) IsCapture() bool { return it.Input.Source == proposer.SourceCapture }
 
-// Capture builds the item for text that Alex sent to the bot to put in the vault. There is no task; the candidate
+// Capture builds the item for text that the user sent to the bot to put in the vault. There is no task; the candidate
 // notes come from a vault search on the text. Propose it with ProposeItem and revise it with ReviseItem.
 func (r *Runner) Capture(ctx context.Context, text string) (Item, error) {
 	text = strings.TrimSpace(text)
@@ -572,7 +572,7 @@ func (r *Runner) ReviseItem(ctx context.Context, c *Context, it Item, history []
 		return proposer.Proposal{}, "", err
 	}
 	p, problem := r.check(c, it, raw, state)
-	// The retry's conversation: the history, Alex's message, then the rejected answer.
+	// The retry's conversation: the history, the user's message, then the rejected answer.
 	turns := append(slices.Clone(history), proposer.Turn{Role: proposer.RoleUser, Content: userMessage})
 	p, problem = r.retry(ctx, c, it, turns, raw, p, problem, state)
 	return p, problem, nil

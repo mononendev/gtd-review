@@ -169,7 +169,7 @@ func (e *env) phase(reviewID int64) int {
 func (e *env) setupPhase2Data() {
 	e.todo.projects = []todoist.Project{
 		{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sw", Name: "Software"}, {ID: "sd", Name: "Someday/Maybe"},
-		{ID: "mono", Name: "Clients"}, {ID: "gar", Name: "Garage"},
+		{ID: "cli", Name: "Clients"}, {ID: "gar", Name: "Garage"},
 	}
 	e.todo.overdueTasks = []todoist.Task{
 		dueTask("o-b", "pay invoice", "sw", "2026-11-20", day(11, 1)),
@@ -180,7 +180,7 @@ func (e *env) setupPhase2Data() {
 		{ID: "s1", Content: "write spec", ProjectID: "sw", AddedAt: day(11, 3)},
 		{ID: "s2", Content: "review PR", ProjectID: "sw", AddedAt: day(11, 2)},
 		{ID: "s3", Content: "wait for vendor", ProjectID: "sw", AddedAt: day(11, 1), Labels: []string{"waiting_for"}},
-		{ID: "m1", Content: "customer build", ProjectID: "mono", AddedAt: day(11, 1)},
+		{ID: "m1", Content: "customer build", ProjectID: "cli", AddedAt: day(11, 1)},
 		{ID: "g1", Content: "sort screws", ProjectID: "gar", AddedAt: day(11, 1), Labels: []string{"next"}},
 	}
 }

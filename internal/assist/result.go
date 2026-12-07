@@ -15,7 +15,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/vault"
 )
 
-// ProfileNotePath is the vault note that collects facts Alex gave to assist sessions.
+// ProfileNotePath is the vault note that collects facts the user gave to assist sessions.
 const ProfileNotePath = "10-Resources/Personal/Profile.md"
 
 // Limits of a result, in runes (MaxResultBytes in bytes of raw JSON).
@@ -29,7 +29,7 @@ const (
 	MaxResultBytes  = 64 << 10
 )
 
-// Result is what an assist session submits: a summary for Alex and the writes he can apply with one tap.
+// Result is what an assist session submits: a summary for the user and the writes they can apply with one tap.
 type Result struct {
 	Summary      string                 `json:"summary"`
 	Note         *proposer.NoteProposal `json:"note"`

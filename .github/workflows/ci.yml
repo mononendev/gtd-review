@@ -8,14 +8,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_name != 'master' }}
 
-env:
-  REGISTRY: registry.example.com
-
 jobs:
   test-go:
     runs-on: [homelab]
     env:
-      # A throwaway Postgres inside the job; each test gets its own schema. CI never touches the production Postgres cluster.
+      # A throwaway Postgres inside the job; each test gets its own schema. CI never touches the production database.
       GTD_REVIEW_TEST_PG: postgres://postgres:postgres@localhost:5432/gtd_review?sslmode=disable
       GTD_REVIEW_REQUIRE_PG: "1"
     steps:
@@ -54,10 +51,15 @@ jobs:
           curl -fsSL "https://github.com/moby/buildkit/releases/download/${BUILDKIT_VERSION}/buildkit-${BUILDKIT_VERSION}.linux-amd64.tar.gz" \
             | sudo tar -xz -C /usr/local bin/buildctl
       - name: Build and push image
+        env:
+          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          BUILDKIT_TLS_SERVER_NAME: ${{ vars.BUILDKIT_TLS_SERVER_NAME }}
         run: |
+          : "${IMAGE_REPOSITORY:?repository variable IMAGE_REPOSITORY is not set}"
+          : "${BUILDKIT_TLS_SERVER_NAME:?repository variable BUILDKIT_TLS_SERVER_NAME is not set}"
           buildctl \
             --tlscacert "$BUILDKIT_CLIENT_CA" --tlscert "$BUILDKIT_CLIENT_CERT" --tlskey "$BUILDKIT_CLIENT_KEY" \
-            --tlsservername buildkit.example.com \
+            --tlsservername "$BUILDKIT_TLS_SERVER_NAME" \
           build \
             --frontend dockerfile.v0 \
             --local context=. --local dockerfile=docker \
@@ -65,9 +67,9 @@ jobs:
             --opt build-arg:VERSION=${{ needs.version.outputs.version }} \
             --opt build-arg:GIT_SHA=${{ github.sha }} \
             --opt build-arg:BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
-            --import-cache type=registry,ref=${{ env.REGISTRY }}/projects/gtd-review:buildcache \
-            --export-cache type=registry,ref=${{ env.REGISTRY }}/projects/gtd-review:buildcache,mode=max \
-            --output type=image,name=${{ env.REGISTRY }}/projects/gtd-review:${{ needs.version.outputs.version }},push=true
+            --import-cache type=registry,ref=${IMAGE_REPOSITORY}:buildcache \
+            --export-cache type=registry,ref=${IMAGE_REPOSITORY}:buildcache,mode=max \
+            --output type=image,name=${IMAGE_REPOSITORY}:${{ needs.version.outputs.version }},push=true
 
   deploy:
     needs: [version, build]
@@ -78,10 +80,18 @@ jobs:
       - name: Install Helm
         run: curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       - name: Deploy with Helm
+        env:
+          HELM_VALUES_PRODUCTION: ${{ vars.HELM_VALUES_PRODUCTION }}
         run: |
+          if [ -z "$HELM_VALUES_PRODUCTION" ]; then
+            echo "repository variable HELM_VALUES_PRODUCTION is empty: set it to the full production values YAML" >&2
+            exit 1
+          fi
+          printf '%s\n' "$HELM_VALUES_PRODUCTION" > .ci/chart/values-production.yaml
           helm repo add mononen-charts https://mononen.github.io/charts/
           helm repo update
           helm dependency update .ci/chart
           helm upgrade --install gtd-review .ci/chart \
+            -f .ci/chart/values-production.yaml \
             --namespace production \
             --set mononen-library-chart.global.imageDefaults.tag=${{ needs.version.outputs.version }}

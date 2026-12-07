@@ -97,7 +97,7 @@ func (v *Vault) Search(query string, limit int) []Candidate {
 		for t := range tokens(firstHeading(head)) {
 			words[t] = true
 		}
-		// Body text only counts in the notes Alex can write to, not in 00-System or 20-Archive.
+		// Body text only counts in the notes the user can write to, not in 00-System or 20-Archive.
 		bodyOK := writeRoot(rel) != ""
 		var body map[string]bool
 		score := 0

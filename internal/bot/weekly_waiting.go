@@ -30,7 +30,7 @@ const (
 	maxFollowUpLabels   = 100
 )
 
-// followUp is the next step Alex typed in the modal. It is stored in the row so a Retry repeats it.
+// followUp is the next step the user typed in the modal. It is stored in the row so a Retry repeats it.
 type followUp struct {
 	Text   string   `json:"text"`
 	Labels []string `json:"labels,omitempty"`

@@ -182,7 +182,7 @@ func (b *Bot) restaleInbox(ctx context.Context, rev store.Review, old store.Prop
 }
 
 // reproposal asks the proposer about a changed task. A failure becomes a problem on a proposal-less row, so the
-// stale row is still replaced and Alex can discuss or trash it.
+// stale row is still replaced and the user can discuss or trash it.
 func (b *Bot) reproposal(ctx context.Context, kind string, t todoist.Task) (json.RawMessage, string) {
 	item := viewOf(kind).item
 	if item == nil {

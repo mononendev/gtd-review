@@ -16,8 +16,8 @@ import (
 func (e *env) setupSweepData() {
 	e.todo.projects = []todoist.Project{
 		{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sd", Name: "Someday/Maybe"},
-		{ID: "sw", Name: "Software"}, {ID: "gar", Name: "Garage"}, {ID: "mono", Name: "Clients"},
-		{ID: "mos", Name: "Side Project"}, {ID: "foc", Name: "Focus - Personal"}, {ID: "arch", Name: "Archived", IsArchived: true},
+		{ID: "sw", Name: "Software"}, {ID: "gar", Name: "Garage"}, {ID: "cli", Name: "Clients"},
+		{ID: "side", Name: "Side Project"}, {ID: "foc", Name: "Focus - Personal"}, {ID: "arch", Name: "Archived", IsArchived: true},
 		{ID: "empty", Name: "Empty"},
 	}
 	e.todo.overdueTasks = []todoist.Task{dueTask("o-a", "renew license", "gar", "2026-11-10", day(11, 5))}
@@ -33,11 +33,11 @@ func (e *env) setupSweepData() {
 		{ID: "g4", Content: "old but dated", ProjectID: "gar", AddedAt: day(10, 1), Due: &todoist.Due{Date: "2026-12-20"}},
 		{ID: "g5", Content: "buy hinge oil", ProjectID: "gar", ParentID: "g3", AddedAt: day(10, 1)},
 		// Clients: next on the parent; an old unlabeled customer-build subtask is exempt
-		{ID: "m1", Content: "customer build", ProjectID: "mono", AddedAt: day(10, 1), Labels: []string{"next"}},
-		{ID: "m2", Content: "sub step", ProjectID: "mono", ParentID: "m1", AddedAt: day(10, 1)},
-		{ID: "m3", Content: "second sub", ProjectID: "mono", ParentID: "m1", AddedAt: day(10, 1), Labels: []string{"next"}},
+		{ID: "m1", Content: "customer build", ProjectID: "cli", AddedAt: day(10, 1), Labels: []string{"next"}},
+		{ID: "m2", Content: "sub step", ProjectID: "cli", ParentID: "m1", AddedAt: day(10, 1)},
+		{ID: "m3", Content: "second sub", ProjectID: "cli", ParentID: "m1", AddedAt: day(10, 1), Labels: []string{"next"}},
 		// Side Project
-		{ID: "x1", Content: "ship it", ProjectID: "mos", AddedAt: day(11, 20), Labels: []string{"next"}},
+		{ID: "x1", Content: "ship it", ProjectID: "side", AddedAt: day(11, 20), Labels: []string{"next"}},
 		// ignored projects
 		{ID: "f1", Content: "focus", ProjectID: "foc", AddedAt: day(1, 1)},
 		{ID: "a1", Content: "archived", ProjectID: "arch", AddedAt: day(1, 1)},
@@ -73,7 +73,7 @@ func TestWeeklySweepPostsOverdueSummariesAndItems(t *testing.T) {
 		}
 	}
 	// summaries are in name order
-	order := []string{"**Garage**", "**Clients**", "**Side Project**", "**Software**"}
+	order := []string{"**Clients**", "**Garage**", "**Side Project**", "**Software**"}
 	last := -1
 	for _, o := range order {
 		i := strings.Index(all, o+" —")
@@ -178,9 +178,9 @@ func TestZombieKeepClosesWithKeptOutcome(t *testing.T) {
 func TestSweepSkipsZeroNextCoverageForClientsAndOneOffTasks(t *testing.T) {
 	e := newEnv(t)
 	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sd", Name: "Someday/Maybe"},
-		{ID: "mono", Name: "Clients"}, {ID: "one", Name: "One-off tasks"}}
+		{ID: "cli", Name: "Clients"}, {ID: "one", Name: "One-off tasks"}}
 	e.todo.open = []todoist.Task{
-		{ID: "m1", Content: "build", ProjectID: "mono", AddedAt: day(11, 25), Labels: []string{"home"}},
+		{ID: "m1", Content: "build", ProjectID: "cli", AddedAt: day(11, 25), Labels: []string{"home"}},
 		{ID: "o1", Content: "misc", ProjectID: "one", AddedAt: day(11, 25), Labels: []string{"home"}},
 	}
 	r := e.startWeekly()

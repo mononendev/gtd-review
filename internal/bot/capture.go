@@ -14,7 +14,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
-// Vault captures: text Alex sends outside a review (free text, or /note) becomes a proposal of kind capture with no
+// Vault captures: text the user sends outside a review (free text, or /note) becomes a proposal of kind capture with no
 // review. The message offers ✅ Write, ✏️ Discuss and 🗑 Discard. A capture has no Discuss pointer on a review, so
 // ✏️ Discuss only says to reply to the message; a reply to a capture message revises it (the same reply routing the
 // Inbox items use).
@@ -296,7 +296,7 @@ func captureButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent
 	return []discordgo.MessageComponent{row(cs...)}
 }
 
-// replyText is the proposer's short answer to Alex, empty when it has none. A proposal with a problem failed
+// replyText is the proposer's short answer to the user, empty when it has none. A proposal with a problem failed
 // validation, so its reply is not to be trusted and is not posted.
 func replyText(p proposer.Proposal, problem string) string {
 	if p.Reply == nil || problem != "" {

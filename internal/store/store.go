@@ -52,7 +52,7 @@ const (
 	// ProposalAssistResult is the result of an omp assist session: no review (ReviewID 0, stored NULL); JSON assist.Result.
 	ProposalAssistResult = "assist_result"
 
-	// OutcomeDiscarded is the outcome of a capture that Alex dropped with the trash button.
+	// OutcomeDiscarded is the outcome of a capture that the user dropped with the trash button.
 	OutcomeDiscarded = "discarded"
 
 	OutcomeKept       = "kept"
@@ -113,7 +113,7 @@ func detach(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), finalizeTimeout)
 }
 
-// openStatuses is the SQL set of statuses of an item still awaiting Alex.
+// openStatuses is the SQL set of statuses of an item still awaiting the user.
 const openStatuses = "('proposed','applying','failed')"
 
 // found maps ErrNotFound to ok=false with no error.
@@ -442,7 +442,7 @@ func (s *Store) ProposalByMessage(ctx context.Context, messageID string) (Propos
 		where discord_message_id = $1 and status <> 'stale' order by id desc limit 1`, messageID))
 }
 
-// OpenCaptures returns the captures still awaiting Alex (proposed, applying or failed), oldest first.
+// OpenCaptures returns the captures still awaiting the user (proposed, applying or failed), oldest first.
 func (s *Store) OpenCaptures(ctx context.Context) ([]Proposal, error) {
 	rows, err := s.pool.Query(ctx, `select `+proposalCols+` from proposals
 		where kind = 'capture' and status in `+openStatuses+` order by id`)
@@ -576,7 +576,7 @@ func (s *Store) MarkGone(ctx context.Context, id int64) error {
 		where id = $1 and status in `+openStatuses, id)
 }
 
-// OpenItemCount counts items still awaiting Alex: proposed, applying, or failed.
+// OpenItemCount counts items still awaiting the user: proposed, applying, or failed.
 func (s *Store) OpenItemCount(ctx context.Context, reviewID int64) (int, error) {
 	var n int
 	err := s.pool.QueryRow(ctx, `select count(*) from proposals
@@ -835,7 +835,7 @@ func (s *Store) TouchRelay(ctx context.Context, launchID int64) error {
 }
 
 // RelayMessage is one message from a session's relay. RelayID is the VM-side message ID. Answer is set on an ask
-// once Alex replied.
+// once the user replied.
 type RelayMessage struct {
 	ID               int64
 	LaunchID         int64
@@ -896,7 +896,7 @@ func (s *Store) RelayMessageByDiscord(ctx context.Context, messageID string) (Re
 	return scanRelayMessage(s.pool.QueryRow(ctx, `select `+relayCols+` from relay_messages where discord_message_id = $1`, messageID))
 }
 
-// AnswerRelayMessage stores Alex's answer to an ask. ErrNotFound means the ask has an answer already.
+// AnswerRelayMessage stores the user's answer to an ask. ErrNotFound means the ask has an answer already.
 func (s *Store) AnswerRelayMessage(ctx context.Context, id int64, answer string) error {
 	ctx, cancel := detach(ctx)
 	defer cancel()

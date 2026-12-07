@@ -66,7 +66,7 @@ type RelayPollRequest struct {
 	Ack []RelayAck `json:"ack"`
 }
 
-// RelayMessage is one message from a session to Alex.
+// RelayMessage is one message from a session to the user.
 type RelayMessage struct {
 	LaunchID int64           `json:"launch_id"`
 	ID       string          `json:"id"`
@@ -196,7 +196,7 @@ func (l *Launcher) Poll(req RelayPollRequest) (RelayPollResult, error) {
 	return res, nil
 }
 
-// Answer stores Alex's answer to ask ask_id for the waiting `relay ask`.
+// Answer stores the user's answer to ask ask_id for the waiting `relay ask`.
 func (l *Launcher) Answer(req RelayAnswerRequest) (RelayAnswerResult, error) {
 	dir := relayDir(l.StateDir, req.LaunchID)
 	if req.LaunchID <= 0 {
@@ -308,7 +308,7 @@ func (r *Relay) Post(launchID int64, text string) (string, error) {
 	return r.enqueue(dir, launchID, MsgPost, text, nil)
 }
 
-// Ask queues a question and waits up to timeout for Alex's answer.
+// Ask queues a question and waits up to timeout for the user's answer.
 func (r *Relay) Ask(ctx context.Context, launchID int64, text string, timeout time.Duration) (string, error) {
 	dir, _, err := r.open(launchID)
 	if err != nil {
@@ -343,7 +343,7 @@ func (r *Relay) Ask(ctx context.Context, launchID int64, text string, timeout ti
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-deadline.C:
-			return "", fmt.Errorf("no answer within %s; the question stays open in Discord. Ask again later or ask Alex in this tab", timeout)
+			return "", fmt.Errorf("no answer within %s; the question stays open in Discord. Ask again later or ask the user in this tab", timeout)
 		case <-tick.C:
 		}
 	}

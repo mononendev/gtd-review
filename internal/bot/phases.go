@@ -20,7 +20,7 @@ type phase struct {
 	waitForDone bool
 	// beforeLeave, when non-nil, runs in onNextPhase (outside the lock) before the next phase starts.
 	beforeLeave func(b *Bot, ctx context.Context, rev store.Review)
-	// onMessage, when non-nil, takes the free-text messages Alex sends in the review thread while this phase is
+	// onMessage, when non-nil, takes the free-text messages the user sends in the review thread while this phase is
 	// current, instead of the capture flow.
 	onMessage func(b *Bot, ctx context.Context, rev store.Review, m *discordgo.Message)
 

@@ -277,7 +277,7 @@ func (b *Bot) post(channelID, content string, comps []discordgo.MessageComponent
 	return m.ID, nil
 }
 
-// mentionSuffix is the last line of a starter message: the mention of Alex, or nothing when mentions are off.
+// mentionSuffix is the last line of a starter message: the mention of the user, or nothing when mentions are off.
 func (b *Bot) mentionSuffix() string {
 	if !b.cfg.MentionUser {
 		return ""
@@ -285,7 +285,7 @@ func (b *Bot) mentionSuffix() string {
 	return "\n<@" + b.cfg.UserID + ">"
 }
 
-// withMention appends the mention of Alex on the last line and returns the allowed mentions that go with the text.
+// withMention appends the mention of the user on the last line and returns the allowed mentions that go with the text.
 // With mentions off the text stays as it is and no one is mentioned.
 func (b *Bot) withMention(text string) (string, *discordgo.MessageAllowedMentions) {
 	if !b.cfg.MentionUser {
@@ -294,7 +294,7 @@ func (b *Bot) withMention(text string) (string, *discordgo.MessageAllowedMention
 	return text + b.mentionSuffix(), &discordgo.MessageAllowedMentions{Users: []string{b.cfg.UserID}}
 }
 
-// postMention is post for a starter message: it ends with the mention of Alex when mentions are on.
+// postMention is post for a starter message: it ends with the mention of the user when mentions are on.
 func (b *Bot) postMention(channelID, content string, comps []discordgo.MessageComponent) (string, error) {
 	content, allowed := b.withMention(truncate(content, maxMessage-len(b.mentionSuffix())))
 	m, err := b.dc.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{

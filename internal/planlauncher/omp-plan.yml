@@ -1,3 +1,3 @@
 plan:
   defaultOnStartup: true
-# No tools.approvalMode here: launched sessions use Alex's global setting (yolo), like his own sessions.
+# No tools.approvalMode here: launched sessions use the user's global setting (yolo), like their own sessions.

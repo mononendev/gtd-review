@@ -6,3 +6,4 @@ CLAUDE.md
 .claude/
 .scratch/
 .creds/
+.ci/chart/values-production.yaml
