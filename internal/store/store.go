@@ -394,7 +394,7 @@ func nullJSON(j json.RawMessage) any {
 }
 
 // InsertProposal inserts p (ID and timestamps ignored). An empty Status means "proposed". A task row with no
-// TaskContent stores RawContent as its task content.
+// TaskContent stores RawContent as its task content. A row of a review belongs to the review's current phase.
 func (s *Store) InsertProposal(ctx context.Context, p Proposal) (Proposal, error) {
 	if p.Status == "" {
 		p.Status = StatusProposed
@@ -403,8 +403,8 @@ func (s *Store) InsertProposal(ctx context.Context, p Proposal) (Proposal, error
 		p.TaskContent = p.RawContent
 	}
 	return scanProposal(s.pool.QueryRow(ctx, `insert into proposals
-		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at, task_content)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning `+proposalCols,
+		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at, task_content, phase)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, (select phase from reviews where id = $1)) returning `+proposalCols,
 		nullID(p.ReviewID), p.Kind, nullText(p.TodoistTaskID), nullText(p.TodoistProjectID), p.RawContent, nullText(p.Fingerprint),
 		nullJSON(p.Proposal), nullText(p.Problem), p.Status, nullText(p.Outcome), nullText(p.DiscordMessageID), p.TaskAddedAt, nullText(p.TaskContent)))
 }
@@ -508,7 +508,7 @@ func (s *Store) FinishApply(ctx context.Context, id int64, status, outcome strin
 }
 
 // MarkStale marks an in-flight item stale and inserts a new proposed row for the changed task with the same review,
-// kind, task, raw content, task_added_at and Discord message. The new row carries newTaskContent, newProposal and problem. The
+// phase, kind, task, raw content, task_added_at and Discord message. The new row carries newTaskContent, newProposal and problem. The
 // review's discuss pointer and the item's turns move to the new row. It returns the new row.
 func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTaskContent string, newProposal json.RawMessage, problem string) (Proposal, error) {
 	ctx, cancel := detach(ctx)
@@ -524,10 +524,10 @@ func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTask
 		return Proposal{}, err
 	}
 	np, err := scanProposal(tx.QueryRow(ctx, `insert into proposals
-		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at, task_content)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning `+proposalCols,
+		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at, task_content, phase)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, (select phase from proposals where id = $12)) returning `+proposalCols,
 		nullID(old.ReviewID), old.Kind, nullText(old.TodoistTaskID), nullText(old.TodoistProjectID), old.RawContent,
-		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt, nullText(newTaskContent)))
+		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt, nullText(newTaskContent), id))
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -556,6 +556,14 @@ func (s *Store) OpenItemCount(ctx context.Context, reviewID int64) (int, error) 
 	var n int
 	err := s.pool.QueryRow(ctx, `select count(*) from proposals
 		where review_id = $1 and status in `+openStatuses, reviewID).Scan(&n)
+	return n, err
+}
+
+// OpenPhaseItemCount counts the open items (see OpenItemCount) that were posted in one phase of a review.
+func (s *Store) OpenPhaseItemCount(ctx context.Context, reviewID int64, phase int) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `select count(*) from proposals
+		where review_id = $1 and phase = $2 and status in `+openStatuses, reviewID, phase).Scan(&n)
 	return n, err
 }
 

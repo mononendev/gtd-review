@@ -11,6 +11,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/vault"
 )
@@ -76,6 +77,8 @@ func TestPhaseStoppedRefreshesHeader(t *testing.T) {
 		Dead: []vault.DeadLink{{Path: "10-Resources/Car/Belt.md", Old: "[[Clients]]",
 			Link: vault.WikiLink{Start: 3, End: 17, Target: "Clients"}}},
 	}
+	e.rv.scan = []proposer.ScannedAction{{Text: "Call dentist", NotePath: "Daily Notes/11-29-2026.md", Quote: "- [ ] dentist"}}
+	e.rv.scanPaths = []string{"Daily Notes/11-29-2026.md"} // phase 5 stays open on its candidate
 	r := e.weeklyAt(5)
 	if got := e.dc.msg(r.HeaderMessageID).Content; !strings.Contains(got, "Phase 5 of 7") {
 		t.Fatalf("header = %q", got)

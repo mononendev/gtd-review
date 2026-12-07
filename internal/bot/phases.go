@@ -77,11 +77,12 @@ func (b *Bot) isPosting(reviewID int64) bool {
 	return b.posting[reviewID]
 }
 
-// advance moves a review on after an item closed: with no open item, the next phase starts, or the last phase wraps
-// up. The caller must not hold the review lock.
+// advance moves a review on after an item closed: once the current phase has no open item, the next phase starts
+// (open items of earlier phases do not hold it back), or the last phase wraps up when no item of the review is open.
+// The caller must not hold the review lock.
 func (b *Bot) advance(ctx context.Context, reviewID int64) {
-	rev, n, ok := b.advanceState(ctx, reviewID)
-	if !ok || n > 0 {
+	rev, phaseOpen, ok := b.advanceState(ctx, reviewID)
+	if !ok || phaseOpen > 0 {
 		return
 	}
 	phases := phasesOf(rev.Kind)
@@ -91,14 +92,22 @@ func (b *Bot) advance(ctx context.Context, reviewID int64) {
 		}
 		return
 	}
-	if len(phases) > 0 && !phases[len(phases)-1].waitForDone {
+	if len(phases) == 0 || phases[len(phases)-1].waitForDone {
+		return
+	}
+	open, err := b.st.OpenItemCount(ctx, reviewID)
+	if err != nil {
+		b.log.Warn("bot: advance", "review_id", reviewID, "err", err)
+		return
+	}
+	if open == 0 {
 		b.wrapUp(ctx, rev, 0)
 	}
 }
 
-// advanceState reads what advance decides on, under the review lock. ok is false when the review is closed, a phase
-// is still posting, or a read failed.
-func (b *Bot) advanceState(ctx context.Context, reviewID int64) (rev store.Review, open int, ok bool) {
+// advanceState reads what advance decides on, under the review lock: the review and the open items of its current
+// phase. ok is false when the review is closed, a phase is still posting, or a read failed.
+func (b *Bot) advanceState(ctx context.Context, reviewID int64) (rev store.Review, phaseOpen int, ok bool) {
 	defer b.lockReview(reviewID)()
 	if b.isPosting(reviewID) {
 		return rev, 0, false // startPhase advances again when it is done
@@ -111,12 +120,12 @@ func (b *Bot) advanceState(ctx context.Context, reviewID int64) (rev store.Revie
 	if rev.EndedAt != nil {
 		return rev, 0, false
 	}
-	open, err = b.st.OpenItemCount(ctx, reviewID)
+	phaseOpen, err = b.st.OpenPhaseItemCount(ctx, reviewID, rev.Phase)
 	if err != nil {
 		b.log.Warn("bot: advance", "review_id", reviewID, "err", err)
 		return rev, 0, false
 	}
-	return rev, open, true
+	return rev, phaseOpen, true
 }
 
 // sayIfOpen posts a section heading unless the review ended meanwhile; it reports whether it posted.

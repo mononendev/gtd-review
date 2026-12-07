@@ -169,6 +169,9 @@ func TestMarkStale(t *testing.T) {
 	if err := s.AddTurn(ctx, p.ID, "user", "hello"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetReviewPhase(ctx, r.ID, 2); err != nil {
+		t.Fatal(err)
+	}
 	np, err := s.MarkStale(ctx, p.ID, "new", "fresh title", json.RawMessage(`{"action":"note"}`), "why")
 	if err != nil {
 		t.Fatal(err)
@@ -199,6 +202,12 @@ func TestMarkStale(t *testing.T) {
 	}
 	if n, _ := s.OpenItemCount(ctx, r.ID); n != 1 {
 		t.Errorf("open items = %d, want 1", n)
+	}
+	if n, _ := s.OpenPhaseItemCount(ctx, r.ID, 1); n != 1 {
+		t.Errorf("open phase 1 items = %d, want 1: the new row keeps the phase of the stale row", n)
+	}
+	if n, _ := s.OpenPhaseItemCount(ctx, r.ID, 2); n != 0 {
+		t.Errorf("open phase 2 items = %d, want 0", n)
 	}
 	if _, err := s.MarkStale(ctx, p.ID, "x", "", nil, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("MarkStale on stale err = %v", err)

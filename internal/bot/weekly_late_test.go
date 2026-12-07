@@ -15,8 +15,8 @@ import (
 	"github.com/mononendev/gtd-review/internal/todoist"
 )
 
-// weeklyAt starts a weekly review that is in phase n-1 with one open Inbox item (so nothing advances by itself) and
-// starts phase n.
+// weeklyAt starts a weekly review that is in phase n-1 with one open Inbox item (so phase 1 does not advance by
+// itself) and starts phase n. Phase n advances by itself when it posts no item.
 func (e *env) weeklyAt(n int) store.Review {
 	e.t.Helper()
 	e.addItem("t1", "buy milk", taskProp("Buy milk"), "")
@@ -157,6 +157,28 @@ func TestPhase4StillBlockedClosesAsKeptAndResolvedApplies(t *testing.T) {
 	}
 }
 
+// A phase advances once its own items close, though an item of an earlier phase is still open.
+func TestPhaseAdvancesWhileEarlierPhaseItemsStayOpen(t *testing.T) {
+	e := newEnv(t)
+	e.setupWaiting()
+	r := e.weeklyAt(4)
+	rows := e.rowsOf(r.ID, store.ProposalWaitingFor)
+	e.click(testUser, closeID(rows[0].ID, "kept"))
+	e.bot.Wait()
+	if e.phase(r.ID) != 4 {
+		t.Fatalf("phase = %d with a waiting item open", e.phase(r.ID))
+	}
+	e.click(testUser, closeID(rows[1].ID, "kept"))
+	e.bot.Wait()
+	if n, _ := e.st.OpenItemCount(context.Background(), r.ID); n != 1 {
+		t.Fatalf("open items = %d, want the Inbox item", n)
+	}
+	if e.phase(r.ID) != 7 { // the empty phases 5 and 6 advance too
+		t.Fatalf("phase = %d", e.phase(r.ID))
+	}
+	contains(t, strings.Join(e.posted(), "\n"), "Phase 5 · Daily notes** — no daily notes", "Phase 7 · Brain dump")
+}
+
 func TestFollowUpModalValidatesStoresAndRetryRepeats(t *testing.T) {
 	e := newEnv(t)
 	e.setupWaiting()
@@ -261,8 +283,8 @@ func TestPhase5ScanErrorBlocksThePhaseAndNextPhaseRetries(t *testing.T) {
 		t.Fatal("no could-not-start message")
 	}
 	e.rv.scanErr = nil
-	if _, err := e.bot.startPhase(context.Background(), r.ID, 5); err != nil || e.phase(r.ID) != 5 {
-		t.Fatalf("retry: %v, phase %d", err, e.phase(r.ID))
+	if _, err := e.bot.startPhase(context.Background(), r.ID, 5); err != nil || e.phase(r.ID) != 7 {
+		t.Fatalf("retry: %v, phase %d", err, e.phase(r.ID)) // the empty phases 5 and 6 advance by themselves
 	}
 }
 
@@ -399,7 +421,12 @@ func TestBrainDumpDryRunFailureAndLineCap(t *testing.T) {
 
 func TestFreeTextIsStillACaptureBeforePhase7AndInDailyReviews(t *testing.T) {
 	e := newEnv(t)
+	e.rv.scan = []proposer.ScannedAction{{Text: "Call dentist", NotePath: "Daily Notes/11-29-2026.md", Quote: "- [ ] dentist"}}
+	e.rv.scanPaths = []string{"Daily Notes/11-29-2026.md"}
 	r := e.weeklyAt(5)
+	if e.phase(r.ID) != 5 {
+		t.Fatalf("phase = %d", e.phase(r.ID))
+	}
 	e.say(testUser, r.DiscordThreadID, "remember the milk", "")
 	e.bot.Wait()
 	if len(e.rv.captured) != 1 || e.rv.captured[0] != "remember the milk" {

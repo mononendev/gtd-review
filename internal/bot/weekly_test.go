@@ -114,10 +114,10 @@ func TestInboxGateWarnsWhenLeavingWithOpenItems(t *testing.T) {
 	e.click(testUser, customID(verbNextPhase, r.ID))
 	e.bot.Wait()
 	contains(t, strings.Join(e.posted(), "\n"), "⚠️ Inbox not at zero: 2 items left open.")
-	if e.phase(r.ID) != 2 {
+	if e.phase(r.ID) != 7 { // the open Inbox items do not hold back the empty phases 2 to 6
 		t.Fatalf("phase = %d", e.phase(r.ID))
 	}
-	contains(t, e.dc.msg(r.HeaderMessageID).Content, "Phase 2 of 7 · Project sweep")
+	contains(t, e.dc.msg(r.HeaderMessageID).Content, "Phase 7 of 7 · Brain dump")
 }
 
 func TestInboxGateStaysQuietAtZero(t *testing.T) {
