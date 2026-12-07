@@ -4,6 +4,7 @@ Alex may not watch this tab. Talk to him through Discord with these commands. Th
 
 - `{{BIN}} relay post --launch {{LAUNCH_ID}} --text "..."` sends a short progress note (at most 1800 characters).
 - `{{BIN}} relay ask --launch {{LAUNCH_ID}} --text "..."` sends a question and waits up to 30 minutes for Alex's answer, which it prints. Run it with a tool timeout of at least 1900 seconds. Put all your questions into one ask.
+- An answer can list files Alex attached, with their paths under /tmp. They are deleted after about a day; if Alex should keep one, say so in your summary.
 - `{{BIN}} relay result --launch {{LAUNCH_ID}} --file result.json` submits your final result. It checks the JSON and prints what is wrong; fix the file and run it again. After it succeeds, stop: Alex applies the result from Discord.
 
 result.json:

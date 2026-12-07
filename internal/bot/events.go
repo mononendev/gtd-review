@@ -210,7 +210,9 @@ func (b *Bot) HandleMessage(e *discordgo.MessageCreate) {
 	if m.Type != discordgo.MessageTypeDefault && m.Type != discordgo.MessageTypeReply {
 		return
 	}
-	if text := strings.TrimSpace(m.Content); text == "" || strings.HasPrefix(text, "//") {
+	text := strings.TrimSpace(m.Content)
+	// A reply that only carries files may answer a relay question; onMessage drops it for any other target.
+	if (text == "" && (len(m.Attachments) == 0 || m.MessageReference == nil)) || strings.HasPrefix(text, "//") {
 		return
 	}
 	b.spawn(func(ctx context.Context) { b.onMessage(ctx, m) })
@@ -227,6 +229,8 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 			return
 		case !errors.Is(err, store.ErrNotFound):
 			b.log.Error("bot: look up relay message", "err", err)
+			return
+		case strings.TrimSpace(m.Content) == "":
 			return
 		}
 		p, err = b.st.ProposalByMessage(ctx, m.MessageReference.MessageID)

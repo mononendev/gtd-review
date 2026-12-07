@@ -206,14 +206,22 @@ func (b *Bot) answerRelay(ctx context.Context, m *discordgo.Message, rm store.Re
 		return
 	}
 	done := b.working(m)
-	waiting, err := b.cfg.Planner.RelayAnswer(ctx, plansession.RelayAnswerRequest{LaunchID: l.ID, AskID: rm.RelayID, Text: m.Content})
+	paths, err := b.uploadFiles(ctx, m.Attachments)
+	if err != nil {
+		b.log.Error("bot: upload relay answer files", "launch_id", l.ID, "err", err)
+		b.reply(m, "Could not send the files: "+truncate(oneLine(err.Error()), maxErrReply))
+		done(false)
+		return
+	}
+	text := withFiles(m.Content, paths)
+	waiting, err := b.cfg.Planner.RelayAnswer(ctx, plansession.RelayAnswerRequest{LaunchID: l.ID, AskID: rm.RelayID, Text: text})
 	if err != nil {
 		b.log.Error("bot: deliver relay answer", "launch_id", l.ID, "id", rm.RelayID, "err", err)
 		b.reply(m, "Could not deliver the answer: "+truncate(oneLine(err.Error()), maxErrReply))
 		done(false)
 		return
 	}
-	if err := b.st.AnswerRelayMessage(ctx, rm.ID, m.Content); err != nil {
+	if err := b.st.AnswerRelayMessage(ctx, rm.ID, text); err != nil {
 		b.log.Warn("bot: store relay answer", "relay_id", rm.RelayID, "err", err)
 	}
 	if err := b.st.TouchRelay(ctx, l.ID); err != nil {

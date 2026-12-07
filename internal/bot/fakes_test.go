@@ -470,6 +470,24 @@ type fakePlanner struct {
 	answerErr     error
 	answers       []plansession.RelayAnswerRequest
 	closes        []int64
+	// Files: puts records the uploads; putErr fails them.
+	puts   []putFile
+	putErr error
+}
+
+type putFile struct {
+	Name string
+	Data []byte
+}
+
+func (p *fakePlanner) PutFile(_ context.Context, name string, data []byte) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.putErr != nil {
+		return "", p.putErr
+	}
+	p.puts = append(p.puts, putFile{name, slices.Clone(data)})
+	return fmt.Sprintf("/tmp/gtd-review-files-test-%d/%s", len(p.puts), name), nil
 }
 
 func (p *fakePlanner) RelayPoll(_ context.Context, acks []plansession.RelayAck) ([]plansession.RelayMessage, error) {

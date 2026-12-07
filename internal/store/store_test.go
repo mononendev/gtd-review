@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -425,6 +426,16 @@ func TestLaunches(t *testing.T) {
 	free, err := s.InsertLaunch(ctx, store.Launch{Request: "free text", Dir: "/d"})
 	if err != nil || free.ProposalID != nil || free.ReviewID != nil {
 		t.Fatalf("free launch = %+v err %v", free, err)
+	}
+	if len(free.Files) != 0 {
+		t.Errorf("free launch files = %v, want none", free.Files)
+	}
+	withFiles, err := s.InsertLaunch(ctx, store.Launch{Request: "with files", Dir: "/d", Files: []string{"/tmp/gtd-review-files-1/a.txt", "/tmp/gtd-review-files-2/b.pdf"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetLaunch(ctx, withFiles.ID); err != nil || !slices.Equal(got.Files, withFiles.Files) || len(got.Files) != 2 {
+		t.Errorf("files round trip = %v err %v", got.Files, err)
 	}
 	if _, err := s.GetLaunch(ctx, 9999); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("missing launch err = %v", err)

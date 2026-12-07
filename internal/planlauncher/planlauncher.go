@@ -1,6 +1,6 @@
 // Package planlauncher is the agents-VM side of plan and assist sessions: the forced SSH command that lists the
 // allowed directories, opens a Tern tab running omp, and carries the relay between the sessions and the bot
-// (commands list-dirs, launch, relay-poll, relay-answer and relay-close). It knows nothing of Discord or the store.
+// (commands list-dirs, launch, relay-poll, relay-answer, relay-close and file-put). It knows nothing of Discord or the store.
 package planlauncher
 
 import (
@@ -42,7 +42,7 @@ var overlay []byte
 var assistOverlay []byte
 
 // ErrUnknownCommand is returned for any SSH_ORIGINAL_COMMAND other than list-dirs, launch, relay-poll,
-// relay-answer and relay-close. The caller exits 2.
+// relay-answer, relay-close and file-put. The caller exits 2.
 var ErrUnknownCommand = errors.New("unknown command")
 
 // safePath is the only charset allowed in a path that Tern places in a shell command line.
@@ -55,6 +55,8 @@ type Request struct {
 	Dir      string `json:"dir"` // plan only; an assist launch runs in StateDir/assist-work
 	Title    string `json:"title"`
 	Prompt   string `json:"prompt"`
+	// Files are paths that file-put returned; the prompt lists them. At most MaxLaunchFiles.
+	Files []string `json:"files,omitempty"`
 }
 
 // Result is the stdout JSON of `launch`. TabNumber is 0 when the tab was opened but its number could not be read.
@@ -128,9 +130,10 @@ type Launcher struct {
 	Omp      string   // absolute path of omp; found on PATH or in ~/.local/bin at launch when empty
 	Now      func() time.Time
 	Rand     io.Reader // random source for prompt file names
+	TmpDir   string    // where file-put stores uploads; empty means os.TempDir()
 }
 
-// Run executes one SSH_ORIGINAL_COMMAND: list-dirs, launch, relay-poll, relay-answer or relay-close.
+// Run executes one SSH_ORIGINAL_COMMAND: list-dirs, launch, relay-poll, relay-answer, relay-close or file-put.
 func (l *Launcher) Run(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
 	switch command {
 	case "list-dirs":
@@ -171,6 +174,12 @@ func (l *Launcher) Run(ctx context.Context, command string, stdin io.Reader, std
 			return err
 		}
 		return l.CloseRelay(req)
+	case "file-put":
+		res, err := l.PutFile(stdin)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
 	default:
 		return ErrUnknownCommand
 	}
@@ -283,12 +292,19 @@ func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) 
 	} else if dir, err = l.allowedDir(req.Dir); err != nil {
 		return Result{}, err
 	}
+	if err := l.checkLaunchFiles(req.Files); err != nil {
+		return Result{}, err
+	}
 	title := cleanTitle(req.Title)
 	exe, err := os.Executable()
 	if err != nil {
 		return Result{}, err
 	}
-	prompt := req.Prompt + "\n\n" + relayBlock(req.Kind, req.LaunchID, exe)
+	prompt := req.Prompt + "\n\n"
+	if len(req.Files) > 0 {
+		prompt += filesBlock(req.Kind, req.Files) + "\n\n"
+	}
+	prompt += relayBlock(req.Kind, req.LaunchID, exe)
 
 	promptDir := filepath.Join(l.StateDir, "prompts")
 	overlayPath := filepath.Join(l.StateDir, overlayName)

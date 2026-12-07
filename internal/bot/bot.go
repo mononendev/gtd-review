@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -133,6 +134,8 @@ type Bot struct {
 	// Only the relay loop touches them.
 	relayAcks []plansession.RelayAck
 	relayDown bool
+	// http downloads Discord attachments; nil means http.DefaultClient.
+	http *http.Client
 
 	guildID string
 	appID   string

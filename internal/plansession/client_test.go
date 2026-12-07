@@ -1,6 +1,7 @@
 package plansession
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -354,5 +355,27 @@ func TestRelayCalls(t *testing.T) {
 	wantIn := []string{`{"ack":[]}`, `{"ack":[{"launch_id":7,"id":"a"}]}`, `{"launch_id":7,"ask_id":"x","text":"78701 <ok>"}`, `{"launch_id":7}`}
 	if strings.Join(cmds, ",") != wantCmds || !reflect.DeepEqual(stdins, wantIn) {
 		t.Fatalf("cmds %v stdins %q", cmds, stdins)
+	}
+}
+
+func TestPutFile(t *testing.T) {
+	var cmd string
+	var stdin []byte
+	cfg, _ := setup(t, func(c string, in []byte) (string, string, int) {
+		cmd, stdin = c, append([]byte(nil), in...)
+		return `{"path":"/tmp/gtd-review-files-1/a b.bin"}` + "\n", "", 0
+	})
+	c, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("he\nllo\x00<&>")
+	path, err := c.PutFile(context.Background(), "a b.bin", data)
+	if err != nil || path != "/tmp/gtd-review-files-1/a b.bin" {
+		t.Fatalf("path %q err %v", path, err)
+	}
+	want := append([]byte(`{"name":"a b.bin","size":10}`+"\n"), data...)
+	if cmd != "file-put" || !bytes.Equal(stdin, want) {
+		t.Fatalf("cmd %q stdin %q", cmd, stdin)
 	}
 }

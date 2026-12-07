@@ -160,13 +160,20 @@ func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
 			Options: []*discordgo.ApplicationCommandOption{
 				{Type: discordgo.ApplicationCommandOptionString, Name: optPrompt, Description: "What to plan", Required: true, MaxLength: 4000},
 				{Type: discordgo.ApplicationCommandOptionString, Name: optDir, Description: "Project directory", Required: true, Autocomplete: true},
+				fileOption,
 			},
 		},
 		{Name: cmdAssist, Description: "Start an omp assist session for a Todoist task", Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: optTask, Description: "Task (type to search)", Required: true, Autocomplete: true},
 			{Type: discordgo.ApplicationCommandOptionString, Name: optRequest, Description: "What the agent should do (default: the task)", MaxLength: 1000},
+			fileOption,
 		}},
 	}
+}
+
+// fileOption is the optional attachment of /plan and /assist.
+var fileOption = &discordgo.ApplicationCommandOption{
+	Type: discordgo.ApplicationCommandOptionAttachment, Name: optFile, Description: "A file for the session (kept about a day)",
 }
 
 // reviewLink points to a review: its thread, or in DM mode its header message in the DM.

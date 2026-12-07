@@ -65,10 +65,10 @@ func Render(t *template.Template, data PlanPromptData) (string, error) {
 	return sb.String(), nil
 }
 
-// RenderFit renders the prompt so that the launch request {dir, title, prompt} fits MaxRequestBytes. While it is
+// RenderFit renders the prompt so that the launch request {dir, title, prompt, files} fits MaxRequestBytes. While it is
 // too big it drops the oldest Conversation turn, then the oldest task comment; data is not modified. It returns
 // ErrRequestTooLarge when nothing is left to drop.
-func RenderFit(t *template.Template, data PlanPromptData, title string) (string, error) {
+func RenderFit(t *template.Template, data PlanPromptData, title string, files []string) (string, error) {
 	if data.Task != nil {
 		task := *data.Task
 		data.Task = &task
@@ -79,7 +79,7 @@ func RenderFit(t *template.Template, data PlanPromptData, title string) (string,
 			return "", err
 		}
 		// The longest kind and launch ID stand in for the real ones, so that the real request never comes out bigger.
-		body, err := encodeRequest(LaunchRequest{Kind: planlauncher.KindAssist, LaunchID: math.MaxInt64, Dir: data.Dir, Title: title, Prompt: prompt})
+		body, err := encodeRequest(LaunchRequest{Kind: planlauncher.KindAssist, LaunchID: math.MaxInt64, Dir: data.Dir, Title: title, Prompt: prompt, Files: files})
 		if err != nil {
 			return "", err
 		}
