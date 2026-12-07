@@ -58,6 +58,8 @@ jobs:
         run: |
           : "${IMAGE_REPOSITORY:?repository secret IMAGE_REPOSITORY is not set}"
           : "${BUILDKIT_TLS_SERVER_NAME:?repository secret BUILDKIT_TLS_SERVER_NAME is not set}"
+          # buildctl logs the registry host on its own, and GitHub masks only the full secret value.
+          echo "::add-mask::${IMAGE_REPOSITORY%%/*}"
           buildctl \
             --tlscacert "$BUILDKIT_CLIENT_CA" --tlscert "$BUILDKIT_CLIENT_CERT" --tlskey "$BUILDKIT_CLIENT_KEY" \
             --tlsservername "$BUILDKIT_TLS_SERVER_NAME" \
