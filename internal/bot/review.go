@@ -133,25 +133,31 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		}
 	}()
 
-	rc, err := b.loadPrompt(ctx, true)
-	if err != nil {
-		return rev, err
-	}
-	if b.rv.Warms() {
-		// rc is not changed after this point. The server queues the items behind the warm-up and then hits its cache.
-		b.spawn(func(ctx context.Context) {
-			if err := b.rv.Warm(ctx, rc); err != nil {
-				b.log.Warn("bot: proposer warm-up", "err", err)
-			}
-		})
-	}
-	items, err := b.rv.Inbox(ctx)
-	if err != nil {
-		return rev, err
+	// Phase 1 is the Inbox batch, unless the kind's phase 1 posts its own messages (a brain dump session).
+	first := phasesOf(kind)[0]
+	var rc *review.Context
+	var items []review.Item
+	starting := "Starting…"
+	if first.prepare == nil {
+		if rc, err = b.loadPrompt(ctx, true); err != nil {
+			return rev, err
+		}
+		if b.rv.Warms() {
+			// rc is not changed after this point. The server queues the items behind the warm-up and then hits its cache.
+			b.spawn(func(ctx context.Context) {
+				if err := b.rv.Warm(ctx, rc); err != nil {
+					b.log.Warn("bot: proposer warm-up", "err", err)
+				}
+			})
+		}
+		if items, err = b.rv.Inbox(ctx); err != nil {
+			return rev, err
+		}
+		starting = fmt.Sprintf("Proposing %d items…", len(items))
 	}
 	name := b.threadName(ctx, kind, len(items))
 	// The review lives in a thread, or in the DM (whose channel ID is stored where the thread ID would be).
-	channelID, headerText := b.dmID, name+fmt.Sprintf("\nProposing %d items…", len(items))
+	channelID, headerText := b.dmID, name+"\n"+starting
 	if !b.cfg.DM {
 		thread, terr := b.dc.ThreadStartComplex(b.cfg.ChannelID, &discordgo.ThreadStart{
 			Name: name, AutoArchiveDuration: 10080, Type: discordgo.ChannelTypeGuildPublicThread,
@@ -159,7 +165,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		if terr != nil {
 			return rev, fmt.Errorf("create thread: %w", terr)
 		}
-		channelID, headerText = thread.ID, fmt.Sprintf("Proposing %d items…", len(items))
+		channelID, headerText = thread.ID, starting
 		threadMade = true // the thread exists and shows how far the review got
 	}
 	if err = b.st.SetReviewThread(ctx, rev.ID, channelID); err != nil {
@@ -184,6 +190,17 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		onThread(rev)
 	}
 
+	if first.prepare != nil {
+		var post func(context.Context) error
+		if post, err = first.prepare(b, ctx, rev); err != nil {
+			return rev, err
+		}
+		if err = post(ctx); err != nil {
+			return rev, err
+		}
+		b.refreshHeaderLocked(ctx, rev)
+		return rev, nil
+	}
 	state := rc.NewRuleState()
 	for _, it := range items {
 		if err = ctx.Err(); err != nil {
@@ -209,6 +226,9 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 // threadName is the thread name of a review: the title and the counts that matter for its kind.
 func (b *Bot) threadName(ctx context.Context, kind string, inbox int) string {
 	title := b.reviewTitle(kind, b.cfg.Now())
+	if kind == store.KindBrainDump {
+		return title
+	}
 	if kind == store.KindWeekly {
 		someday, waiting := b.weeklyCounts(ctx)
 		return truncate(fmt.Sprintf("%s · Inbox %d · Someday %s · Waiting %s", title, inbox, someday, waiting), maxThreadName)
@@ -232,6 +252,8 @@ func (b *Bot) reviewTitle(kind string, at time.Time) string {
 		title = "Daily review"
 	case store.KindWeekly:
 		icon, title = "🗓", "Weekly review"
+	case store.KindBrainDump:
+		icon, title = "🧠", "Brain dump"
 	}
 	return fmt.Sprintf("%s %s — %s", icon, title, at.In(b.cfg.Location).Format("Mon 2 Jan"))
 }
@@ -289,6 +311,10 @@ func (b *Bot) refreshHeader(ctx context.Context, rev store.Review) {
 	rev, err := b.st.GetReview(ctx, rev.ID)
 	if err != nil {
 		b.log.Warn("bot: refresh header", "err", err)
+		return
+	}
+	if rev.Kind == store.KindBrainDump {
+		b.refreshDumpHeader(rev)
 		return
 	}
 	props, err := b.st.ProposalsByReview(ctx, rev.ID)

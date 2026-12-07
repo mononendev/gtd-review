@@ -9,7 +9,8 @@ import (
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
-// phase is one step of a review. Phase 1 is posted by startReview; the later phases start through startPhase.
+// phase is one step of a review. startReview posts phase 1: the Inbox batch, or the phase's own messages when it has a
+// prepare. The later phases start through startPhase.
 type phase struct {
 	name string
 	// prepare reads what the phase needs, outside the review lock. A non-nil error means "could not start": the

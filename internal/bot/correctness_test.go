@@ -125,6 +125,51 @@ func TestBrainDumpFailedLineGetsRetry(t *testing.T) {
 	contains(t, e.dc.msg(rows[0].DiscordMessageID).Content, "✅ applied")
 }
 
+func TestBrainDumpSessionAddsLinesUntilDone(t *testing.T) {
+	e := newEnv(t)
+	e.command(testUser, cmdBrainDump)
+	e.bot.Wait()
+	r, ok, err := e.st.OpenReview(context.Background())
+	if err != nil || !ok || r.Kind != store.KindBrainDump || r.Phase != 1 {
+		t.Fatalf("review = %+v, %v, %v", r, ok, err)
+	}
+	if len(e.dc.threads) != 1 || e.dc.threads[0].Name != "🧠 Brain dump — Mon 30 Nov" {
+		t.Fatalf("threads = %+v", e.dc.threads)
+	}
+	contains(t, e.dc.lastFollowup(), "Review started:")
+	if _, ok := e.sentContaining("**Brain dump** — What's on your mind? Each line you send here becomes an Inbox task (no tap)."); !ok {
+		t.Fatalf("no prompt in %q", e.posted())
+	}
+	header := e.dc.msg(r.HeaderMessageID)
+	if !strings.Contains(header.Content, "**Brain dump**") || !slices.Equal(labels(header.Comps), []string{"Done"}) {
+		t.Fatalf("header = %+v", header)
+	}
+
+	e.scriptCaptured(2, false)
+	e.say(testUser, r.DiscordThreadID, "- buy coffee\ncall mom", "")
+	e.bot.Wait()
+	rows := e.rowsOf(r.ID, store.ProposalBrainDump)
+	if len(rows) != 2 || rows[0].RawContent != "buy coffee" || rows[1].RawContent != "call mom" {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if _, ok := e.sentContaining("📥 2 tasks added to the Inbox"); !ok {
+		t.Fatal("no reply")
+	}
+	if len(e.rv.captured) != 0 {
+		t.Fatalf("captured = %v", e.rv.captured)
+	}
+
+	e.click(testUser, customID(verbDone, r.ID))
+	e.bot.Wait()
+	if _, ok := e.sentContaining("2 to Inbox"); !ok {
+		t.Fatal("no wrap-up with 2 to Inbox")
+	}
+	header = e.dc.msg(r.HeaderMessageID)
+	if !strings.Contains(header.Content, "Brain dump done.") || len(header.Comps) != 0 {
+		t.Fatalf("closed header = %+v", header)
+	}
+}
+
 func TestTapDuringRevisionIsNotBlocked(t *testing.T) {
 	e := newEnv(t)
 	e.addItem("t1", "one", taskProp("One"), "")

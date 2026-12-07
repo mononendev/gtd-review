@@ -26,9 +26,10 @@ var (
 
 // Review kinds, end reasons, proposal statuses, outcomes, and apply-step statuses.
 const (
-	KindDaily  = "daily"
-	KindManual = "manual"
-	KindWeekly = "weekly"
+	KindDaily     = "daily"
+	KindManual    = "manual"
+	KindWeekly    = "weekly"
+	KindBrainDump = "brain_dump" // a /brain-dump session: one phase, the weekly review's brain dump
 
 	ProposalInbox           = "inbox"
 	ProposalOverdue         = "overdue"

@@ -318,8 +318,8 @@ func (b *Bot) closeAndStrip(ctx context.Context, reviewID int64, reason string, 
 	return rev, len(open), true, nil
 }
 
-// onDone closes the review. Open items lose their buttons and say what happened to them. A review in phase 2 gets
-// its wrap-up.
+// onDone closes the review. Open items lose their buttons and say what happened to them. A review past phase 1 and a
+// brain dump session get the wrap-up.
 func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int64) {
 	defer b.lockReview(reviewID)()
 	rev, left, closed, err := b.closeAndStrip(ctx, reviewID, store.EndDone, func(p store.Proposal) string { return viewOf(p.Kind).left })
@@ -335,7 +335,7 @@ func (b *Bot) onDone(ctx context.Context, i *discordgo.Interaction, reviewID int
 		b.followup(i, "Could not close the review: "+err.Error())
 		return
 	}
-	if rev.Phase > 1 {
+	if rev.Phase > 1 || rev.Kind == store.KindBrainDump {
 		b.wrapUp(ctx, rev, left)
 	}
 }

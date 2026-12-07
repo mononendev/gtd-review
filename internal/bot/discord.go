@@ -118,6 +118,7 @@ const (
 	cmdReview       = "review"
 	cmdReviewStatus = "review-status"
 	cmdWeeklyReview = "weekly-review"
+	cmdBrainDump    = "brain-dump"
 	cmdPlan         = "plan"
 	cmdNote         = "note"
 
@@ -144,6 +145,7 @@ func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
 	return []*discordgo.ApplicationCommand{
 		{Name: cmdReview, Description: "Start a review of the Todoist Inbox"},
 		{Name: cmdWeeklyReview, Description: "Start a weekly GTD review"},
+		{Name: cmdBrainDump, Description: "Start a brain dump: each line you send becomes an Inbox task"},
 		{Name: cmdReviewStatus, Description: "Show the open review"},
 		{Name: cmdNote, Description: "Capture a note for the vault", Options: []*discordgo.ApplicationCommandOption{
 			{Type: discordgo.ApplicationCommandOptionString, Name: optText, Description: "What to note", Required: true, MaxLength: 4000},
