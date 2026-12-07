@@ -169,7 +169,7 @@ func TestPlanCommandRegistration(t *testing.T) {
 			plan = c
 		}
 	}
-	if plan == nil || len(plan.Options) != 2 {
+	if plan == nil || len(plan.Options) != 3 {
 		t.Fatalf("commands = %+v", e.dc.cmds)
 	}
 	if o := plan.Options[0]; o.Name != "prompt" || !o.Required || o.Autocomplete {
@@ -177,6 +177,9 @@ func TestPlanCommandRegistration(t *testing.T) {
 	}
 	if o := plan.Options[1]; o.Name != "dir" || !o.Required || !o.Autocomplete {
 		t.Errorf("dir option = %+v", o)
+	}
+	if o := plan.Options[2]; o.Name != "file" || o.Required || o.Type != discordgo.ApplicationCommandOptionAttachment {
+		t.Errorf("file option = %+v", o)
 	}
 }
 

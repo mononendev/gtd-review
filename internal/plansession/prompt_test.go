@@ -168,7 +168,7 @@ func TestRenderFitTrimsOldestFirst(t *testing.T) {
 	conv := []store.Turn{{Role: "user", Content: "OLDEST" + big}, {Role: "user", Content: "MID" + big}, {Role: "user", Content: "NEWEST" + big}}
 	comments := []todoist.Comment{{Content: "C1" + big}, {Content: "C2"}}
 	data := PlanPromptData{Request: "r", Dir: "/d", Date: "2026-11-30", Conversation: conv, Task: &PlanTask{Content: "t", Comments: comments}}
-	out, err := RenderFit(tmpl, data, "title")
+	out, err := RenderFit(tmpl, data, "title", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,13 +181,31 @@ func TestRenderFitTrimsOldestFirst(t *testing.T) {
 	// Conversation gone, then comments: the oversized oldest comment goes before the small newest one.
 	data.Conversation = []store.Turn{{Role: "user", Content: big + big + big}}
 	data.Task.Comments = []todoist.Comment{{Content: "C1" + big + big + big + big}, {Content: "C2"}}
-	out, err = RenderFit(tmpl, data, "title")
+	out, err = RenderFit(tmpl, data, "title", nil)
 	if err != nil || strings.Contains(out, "C1") || !strings.Contains(out, "C2") {
 		t.Fatalf("err %v, has C2 %v", err, strings.Contains(out, "C2"))
 	}
 	data.Request = strings.Repeat("y", 70<<10)
-	if _, err := RenderFit(tmpl, data, "title"); !errors.Is(err, ErrRequestTooLarge) {
+	if _, err := RenderFit(tmpl, data, "title", nil); !errors.Is(err, ErrRequestTooLarge) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestRenderFitCountsFiles(t *testing.T) {
+	tmpl, err := ParseTemplate(defaultPrompt(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := PlanPromptData{Request: strings.Repeat("y", 60<<10), Dir: "/d", Date: "2026-11-30"}
+	if _, err := RenderFit(tmpl, data, "title", nil); err != nil {
+		t.Fatal(err)
+	}
+	files := make([]string, 10)
+	for i := range files {
+		files[i] = "/tmp/gtd-review-files-" + strings.Repeat("z", 600) + "/a.txt"
+	}
+	if _, err := RenderFit(tmpl, data, "title", files); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("err %v, want ErrRequestTooLarge", err)
 	}
 }
 

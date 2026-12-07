@@ -25,6 +25,7 @@ type Planner interface {
 	RelayPoll(ctx context.Context, acks []plansession.RelayAck) ([]plansession.RelayMessage, error)
 	RelayAnswer(ctx context.Context, req plansession.RelayAnswerRequest) (waiting bool, err error)
 	RelayClose(ctx context.Context, launchID int64) error
+	PutFile(ctx context.Context, name string, data []byte) (path string, err error)
 }
 
 var _ Planner = (*plansession.Client)(nil)
@@ -260,7 +261,13 @@ func (b *Bot) onPlanCommand(ctx context.Context, i *discordgo.Interaction) {
 		b.respond(i, "🧭 unknown directory "+truncate(oneLine(dir), maxFieldText)+": pick one from the list.", nil)
 		return
 	}
-	ins, err := b.st.InsertLaunch(ctx, store.Launch{Request: prompt, Dir: dir, DiscordChannelID: i.ChannelID})
+	files, err := b.commandFiles(ctx, i)
+	if err != nil {
+		b.log.Error("bot: upload plan files", "err", err)
+		b.respond(i, "🧭 launch failed: could not send the file: "+truncate(oneLine(err.Error()), maxFailText), nil)
+		return
+	}
+	ins, err := b.st.InsertLaunch(ctx, store.Launch{Request: prompt, Dir: dir, DiscordChannelID: i.ChannelID, Files: files})
 	if err != nil {
 		b.log.Error("bot: insert launch", "err", err)
 		b.respond(i, "🧭 launch failed: "+err.Error(), nil)
@@ -385,7 +392,7 @@ func (b *Bot) launch(ctx context.Context, l store.Launch, dirs []string) (text s
 	if l.Kind == store.LaunchKindAssist {
 		title = truncate(oneLine("assist: "+l.Request), maxLaunchTitle)
 	}
-	res, err := b.cfg.Planner.Launch(ctx, plansession.LaunchRequest{Kind: l.Kind, LaunchID: l.ID, Dir: l.Dir, Title: title, Prompt: prompt})
+	res, err := b.cfg.Planner.Launch(ctx, plansession.LaunchRequest{Kind: l.Kind, LaunchID: l.ID, Dir: l.Dir, Title: title, Prompt: prompt, Files: l.Files})
 	if err != nil {
 		text, comps = b.launchFailed(ctx, l, err)
 		return text, comps, filedIn
@@ -521,7 +528,7 @@ func (b *Bot) renderPrompt(ctx context.Context, l store.Launch, p *store.Proposa
 			return "", err
 		}
 	}
-	return plansession.RenderFit(tmpl, data, truncate(oneLine(l.Request), maxLaunchTitle))
+	return plansession.RenderFit(tmpl, data, truncate(oneLine(l.Request), maxLaunchTitle), l.Files)
 }
 
 // commentStep leaves a Todoist comment on the task through apply, which records the step (and logs it in dry-run). A

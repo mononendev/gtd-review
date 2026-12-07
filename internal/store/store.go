@@ -220,6 +220,7 @@ type Launch struct {
 	DiscordChannelID string
 	RelayOpen        bool
 	RelaySeenAt      *time.Time
+	Files            []string // paths of uploaded files on the agents VM
 }
 
 // ---- reviews ----
@@ -710,13 +711,13 @@ func (s *Store) Turns(ctx context.Context, proposalID int64) ([]Turn, error) {
 
 const launchCols = `id, proposal_id, review_id, request, coalesce(dir,''), status, coalesce(error,''),
 	coalesce(tern_session,''), coalesce(tern_tab_number,0), coalesce(discord_message_id,''), created_at, launched_at,
-	kind, coalesce(todoist_task_id,''), coalesce(discord_channel_id,''), relay_open, relay_seen_at`
+	kind, coalesce(todoist_task_id,''), coalesce(discord_channel_id,''), relay_open, relay_seen_at, files`
 
 func scanLaunch(row pgx.Row) (Launch, error) {
 	var l Launch
 	err := row.Scan(&l.ID, &l.ProposalID, &l.ReviewID, &l.Request, &l.Dir, &l.Status, &l.Error,
 		&l.TernSession, &l.TernTabNumber, &l.DiscordMessageID, &l.CreatedAt, &l.LaunchedAt,
-		&l.Kind, &l.TodoistTaskID, &l.DiscordChannelID, &l.RelayOpen, &l.RelaySeenAt)
+		&l.Kind, &l.TodoistTaskID, &l.DiscordChannelID, &l.RelayOpen, &l.RelaySeenAt, &l.Files)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return l, ErrNotFound
 	}
@@ -733,15 +734,18 @@ func mapAssistRunning(err error) error {
 }
 
 // InsertLaunch inserts a pending launch from l.Kind (empty is plan), l.ProposalID, l.ReviewID, l.Request, l.Dir,
-// l.TodoistTaskID and l.DiscordChannelID. It returns ErrAssistRunning when an assist launch for the task is open.
+// l.TodoistTaskID, l.DiscordChannelID and l.Files. It returns ErrAssistRunning when an assist launch for the task is open.
 func (s *Store) InsertLaunch(ctx context.Context, l Launch) (Launch, error) {
 	if l.Kind == "" {
 		l.Kind = LaunchKindPlan
 	}
+	if l.Files == nil {
+		l.Files = []string{}
+	}
 	out, err := scanLaunch(s.pool.QueryRow(ctx, `insert into plan_launches
-		(proposal_id, review_id, request, dir, kind, todoist_task_id, discord_channel_id)
-		values ($1,$2,$3,$4,$5,$6,$7) returning `+launchCols,
-		l.ProposalID, l.ReviewID, l.Request, nullText(l.Dir), l.Kind, nullText(l.TodoistTaskID), nullText(l.DiscordChannelID)))
+		(proposal_id, review_id, request, dir, kind, todoist_task_id, discord_channel_id, files)
+		values ($1,$2,$3,$4,$5,$6,$7,$8) returning `+launchCols,
+		l.ProposalID, l.ReviewID, l.Request, nullText(l.Dir), l.Kind, nullText(l.TodoistTaskID), nullText(l.DiscordChannelID), l.Files))
 	return out, mapAssistRunning(err)
 }
 

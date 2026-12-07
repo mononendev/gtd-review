@@ -29,6 +29,7 @@ type (
 	RelayAck           = planlauncher.RelayAck
 	RelayMessage       = planlauncher.RelayMessage
 	RelayAnswerRequest = planlauncher.RelayAnswerRequest
+	FilePutRequest     = planlauncher.FilePutRequest
 )
 
 // ErrRequestTooLarge means the launch request exceeds planlauncher.MaxRequestBytes; it is never sent.
@@ -232,6 +233,24 @@ func (c *Client) RelayClose(ctx context.Context, launchID int64) error {
 	}
 	_, err = c.run(ctx, "relay-close", body)
 	return err
+}
+
+// PutFile stores data on the VM as its own file in a fresh directory under /tmp, which the VM's daily reaper
+// clears, and returns the absolute path. The caller keeps data within planlauncher.MaxFileBytes.
+func (c *Client) PutFile(ctx context.Context, name string, data []byte) (string, error) {
+	header, err := encodeRequest(FilePutRequest{Name: name, Size: int64(len(data))})
+	if err != nil {
+		return "", err
+	}
+	out, err := c.run(ctx, "file-put", append(header, data...))
+	if err != nil {
+		return "", err
+	}
+	var res planlauncher.FilePutResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return "", fmt.Errorf("agents file-put output: %w", err)
+	}
+	return res.Path, nil
 }
 
 func (c *Client) run(ctx context.Context, command string, stdin []byte) ([]byte, error) {

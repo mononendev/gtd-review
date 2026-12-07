@@ -200,7 +200,7 @@ from="<node IP>,<node IP>,...",command="/home/<user>/.local/bin/gtd-review plan-
 ```
 
 `restrict` disables ptys, port forwarding and agent forwarding. The launcher accepts only `list-dirs`, `launch`,
-`relay-poll`, `relay-answer` and `relay-close`; anything else exits 2 with `unknown command`. Prompt files, the omp
+`relay-poll`, `relay-answer`, `relay-close` and `file-put`; anything else exits 2 with `unknown command`. Prompt files, the omp
 overlays, the relay files and the assist sessions' working dir live in `~/.local/state/gtd-review` (mode 0700/0600).
 
 The prompt templates are ConfigMap `gtd-review-plan-prompt`, mounted without `subPath` at
@@ -220,3 +220,11 @@ Every assist and plan launch gets a relay: the session runs `gtd-review relay po
 the VM. While any relay is open, the bot polls the VM every 10 s over the same SSH forced command and posts the
 messages in the launch's channel. A Discord reply to a `❓ … asks:` message goes back to the waiting `relay ask`. A
 relay closes on `result` or `done`, or after 24 h with no message.
+
+You can send files to a session: attach them to a reply to a `❓ … asks:` message (text optional), or give the `file`
+option of `/assist` or `/plan`. Each file is at most 25 MB; a reply or command takes at most 10. The bot downloads the
+attachment and sends it over the forced command `file-put`, which stores it in `/tmp/gtd-review-files-*/<name>`: one
+fresh top-level directory per file (0700, file 0600). Nothing in gtd-review deletes these files: clean `/tmp` on the
+agents VM daily, for example with a timer that removes top-level entries older than 24 h. A session that must keep a
+file copies it elsewhere. The session sees the paths in the answer that `relay ask` prints, or in a `Files from Alex`
+block of its prompt; a Retry of a launch whose files were removed fails with `file ... is gone`.

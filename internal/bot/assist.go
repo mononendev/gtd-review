@@ -114,8 +114,14 @@ func (b *Bot) onAssistCommand(ctx context.Context, i *discordgo.Interaction) {
 	if request == "" {
 		request = t.Content
 	}
+	files, err := b.commandFiles(ctx, i)
+	if err != nil {
+		b.log.Error("bot: upload assist files", "task_id", t.ID, "err", err)
+		b.respond(i, "🤖 launch failed: could not send the file: "+truncate(oneLine(err.Error()), maxFailText), nil)
+		return
+	}
 	ins, err := b.st.InsertLaunch(ctx, store.Launch{
-		Kind: store.LaunchKindAssist, Request: request, TodoistTaskID: t.ID, DiscordChannelID: i.ChannelID,
+		Kind: store.LaunchKindAssist, Request: request, TodoistTaskID: t.ID, DiscordChannelID: i.ChannelID, Files: files,
 	})
 	if errors.Is(err, store.ErrAssistRunning) {
 		b.respond(i, "🤖 "+assistRunningText, nil)
