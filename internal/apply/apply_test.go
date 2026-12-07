@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ type fakeTodoist struct {
 	getErr     error
 	failOn     map[string]error // write call name -> error (consumed once)
 	onGet      func()           // called by GetTask
+	onCreate   func()           // called by CreateTask
 	onProjects func() error     // called by ListProjects; its error is returned
 }
 
@@ -179,6 +181,9 @@ func (f *fakeTodoist) DeleteTask(_ context.Context, id string) error {
 	return nil
 }
 func (f *fakeTodoist) CreateTask(_ context.Context, p todoist.CreateParams) (todoist.Task, error) {
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	f.writes = append(f.writes, "create")
 	if err := f.fail("create"); err != nil {
 		return todoist.Task{}, err
@@ -245,12 +250,13 @@ func (v *fakeVault) RewriteNote(p string, edit func(string) (string, error)) err
 }
 
 type env struct {
-	t   *testing.T
-	st  *store.Store
-	td  *fakeTodoist
-	v   *fakeVault
-	rev store.Review
-	app func(mode config.WriteMode) apply.Applier
+	t       *testing.T
+	st      *store.Store
+	td      *fakeTodoist
+	v       *fakeVault
+	rev     store.Review
+	subtask []string // SubtaskProjects
+	app     func(mode config.WriteMode) apply.Applier
 }
 
 var now = time.Date(2026, 11, 30, 23, 30, 0, 0, time.UTC) // 18:30 in New York, still Nov 30 there
@@ -279,7 +285,7 @@ func newEnv(t *testing.T) *env {
 	e.app = func(mode config.WriteMode) apply.Applier {
 		ny, _ := time.LoadLocation("America/New_York")
 		return apply.New(apply.Deps{Store: st, Todoist: td, Vault: v, Mode: mode, ObsidianVaultName: "My Vault",
-			Now: func() time.Time { return now }, Location: ny})
+			Now: func() time.Time { return now }, Location: ny, SubtaskProjects: e.subtask})
 	}
 	return e
 }
@@ -531,11 +537,104 @@ func TestTrashAndDoNow(t *testing.T) {
 	eq(t, "writes", e.td.writes, []string{"delete t1", "close t2"})
 }
 
-func TestProjectActionRefused(t *testing.T) {
+func addBreakout(e *env, actions ...string) store.Proposal {
+	e.t.Helper()
+	return e.add(inbox("t1"), prop("project", func(p *proposer.Proposal) {
+		p.Title = new("Legos on shelves")
+		p.Project = new("Software")
+		p.FirstActions = actions
+	}))
+}
+
+func createdLabels(e *env) [][]string {
+	var out [][]string
+	for _, c := range e.td.created {
+		out = append(out, c.Labels)
+	}
+	return out
+}
+
+func TestProjectFilesParentThenSubtasksInOrder(t *testing.T) {
 	e := newEnv(t)
-	p := e.add(inbox("t1"), prop("project", nil))
+	p := addBreakout(e, "Buy shelves", "Install shelves", "Shelve the Legos")
 	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
-	eq(t, "status", res.Status, apply.StatusRefused)
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "steps", stepNames(res), "move:ok,update:ok,create:ok,create:ok,create:ok")
+	eq(t, "outcome", res.Outcome, "filed")
+	want := []todoist.CreateParams{
+		{Content: "Buy shelves", ParentID: "t1", Labels: []string{"next"}},
+		{Content: "Install shelves", ParentID: "t1"},
+		{Content: "Shelve the Legos", ParentID: "t1"},
+	}
+	if !reflect.DeepEqual(e.td.created, want) {
+		t.Errorf("created = %+v", e.td.created)
+	}
+	eq(t, "parent content", e.td.tasks["t1"].Content, "Legos on shelves")
+	eq(t, "parent project", e.td.tasks["t1"].ProjectID, "pSoft")
+}
+
+func TestProjectFirstSubtaskSkipsNextWhenProjectHasOne(t *testing.T) {
+	cases := map[string]struct {
+		holderLabels []string
+		firstLabels  []string
+	}{
+		"next holder":        {[]string{"next"}, nil},
+		"waiting_for holder": {[]string{"next", "waiting_for"}, []string{"next"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.td.tasks["h1"] = todoist.Task{ID: "h1", Content: "holder", ProjectID: "pSoft", Labels: c.holderLabels}
+			p := addBreakout(e, "Buy shelves", "Install shelves")
+			res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+			eq(t, "status", res.Status, apply.StatusApplied)
+			eq(t, "labels", createdLabels(e), [][]string{c.firstLabels, nil})
+		})
+	}
+}
+
+func TestProjectInSubtaskProjectNeverSetsNext(t *testing.T) {
+	e := newEnv(t)
+	e.subtask = []string{"Software"}
+	p := addBreakout(e, "Buy shelves", "Install shelves")
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusApplied)
+	eq(t, "labels", createdLabels(e), [][]string{nil, nil})
+}
+
+func TestProjectSubtaskFailureRetryCreatesOnlyMissing(t *testing.T) {
+	e := newEnv(t)
+	p := addBreakout(e, "Buy shelves", "Install shelves")
+	calls := 0
+	e.td.onCreate = func() {
+		calls++
+		if calls == 2 {
+			e.td.failOn["create"] = errors.New("HTTP 503")
+		}
+	}
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "status", res.Status, apply.StatusFailed)
+	eq(t, "steps", stepNames(res), "move:ok,update:ok,create:ok,create:failed")
+	eq(t, "created", len(e.td.created), 1)
+
+	e.td.onCreate = nil
+	res = e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "retry status", res.Status, apply.StatusApplied)
+	eq(t, "retry steps", stepNames(res), "update:ok,create:ok,create:ok")
+	var contents []string
+	for _, c := range e.td.created {
+		contents = append(contents, c.Content)
+	}
+	eq(t, "created contents", contents, []string{"Buy shelves", "Install shelves"})
+}
+
+func TestProjectDryRunCreatesNothing(t *testing.T) {
+	e := newEnv(t)
+	p := addBreakout(e, "Buy shelves", "Install shelves")
+	res := e.apply(config.WriteDryRun, apply.Request{ProposalID: p.ID, Kind: apply.KindApply})
+	eq(t, "steps", stepNames(res), "move:dry_run,update:dry_run,create:dry_run,create:dry_run")
+	eq(t, "created", len(e.td.created), 0)
+	eq(t, "writes", len(e.td.writes), 0)
 }
 
 func TestKeepTodayAndReschedule(t *testing.T) {

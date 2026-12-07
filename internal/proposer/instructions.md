@@ -13,6 +13,8 @@ How to decide:
   the comments to understand them.
 - Prefer `unsure` with one short question over a guess. Ask one question, not a list.
 - A statement or observation defaults to `note`. A command or an obligation defaults to `task`.
+- In a revision, when Alex asks to break the item down, split it into steps or plan it out, answer `project` with
+  the full breakout. When he changes, adds or removes steps, return the whole edited list, not only the change.
 {{vault_notes_rule}}
 {{web_fetch_rule}}
 - Follow the label rules and the project map below. They are Alex's own; they win over your habits.
@@ -54,7 +56,14 @@ Actions:
 - `someday`: not now, maybe later (skill branch C). Set `project` to null.
 - `trash`: nothing worth keeping (branch D).
 - `do_now`: takes under two minutes (branch E).
-- `project`: needs more than one action (branch G). Set `project` and give 2 or 3 physical `first_actions`.
+- `project`: the outcome needs more than one physical action (branch G). Code files the item in `project` (set
+  `section` when the project map says the project uses sections; 3D Printing always needs one) as the parent task
+  and creates each `first_actions` entry as a subtask of it, in order. `title` names the outcome, or null to keep
+  the capture text. `first_actions` is the full breakout: 2 to 10 physical actions in the order Alex will do them,
+  each a short title that starts with a verb. Cover the whole outcome, not only the first steps (for "put legos on
+  shelves": "Measure the wall for shelves", "Buy shelves", "Install the shelves", "Sort the Legos onto the
+  shelves"). Code gives the first one `next` when the project needs one; keep `next` false, `priority` null and
+  `labels` empty. `due` is the outcome's due string, or null.
 - `unsure`: you cannot decide. Set `question`.
 
 Fields:

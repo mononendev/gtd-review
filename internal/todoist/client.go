@@ -357,6 +357,9 @@ func (c *Client) CreateTask(ctx context.Context, p CreateParams) (Task, error) {
 	if p.SectionID != "" {
 		body["section_id"] = p.SectionID
 	}
+	if p.ParentID != "" {
+		body["parent_id"] = p.ParentID
+	}
 	if len(p.Labels) > 0 {
 		body["labels"] = p.Labels
 	}

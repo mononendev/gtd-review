@@ -228,7 +228,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 		}
 		action = prop.Action
 		switch action {
-		case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote, proposer.ActionTrash, proposer.ActionDoNow:
+		case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote, proposer.ActionTrash, proposer.ActionDoNow, proposer.ActionProject:
 		default:
 			return s.refused(ctx, p, nil, fmt.Sprintf("action %q cannot be applied", action))
 		}
@@ -435,7 +435,7 @@ func (s *service) planToInbox(ctx context.Context, p store.Proposal) (plan, erro
 	}
 	return plan{outcome: store.OutcomeCaptured, steps: []step{s.createStep(todoist.CreateParams{
 		Content: content, Description: desc, ProjectID: inboxID,
-	})}}, nil
+	}, "create")}}, nil
 }
 
 // planCapture builds the single write_note step of a capture. The body is the proposal's body and, when it adds
@@ -477,8 +477,8 @@ func (s *service) planCapture(p store.Proposal, prop proposer.Proposal) (plan, e
 func (s *service) execute(ctx context.Context, p store.Proposal, steps []store.ApplyStep, pl plan, task todoist.Task) (Result, error) {
 	// Steps are re-planned from the live task, so a retry repeats nothing that already took effect (a move is only
 	// planned when the location differs). The writes that are not idempotent carry a detail (a note append: mode
-	// and path; a create: "create"), so a step with the same name and detail that was already recorded ok is not
-	// repeated.
+	// and path; a create: "create", or "subtask N" for a project breakout), so a step with the same name and detail
+	// that was already recorded ok is not repeated.
 	done := map[[2]string]bool{}
 	for _, st := range steps {
 		if st.Status == store.StepOK && st.Detail != "" {
@@ -579,13 +579,14 @@ func (s *service) closeStep() step {
 }
 
 // createStep creates a task. It returns no task, so the steps after it still see the task they started from. Its
-// detail makes a retry skip it once it succeeded (a second create would duplicate the task).
-func (s *service) createStep(params todoist.CreateParams) step {
+// detail makes a retry skip it once it succeeded (a second create would duplicate the task); each create of one
+// apply needs its own detail.
+func (s *service) createStep(params todoist.CreateParams, detail string) step {
 	return step{
-		name: StepCreate, detail: "create",
+		name: StepCreate, detail: detail,
 		request: map[string]any{
 			"content": params.Content, "description": params.Description, "project_id": params.ProjectID,
-			"section_id": params.SectionID, "labels": params.Labels,
+			"section_id": params.SectionID, "parent_id": params.ParentID, "labels": params.Labels,
 		},
 		run: func(ctx context.Context, _ todoist.Task) (*todoist.Task, error) {
 			_, err := s.Todoist.CreateTask(ctx, params)
@@ -705,11 +706,13 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 		}
 		targetID, targetName = pr.ID, *prop.Project
 	}
+	// The live name of the target project, as liveHolders and SubtaskProjects expect it.
+	liveTargetName := projectName(projects, targetID)
 	if problem := proposer.CheckRules(prop, proposer.RuleState{}); problem != "" {
 		return refuse(problem), nil
 	}
 	if prop.Next {
-		holders, err := s.liveHolders(ctx, targetID, projectName(projects, targetID), task.ID)
+		holders, err := s.liveHolders(ctx, targetID, liveTargetName, task.ID)
 		if err != nil {
 			return plan{}, err
 		}
@@ -822,7 +825,38 @@ func (s *service) planTask(ctx context.Context, p store.Proposal, prop proposer.
 		reqLog["description"] = d
 	}
 	pl.steps = append(pl.steps, s.updateStep(params, reqLog))
+	if prop.Action == proposer.ActionProject {
+		subtasks, err := s.subtaskSteps(ctx, prop, task, targetID, liveTargetName)
+		if err != nil {
+			return plan{}, err
+		}
+		pl.steps = append(pl.steps, subtasks...)
+	}
 	return pl, nil
+}
+
+// subtaskSteps creates the breakout of a project proposal as subtasks of the filed task, in order. The first one
+// gets next when the project takes a next holder and has none. targetName is the project name as projectName
+// returns it.
+func (s *service) subtaskSteps(ctx context.Context, prop proposer.Proposal, task todoist.Task, targetID, targetName string) ([]step, error) {
+	firstNext := false
+	// Subtasks of a subtask project never hold next.
+	if !slices.Contains(s.SubtaskProjects, targetName) {
+		holders, err := s.liveHolders(ctx, targetID, targetName, task.ID)
+		if err != nil {
+			return nil, err
+		}
+		firstNext = proposer.CheckNext(targetName, false, holders) == ""
+	}
+	steps := make([]step, 0, len(prop.FirstActions))
+	for i, a := range prop.FirstActions {
+		params := todoist.CreateParams{Content: strings.TrimSpace(a), ParentID: task.ID}
+		if i == 0 && firstNext {
+			params.Labels = []string{proposer.LabelNext}
+		}
+		steps = append(steps, s.createStep(params, fmt.Sprintf("subtask %d", i+1)))
+	}
+	return steps, nil
 }
 
 // obsidianEscape percent-encodes a query value with %20 for spaces, as Obsidian expects.
@@ -989,7 +1023,7 @@ func (s *service) planFollowUp(ctx context.Context, req Request, task todoist.Ta
 	return plan{outcome: store.OutcomeFollowedUp, steps: []step{
 		s.createStep(todoist.CreateParams{
 			Content: strings.TrimSpace(req.Text), Description: desc, ProjectID: task.ProjectID, SectionID: task.SectionID, Labels: labels,
-		}),
+		}, "create"),
 		s.closeStep(),
 	}}, nil
 }

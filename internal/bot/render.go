@@ -78,20 +78,20 @@ func deref(s *string) string {
 }
 
 // oneTap reports whether the row gets a one-tap apply button: a proposal that passed validation and the bot-side
-// rules, whose action is not unsure or project.
+// rules, whose action is not unsure.
 func oneTap(p store.Proposal, prop *proposer.Proposal) bool {
 	if prop == nil || p.Problem != "" {
 		return false
 	}
 	switch prop.Action {
-	case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote, proposer.ActionTrash, proposer.ActionDoNow:
+	case proposer.ActionTask, proposer.ActionSomeday, proposer.ActionNote, proposer.ActionTrash, proposer.ActionDoNow, proposer.ActionProject:
 		return true
 	}
 	return false
 }
 
-// eligibleForApplyAll: an Inbox row with a task, note or someday, no problem, still proposed. trash and do_now always
-// need their own tap, and so does every row of the weekly phases.
+// eligibleForApplyAll: an Inbox row with a task, note or someday, no problem, still proposed. trash, do_now and
+// project always need their own tap, and so does every row of the weekly phases.
 func eligibleForApplyAll(p store.Proposal, prop *proposer.Proposal) bool {
 	if p.Kind != store.ProposalInbox || p.Status != store.StatusProposed || !oneTap(p, prop) {
 		return false
@@ -202,8 +202,8 @@ func (b *Bot) inboxText(p store.Proposal) string {
 		}
 		fmt.Fprintf(&sb, "\n%s", proposalLine(*prop))
 		if prop.Action == proposer.ActionProject {
-			for _, a := range prop.FirstActions {
-				fmt.Fprintf(&sb, "\n• %s", truncate(oneLine(a), maxFieldText))
+			for i, a := range prop.FirstActions {
+				fmt.Fprintf(&sb, "\n%d. %s", i+1, truncate(oneLine(a), maxFieldText))
 			}
 		}
 	}

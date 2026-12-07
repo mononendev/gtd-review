@@ -121,6 +121,7 @@ type CreateParams struct {
 	Description string
 	ProjectID   string
 	SectionID   string
+	ParentID    string
 	Labels      []string
 }
 

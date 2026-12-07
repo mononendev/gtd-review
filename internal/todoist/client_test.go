@@ -497,11 +497,11 @@ func TestCreateTaskSendsAllFields(t *testing.T) {
 		body = string(b)
 		fmt.Fprint(w, `{"id":"n1"}`)
 	})
-	_, err := c.CreateTask(context.Background(), CreateParams{Content: "c", Description: "d", ProjectID: "p", SectionID: "s", Labels: []string{"a", "b"}})
+	_, err := c.CreateTask(context.Background(), CreateParams{Content: "c", Description: "d", ProjectID: "p", SectionID: "s", ParentID: "t9", Labels: []string{"a", "b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"content":"c","description":"d","labels":["a","b"],"project_id":"p","section_id":"s"}`; body != want {
+	if want := `{"content":"c","description":"d","labels":["a","b"],"parent_id":"t9","project_id":"p","section_id":"s"}`; body != want {
 		t.Errorf("body = %s", body)
 	}
 }

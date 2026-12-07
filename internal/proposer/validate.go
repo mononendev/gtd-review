@@ -75,6 +75,12 @@ const MaxReply = 1000
 // MaxTitle is the longest task title Validate accepts, in runes.
 const MaxTitle = 500
 
+// MinFirstActions and MaxFirstActions bound the breakout of a project proposal.
+const (
+	MinFirstActions = 2
+	MaxFirstActions = 10
+)
+
 func blank(s *string) bool { return s == nil || strings.TrimSpace(*s) == "" }
 
 // Validate checks a proposal against the contract and live data. It rejects and never repairs: the error text is
@@ -168,15 +174,22 @@ func Validate(p Proposal, vc ValidationContext) error {
 		if p.Project == nil {
 			return fmt.Errorf("project needs a project")
 		}
-		n := 0
-		for _, a := range p.FirstActions {
+		if *p.Project == SomedayProject {
+			return fmt.Errorf("project cannot go to %s; use action=someday", SomedayProject)
+		}
+		if *p.Project == PrintProject && blank(p.Section) {
+			return fmt.Errorf("%s needs a section", PrintProject)
+		}
+		for i, a := range p.FirstActions {
 			if strings.TrimSpace(a) == "" {
 				return fmt.Errorf("first_actions has an empty entry")
 			}
-			n++
+			if utf8.RuneCountInString(a) > MaxTitle {
+				return fmt.Errorf("first_actions entry %d is longer than %d characters", i+1, MaxTitle)
+			}
 		}
-		if n < 2 || n > 3 {
-			return fmt.Errorf("project needs 2-3 first_actions, got %d", n)
+		if n := len(p.FirstActions); n < MinFirstActions || n > MaxFirstActions {
+			return fmt.Errorf("project needs %d-%d first_actions, got %d", MinFirstActions, MaxFirstActions, n)
 		}
 	case ActionUnsure:
 		if blank(p.Question) {

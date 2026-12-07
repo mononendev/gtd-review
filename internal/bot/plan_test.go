@@ -111,7 +111,7 @@ func TestPlanButtonOnlyForTaskAndProjectWhenDirsExist(t *testing.T) {
 	ps := e.proposals(r.ID)
 	want := [][]string{
 		{"✅ Apply", "✏️ Discuss", "🧭 Plan in omp", "💤 Someday", "🗑 Trash"},
-		{"✏️ Discuss", "🧭 Plan in omp", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✏️ Discuss", "🧭 Plan in omp", "💤 Someday", "🗑 Trash"},
 		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
 	}

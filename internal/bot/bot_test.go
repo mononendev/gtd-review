@@ -114,7 +114,7 @@ func TestStartReviewLayout(t *testing.T) {
 	want := [][]string{
 		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 		{"✅ Done it", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
@@ -131,7 +131,7 @@ func TestStartReviewLayout(t *testing.T) {
 	contains(t, e.dc.msg(ps[0].DiscordMessageID).Content, "**call dentist**  ·  added 2026-11-20",
 		`→ Task · "Call dentist" · Software · @home · p3`, "_because_")
 	contains(t, e.dc.msg(ps[1].DiscordMessageID).Content, "❓ Which dentist?")
-	contains(t, e.dc.msg(ps[2].DiscordMessageID).Content, "• draft outline", "• ask Sam")
+	contains(t, e.dc.msg(ps[2].DiscordMessageID).Content, "1. draft outline", "2. ask Sam")
 	contains(t, e.dc.msg(ps[5].DiscordMessageID).Content, "❓ project Software already has next: X")
 	contains(t, e.dc.msg(ps[6].DiscordMessageID).Content, "→ Note · create 10-Resources/Dev/x.md")
 
@@ -419,6 +419,13 @@ func TestApplyAllConfidentContinuesAfterFailure(t *testing.T) {
 	e.addItem("t5", "e", prop(proposer.ActionDoNow), "")   // do_now: single tap only
 	e.addItem("t6", "f", prop(proposer.ActionUnsure), "")  // unsure
 	e.addItem("t7", "g", taskProp("G"), "")                // eligible
+	// project: single tap only
+	e.addItem("t8", "h", func() proposer.Proposal {
+		p := prop(proposer.ActionProject)
+		p.Project = new("Software")
+		p.FirstActions = []string{"buy shelves", "install shelves"}
+		return p
+	}(), "")
 	r := e.start()
 	ps := e.proposals(r.ID)
 	e.ap.results[ps[0].ID] = apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "move", Status: "failed", Error: "HTTP 503"}}}

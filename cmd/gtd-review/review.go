@@ -86,8 +86,6 @@ func runReview(ctx context.Context, r *review.Runner, out io.Writer) error {
 			fmt.Fprintf(out, "  result: ❓ %s\n", problem)
 		case p.Action == proposer.ActionUnsure:
 			fmt.Fprintf(out, "  result: ❓ question: %s\n", deref(p.Question))
-		case p.Action == proposer.ActionProject:
-			fmt.Fprintf(out, "  result: ok (no one-tap apply)\n")
 		default:
 			fmt.Fprintf(out, "  result: ok\n")
 		}
