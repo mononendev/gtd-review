@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -48,6 +49,7 @@ const (
 	verbPlanDir      = "plandir"
 	verbPlanLaunch   = "planlaunch"
 	verbPlanRetry    = "planretry"
+	verbAssist       = "assist"
 	verbClose        = "close"
 )
 
@@ -121,10 +123,13 @@ const (
 	cmdBrainDump    = "brain-dump"
 	cmdPlan         = "plan"
 	cmdNote         = "note"
+	cmdAssist       = "assist"
 
-	optPrompt = "prompt"
-	optDir    = "dir"
-	optText   = "text"
+	optPrompt  = "prompt"
+	optDir     = "dir"
+	optText    = "text"
+	optTask    = "task"
+	optRequest = "request"
 )
 
 // commands returns the slash commands. In DM mode they are global commands that work in the DM with the bot, for a
@@ -157,6 +162,10 @@ func (b *Bot) baseCommands() []*discordgo.ApplicationCommand {
 				{Type: discordgo.ApplicationCommandOptionString, Name: optDir, Description: "Project directory", Required: true, Autocomplete: true},
 			},
 		},
+		{Name: cmdAssist, Description: "Start an omp assist session for a Todoist task", Options: []*discordgo.ApplicationCommandOption{
+			{Type: discordgo.ApplicationCommandOptionString, Name: optTask, Description: "Task (type to search)", Required: true, Autocomplete: true},
+			{Type: discordgo.ApplicationCommandOptionString, Name: optRequest, Description: "What the agent should do (default: the task)", MaxLength: 1000},
+		}},
 	}
 }
 
@@ -181,6 +190,17 @@ func discordCode(err error) (int, bool) {
 func deletedInDiscord(err error) bool {
 	code, ok := discordCode(err)
 	return ok && (code == discordgo.ErrCodeUnknownChannel || code == discordgo.ErrCodeUnknownMessage)
+}
+
+// refusedByDiscord reports a request error that a resend will not fix: a 4xx answer other than 401 (the bot's token,
+// which breaks every request) and 429 (rate limit), for example missing permissions or an invalid form body.
+func refusedByDiscord(err error) bool {
+	var rerr *discordgo.RESTError
+	if !errors.As(err, &rerr) || rerr.Response == nil {
+		return false
+	}
+	s := rerr.Response.StatusCode
+	return s >= 400 && s < 500 && s != http.StatusUnauthorized && s != http.StatusTooManyRequests
 }
 
 // cannotDM reports Discord's "cannot send messages to this user" (50007) and "missing access" (50001) errors.

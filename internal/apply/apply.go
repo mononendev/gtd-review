@@ -217,11 +217,28 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 	if noTask[p.Kind] {
 		return s.runNoTask(ctx, p, req)
 	}
+	if p.Kind == store.ProposalAssistResult {
+		switch req.Kind {
+		case KindApply: // the task path below: fetch, guard, planAssist
+		case KindTrash:
+			// Discarding a result must not run the trash action, which deletes the task.
+			steps, err := s.Store.ApplySteps(ctx, p.ID)
+			if err != nil {
+				return Result{}, err
+			}
+			return s.execute(ctx, p, steps, plan{outcome: store.OutcomeDiscarded}, todoist.Task{})
+		default:
+			return s.refused(ctx, p, nil, fmt.Sprintf("%q does not apply to an assist result", req.Kind))
+		}
+	}
 	// What to do, decided from the request and the stored proposal; no reads yet.
 	var prop proposer.Proposal
 	action := ""
 	switch req.Kind {
 	case KindApply:
+		if p.Kind == store.ProposalAssistResult {
+			break
+		}
 		var problem string
 		if prop, problem = storedProposal(p); problem != "" {
 			return s.refused(ctx, p, nil, problem)
@@ -533,6 +550,9 @@ func (s *service) execute(ctx context.Context, p store.Proposal, steps []store.A
 
 // plan builds the steps. A non-nil error is a failed read.
 func (s *service) plan(ctx context.Context, p store.Proposal, req Request, prop proposer.Proposal, action string, task todoist.Task) (plan, error) {
+	if p.Kind == store.ProposalAssistResult {
+		return s.planAssist(ctx, p, task)
+	}
 	switch req.Kind {
 	case KindKeepToday:
 		loc := s.Location

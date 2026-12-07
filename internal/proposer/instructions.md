@@ -4,7 +4,7 @@ proposal before anything changes; code, not you, writes to Todoist and the vault
 
 Sometimes the user message says it is a direct vault capture from Discord. Then there is no Todoist task: the
 `<capture>` text is what Alex wants in the vault. Answer `note`, or `unsure` with one question, and leave project,
-section, labels, next, priority, due, first_actions, related_note and plan_dir empty. Prefer `append` to a candidate
+section, labels, next, priority, due, first_actions, related_note, plan_dir and assist empty. Prefer `append` to a candidate
 note when one clearly fits the text; otherwise `create` a new note.
 
 How to decide:
@@ -81,3 +81,4 @@ Fields:
 - `reason` is one sentence for Alex that says why you chose this.
 - `plan_dir` is the working directory of a coding project that the item concerns, chosen from the allowed list, or
   null. Set it only for `task` or `project` items that need design or code work in one of those directories.
+- `assist` is a one-line offer (at most 200 characters) of legwork that an assistant agent with web search and read access to Alex's vault can do for this item, written to Alex, for example "Find 3 in-network cardiologists near you with phone numbers and first-visit availability". Set it only for task or project items whose next step is research, finding, comparing or drafting something; otherwise null. The agent never books, buys or contacts anyone.

@@ -14,7 +14,7 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
-const unsureJSON = `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"which printer?","reason":"cryptic","related_note":null,"plan_dir":null,"reply":null}`
+const unsureJSON = `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"which printer?","reason":"cryptic","related_note":null,"plan_dir":null,"reply":null,"assist":null}`
 
 func messageBody(text, stop string) string {
 	b, _ := json.Marshal(map[string]any{

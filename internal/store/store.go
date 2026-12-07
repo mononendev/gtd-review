@@ -20,6 +20,8 @@ import (
 var (
 	// ErrReviewOpen is returned by StartReview when another review has no ended_at.
 	ErrReviewOpen = errors.New("a review is already open")
+	// ErrAssistRunning is returned when an open assist launch exists for the same Todoist task.
+	ErrAssistRunning = errors.New("store: an assist session for this task is already running")
 	// ErrNotFound is returned when a row does not exist or is not in a state the call may change.
 	ErrNotFound = errors.New("not found")
 )
@@ -47,6 +49,8 @@ const (
 	ProposalOrphanNote      = "orphan_note" // weekly vault links: a note with no inbound link (JSON vault.Orphan)
 	// ProposalCapture is a vault capture sent to the bot: no review (ReviewID 0, stored NULL) and no Todoist task.
 	ProposalCapture = "capture"
+	// ProposalAssistResult is the result of an omp assist session: no review (ReviewID 0, stored NULL); JSON assist.Result.
+	ProposalAssistResult = "assist_result"
 
 	// OutcomeDiscarded is the outcome of a capture that Alex dropped with the trash button.
 	OutcomeDiscarded = "discarded"
@@ -60,6 +64,17 @@ const (
 	OutcomeSkipped    = "skipped"
 	OutcomeLinked     = "linked"
 	OutcomeUnlinked   = "unlinked"
+	OutcomeAssisted   = "assisted"
+
+	// Launch kinds: an omp plan session (a project dir, plan mode) or an assist session (legwork for one task).
+	LaunchKindPlan   = "plan"
+	LaunchKindAssist = "assist"
+
+	// Relay message kinds, as the agents-VM relay sends them.
+	RelayPost   = "post"
+	RelayAsk    = "ask"
+	RelayResult = "result"
+	RelayDone   = "done"
 
 	EndDone       = "done"
 	EndSuperseded = "superseded"
@@ -185,7 +200,8 @@ type Turn struct {
 	At         time.Time
 }
 
-// Launch is one plan-session launch. ProposalID and ReviewID are nil for a /plan launch with no item.
+// Launch is one omp session launch (plan or assist). ProposalID and ReviewID are nil for a launch with no item.
+// RelayOpen is true while the session's relay is polled; RelaySeenAt is the last relay activity.
 type Launch struct {
 	ID               int64
 	ProposalID       *int64
@@ -199,6 +215,11 @@ type Launch struct {
 	DiscordMessageID string
 	CreatedAt        time.Time
 	LaunchedAt       *time.Time
+	Kind             string
+	TodoistTaskID    string
+	DiscordChannelID string
+	RelayOpen        bool
+	RelaySeenAt      *time.Time
 }
 
 // ---- reviews ----
@@ -463,7 +484,9 @@ func (s *Store) DropProposal(ctx context.Context, id int64) error {
 }
 
 // FailInterrupted ends the work a restart cut off: applies still applying become failed (Retry works), launches
-// still launching become failed with a note to check Tern first. It returns how many of each.
+// still launching become failed with a note to check Tern first. A pending assist launch is claimed right after its
+// insert, so one that is still pending was cut off too; it becomes failed, or it would block the task's next assist.
+// It returns how many of each.
 func (s *Store) FailInterrupted(ctx context.Context) (applies, launches int64, err error) {
 	ctx, cancel := detach(ctx)
 	defer cancel()
@@ -473,7 +496,8 @@ func (s *Store) FailInterrupted(ctx context.Context) (applies, launches int64, e
 	}
 	applies = tag.RowsAffected()
 	tag, err = s.pool.Exec(ctx, `update plan_launches set status = 'failed',
-		error = 'interrupted by a restart; check Tern before launching again' where status = 'launching'`)
+		error = 'interrupted by a restart; check Tern before launching again'
+		where status = 'launching' or (status = 'pending' and kind = 'assist')`)
 	if err != nil {
 		return applies, 0, err
 	}
@@ -685,22 +709,40 @@ func (s *Store) Turns(ctx context.Context, proposalID int64) ([]Turn, error) {
 // ---- plan launches ----
 
 const launchCols = `id, proposal_id, review_id, request, coalesce(dir,''), status, coalesce(error,''),
-	coalesce(tern_session,''), coalesce(tern_tab_number,0), coalesce(discord_message_id,''), created_at, launched_at`
+	coalesce(tern_session,''), coalesce(tern_tab_number,0), coalesce(discord_message_id,''), created_at, launched_at,
+	kind, coalesce(todoist_task_id,''), coalesce(discord_channel_id,''), relay_open, relay_seen_at`
 
 func scanLaunch(row pgx.Row) (Launch, error) {
 	var l Launch
 	err := row.Scan(&l.ID, &l.ProposalID, &l.ReviewID, &l.Request, &l.Dir, &l.Status, &l.Error,
-		&l.TernSession, &l.TernTabNumber, &l.DiscordMessageID, &l.CreatedAt, &l.LaunchedAt)
+		&l.TernSession, &l.TernTabNumber, &l.DiscordMessageID, &l.CreatedAt, &l.LaunchedAt,
+		&l.Kind, &l.TodoistTaskID, &l.DiscordChannelID, &l.RelayOpen, &l.RelaySeenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return l, ErrNotFound
 	}
 	return l, err
 }
 
-// InsertLaunch inserts a pending launch from l.ProposalID, l.ReviewID, l.Request, l.Dir.
+// mapAssistRunning maps the one-open-assist unique violation to ErrAssistRunning.
+func mapAssistRunning(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "plan_launches_one_open_assist" {
+		return ErrAssistRunning
+	}
+	return err
+}
+
+// InsertLaunch inserts a pending launch from l.Kind (empty is plan), l.ProposalID, l.ReviewID, l.Request, l.Dir,
+// l.TodoistTaskID and l.DiscordChannelID. It returns ErrAssistRunning when an assist launch for the task is open.
 func (s *Store) InsertLaunch(ctx context.Context, l Launch) (Launch, error) {
-	return scanLaunch(s.pool.QueryRow(ctx, `insert into plan_launches (proposal_id, review_id, request, dir)
-		values ($1,$2,$3,$4) returning `+launchCols, l.ProposalID, l.ReviewID, l.Request, nullText(l.Dir)))
+	if l.Kind == "" {
+		l.Kind = LaunchKindPlan
+	}
+	out, err := scanLaunch(s.pool.QueryRow(ctx, `insert into plan_launches
+		(proposal_id, review_id, request, dir, kind, todoist_task_id, discord_channel_id)
+		values ($1,$2,$3,$4,$5,$6,$7) returning `+launchCols,
+		l.ProposalID, l.ReviewID, l.Request, nullText(l.Dir), l.Kind, nullText(l.TodoistTaskID), nullText(l.DiscordChannelID)))
+	return out, mapAssistRunning(err)
 }
 
 // GetLaunch returns one launch or ErrNotFound.
@@ -709,12 +751,21 @@ func (s *Store) GetLaunch(ctx context.Context, id int64) (Launch, error) {
 }
 
 // ClaimLaunch moves a pending or failed launch to launching. ok is false for a duplicate tap.
+// It returns ErrAssistRunning when retrying a failed assist launch collides with another open one.
 func (s *Store) ClaimLaunch(ctx context.Context, id int64) (Launch, bool, error) {
-	return found(scanLaunch(s.pool.QueryRow(ctx, `update plan_launches set status = 'launching', error = null
-		where id = $1 and status in ('pending','failed') returning `+launchCols, id)))
+	l, err := scanLaunch(s.pool.QueryRow(ctx, `update plan_launches set status = 'launching', error = null
+		where id = $1 and status in ('pending','failed') returning `+launchCols, id))
+	if err = mapAssistRunning(err); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Launch{}, false, nil
+		}
+		return Launch{}, false, err
+	}
+	return l, true, nil
 }
 
-// FinishLaunch ends a launching launch with status launched or failed. Empty errMsg / ternSession and tab 0 store NULL.
+// FinishLaunch ends a launching launch with status launched or failed. A launched launch with a Discord channel
+// opens its relay. Empty errMsg / ternSession and tab 0 store NULL.
 func (s *Store) FinishLaunch(ctx context.Context, id int64, status, errMsg, ternSession string, tabNumber int) error {
 	ctx, cancel := detach(ctx)
 	defer cancel()
@@ -723,7 +774,9 @@ func (s *Store) FinishLaunch(ctx context.Context, id int64, status, errMsg, tern
 		tab = tabNumber
 	}
 	return s.execOne(ctx, `update plan_launches set status = $2, error = $3, tern_session = $4, tern_tab_number = $5,
-		launched_at = case when $2 = 'launched' then now() else launched_at end
+		launched_at = case when $2 = 'launched' then now() else launched_at end,
+		relay_open = case when $2 = 'launched' then discord_channel_id is not null else relay_open end,
+		relay_seen_at = case when $2 = 'launched' then now() else relay_seen_at end
 		where id = $1 and status = 'launching'`, id, status, nullText(errMsg), nullText(ternSession), tab)
 }
 
@@ -739,4 +792,114 @@ func (s *Store) SetLaunchMessage(ctx context.Context, id int64, messageID string
 
 func (s *Store) setLaunch(ctx context.Context, id int64, set, cond string, args ...any) error {
 	return s.execOne(ctx, `update plan_launches set `+set+` where id = $1`+cond, append([]any{id}, args...)...)
+}
+
+// ---- relay ----
+
+// OpenRelayCount counts launches whose relay is open.
+func (s *Store) OpenRelayCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `select count(*) from plan_launches where relay_open`).Scan(&n)
+	return n, err
+}
+
+// IdleRelays returns the open relays with no activity since before.
+func (s *Store) IdleRelays(ctx context.Context, before time.Time) ([]Launch, error) {
+	rows, err := s.pool.Query(ctx, `select `+launchCols+` from plan_launches
+		where relay_open and relay_seen_at < $1 order by id`, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Launch
+	for rows.Next() {
+		l, err := scanLaunch(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// CloseRelay closes a launch's relay. ErrNotFound means it is already closed (or the launch does not exist).
+func (s *Store) CloseRelay(ctx context.Context, launchID int64) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.setLaunch(ctx, launchID, `relay_open = false`, ` and relay_open`)
+}
+
+// TouchRelay records relay activity on a launch.
+func (s *Store) TouchRelay(ctx context.Context, launchID int64) error {
+	return s.setLaunch(ctx, launchID, `relay_seen_at = now()`, ``)
+}
+
+// RelayMessage is one message from a session's relay. RelayID is the VM-side message ID. Answer is set on an ask
+// once Alex replied.
+type RelayMessage struct {
+	ID               int64
+	LaunchID         int64
+	RelayID          string
+	Kind             string
+	Body             string
+	DiscordMessageID string
+	ProposalID       *int64
+	Answer           string
+	AnsweredAt       *time.Time
+	CreatedAt        time.Time
+}
+
+const relayCols = `id, launch_id, relay_id, kind, body, coalesce(discord_message_id,''), proposal_id,
+	coalesce(answer,''), answered_at, created_at`
+
+func scanRelayMessage(row pgx.Row) (RelayMessage, error) {
+	var m RelayMessage
+	err := row.Scan(&m.ID, &m.LaunchID, &m.RelayID, &m.Kind, &m.Body, &m.DiscordMessageID, &m.ProposalID,
+		&m.Answer, &m.AnsweredAt, &m.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return m, ErrNotFound
+	}
+	return m, err
+}
+
+// InsertRelayMessage inserts m (LaunchID, RelayID, Kind, Body). When a row with m.RelayID exists, it returns that row
+// with inserted=false.
+func (s *Store) InsertRelayMessage(ctx context.Context, m RelayMessage) (RelayMessage, bool, error) {
+	out, err := scanRelayMessage(s.pool.QueryRow(ctx, `insert into relay_messages (launch_id, relay_id, kind, body)
+		values ($1,$2,$3,$4) on conflict (relay_id) do nothing returning `+relayCols, m.LaunchID, m.RelayID, m.Kind, m.Body))
+	if err == nil {
+		return out, true, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return RelayMessage{}, false, err
+	}
+	out, err = scanRelayMessage(s.pool.QueryRow(ctx, `select `+relayCols+` from relay_messages where relay_id = $1`, m.RelayID))
+	return out, false, err
+}
+
+// SetRelayMessageDiscord stores the Discord message ID a relay message was posted as.
+func (s *Store) SetRelayMessageDiscord(ctx context.Context, id int64, messageID string) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `update relay_messages set discord_message_id = $2 where id = $1`, id, messageID)
+}
+
+// SetRelayMessageProposal links a result message to its assist_result proposal.
+func (s *Store) SetRelayMessageProposal(ctx context.Context, id, proposalID int64) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `update relay_messages set proposal_id = $2 where id = $1`, id, proposalID)
+}
+
+// RelayMessageByDiscord returns the relay message posted as a Discord message, or ErrNotFound.
+func (s *Store) RelayMessageByDiscord(ctx context.Context, messageID string) (RelayMessage, error) {
+	return scanRelayMessage(s.pool.QueryRow(ctx, `select `+relayCols+` from relay_messages where discord_message_id = $1`, messageID))
+}
+
+// AnswerRelayMessage stores Alex's answer to an ask. ErrNotFound means the ask has an answer already.
+func (s *Store) AnswerRelayMessage(ctx context.Context, id int64, answer string) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `update relay_messages set answer = $2, answered_at = now()
+		where id = $1 and answered_at is null`, id, answer)
 }

@@ -36,7 +36,7 @@ func TestDMSetupOpensDMAndRegistersGlobalDMCommands(t *testing.T) {
 	if e.dc.appID != "app-1/" {
 		t.Fatalf("commands registered for %q, want the global scope", e.dc.appID)
 	}
-	if len(e.dc.cmds) != 6 {
+	if len(e.dc.cmds) != 7 {
 		t.Fatalf("commands = %+v", e.dc.cmds)
 	}
 	for _, c := range e.dc.cmds {

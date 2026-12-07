@@ -35,11 +35,15 @@ func (b *Bot) HandleInteraction(e *discordgo.InteractionCreate) {
 	}
 	switch i.Type {
 	case discordgo.InteractionApplicationCommandAutocomplete:
+		if i.ApplicationCommandData().Name == cmdAssist {
+			b.onAssistAutocomplete(i)
+			break
+		}
 		b.onAutocomplete(i) // must answer inside the 3 seconds; it reads the cached directories
 	case discordgo.InteractionApplicationCommand:
 		name := i.ApplicationCommandData().Name
 		var flags discordgo.MessageFlags = discordgo.MessageFlagsEphemeral
-		if name == cmdPlan || name == cmdNote {
+		if name == cmdPlan || name == cmdNote || name == cmdAssist {
 			flags = 0 // the plan launch and the capture are shown in the channel
 		}
 		if !b.ack(i, discordgo.InteractionResponseDeferredChannelMessageWithSource, flags) {
@@ -124,6 +128,8 @@ func (b *Bot) onCommand(ctx context.Context, i *discordgo.Interaction, name stri
 		b.onPlanCommand(ctx, i)
 	case cmdNote:
 		b.onNoteCommand(ctx, i)
+	case cmdAssist:
+		b.onAssistCommand(ctx, i)
 	default:
 		b.log.Warn("bot: unknown command", "name", name)
 		b.followup(i, "Unknown command.")
@@ -214,7 +220,15 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 	var p store.Proposal
 	routed := false
 	if m.MessageReference != nil && m.MessageReference.MessageID != "" {
-		var err error
+		rm, err := b.st.RelayMessageByDiscord(ctx, m.MessageReference.MessageID)
+		switch {
+		case err == nil:
+			b.answerRelay(ctx, m, rm)
+			return
+		case !errors.Is(err, store.ErrNotFound):
+			b.log.Error("bot: look up relay message", "err", err)
+			return
+		}
 		p, err = b.st.ProposalByMessage(ctx, m.MessageReference.MessageID)
 		switch {
 		case err == nil:

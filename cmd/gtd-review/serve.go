@@ -63,6 +63,9 @@ func serveCmd() *cobra.Command {
 			if _, err := plansession.LoadTemplate(cfg.PlanPromptPath); err != nil {
 				return err
 			}
+			if _, err := plansession.LoadTemplate(cfg.AssistPromptPath); err != nil {
+				return err
+			}
 			runner := review.New(todo, v, newProposer(cfg), review.Options{Location: loc, SubtaskProjects: cfg.SubtaskProjects})
 			applier := apply.New(apply.Deps{
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
@@ -81,7 +84,7 @@ func serveCmd() *cobra.Command {
 					UserID: cfg.DiscordUserID, ChannelID: cfg.DiscordChannelID, DM: cfg.DiscordMode == config.DiscordDM, Location: loc,
 					MentionUser:    cfg.WriteMode == config.WriteLive,
 					Planner:        planner,
-					PlanPromptPath: cfg.PlanPromptPath, TernWebURL: cfg.TernWebURL,
+					PlanPromptPath: cfg.PlanPromptPath, AssistPromptPath: cfg.AssistPromptPath, TernWebURL: cfg.TernWebURL,
 					Projects: bot.ProjectRules{
 						CoverageExcluded: cfg.CoverageExcludedProjects, SweepExcludedPrefixes: cfg.SweepExcludedPrefixes,
 						SubtaskProjects: cfg.SubtaskProjects, OverviewProjects: cfg.OverviewProjects, OverviewDir: cfg.OverviewDir,

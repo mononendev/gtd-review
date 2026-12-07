@@ -721,12 +721,16 @@ func TestFailInterrupted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stuckAssist, err := s.InsertLaunch(ctx, store.Launch{Kind: store.LaunchKindAssist, Request: "z", TodoistTaskID: "t1"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, ok, _ := s.ClaimLaunch(ctx, launching.ID); !ok {
 		t.Fatal("claim launch")
 	}
 	applies, launches, err := s.FailInterrupted(ctx)
-	if err != nil || applies != 1 || launches != 1 {
-		t.Fatalf("FailInterrupted = %d, %d, %v; want 1, 1, nil", applies, launches, err)
+	if err != nil || applies != 1 || launches != 2 {
+		t.Fatalf("FailInterrupted = %d, %d, %v; want 1, 2, nil", applies, launches, err)
 	}
 	if got, _ := s.GetProposal(ctx, applying.ID); got.Status != store.StatusFailed {
 		t.Errorf("applying row = %q, want failed", got.Status)
@@ -741,8 +745,14 @@ func TestFailInterrupted(t *testing.T) {
 	if got, _ := s.GetLaunch(ctx, pending.ID); got.Status != store.LaunchPending {
 		t.Errorf("pending launch = %q", got.Status)
 	}
+	if got, _ := s.GetLaunch(ctx, stuckAssist.ID); got.Status != store.LaunchFailed {
+		t.Errorf("pending assist launch = %q, want failed", got.Status)
+	}
 	if a, l, err := s.FailInterrupted(ctx); err != nil || a != 0 || l != 0 {
 		t.Errorf("second call = %d, %d, %v; want 0, 0, nil", a, l, err)
+	}
+	if _, err := s.InsertLaunch(ctx, store.Launch{Kind: store.LaunchKindAssist, Request: "z", TodoistTaskID: "t1"}); err != nil {
+		t.Errorf("assist launch after the restart: %v", err)
 	}
 }
 
@@ -1002,5 +1012,149 @@ func TestClaimAndCloseNotFoundAreNotErrors(t *testing.T) {
 	}
 	if _, ok, err := s.OpenReview(ctx); err != nil || ok {
 		t.Errorf("OpenReview = ok %v err %v", ok, err)
+	}
+}
+
+func TestRelayMessageDuplicate(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	l, err := s.InsertLaunch(ctx, store.Launch{Request: "x", Dir: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := store.RelayMessage{LaunchID: l.ID, RelayID: "0000000000000000001-0000000a", Kind: store.RelayPost, Body: "first"}
+	a, ins, err := s.InsertRelayMessage(ctx, m)
+	if err != nil || !ins {
+		t.Fatalf("first insert = %+v ins=%v err=%v", a, ins, err)
+	}
+	m.Body = "second"
+	b, ins, err := s.InsertRelayMessage(ctx, m)
+	if err != nil || ins || b.ID != a.ID || b.Body != "first" {
+		t.Fatalf("duplicate insert = %+v ins=%v err=%v", b, ins, err)
+	}
+	if err := s.SetRelayMessageDiscord(ctx, a.ID, "dm1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RelayMessageByDiscord(ctx, "dm1")
+	if err != nil || got.ID != a.ID {
+		t.Fatalf("by discord = %+v err=%v", got, err)
+	}
+	if _, err := s.RelayMessageByDiscord(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("unknown discord id err = %v", err)
+	}
+	if err := s.AnswerRelayMessage(ctx, a.ID, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AnswerRelayMessage(ctx, a.ID, "again"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("second answer err = %v", err)
+	}
+	got, _ = s.RelayMessageByDiscord(ctx, "dm1")
+	if got.Answer != "yes" || got.AnsweredAt == nil {
+		t.Fatalf("answered = %+v", got)
+	}
+}
+
+func TestAssistRunningUnique(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	al := store.Launch{Kind: store.LaunchKindAssist, Request: "find", TodoistTaskID: "t1", DiscordChannelID: "c1"}
+	first, err := s.InsertLaunch(ctx, al)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertLaunch(ctx, al); !errors.Is(err, store.ErrAssistRunning) {
+		t.Fatalf("second assist err = %v, want ErrAssistRunning", err)
+	}
+	other := al
+	other.TodoistTaskID = "t2"
+	if _, err := s.InsertLaunch(ctx, other); err != nil {
+		t.Fatalf("other task: %v", err)
+	}
+	if _, ok, err := s.ClaimLaunch(ctx, first.ID); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if err := s.FinishLaunch(ctx, first.ID, "launched", "", "s", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertLaunch(ctx, al); !errors.Is(err, store.ErrAssistRunning) {
+		t.Fatalf("assist with open relay err = %v, want ErrAssistRunning", err)
+	}
+	if err := s.CloseRelay(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseRelay(ctx, first.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("second close err = %v", err)
+	}
+	if _, err := s.InsertLaunch(ctx, al); err != nil {
+		t.Fatalf("insert after close: %v", err)
+	}
+}
+
+func TestFinishLaunchOpensRelay(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	for _, ch := range []string{"", "c1"} {
+		l, err := s.InsertLaunch(ctx, store.Launch{Request: "x", Dir: "/d", DiscordChannelID: ch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := s.ClaimLaunch(ctx, l.ID); err != nil || !ok {
+			t.Fatalf("claim = %v, %v", ok, err)
+		}
+		if err := s.FinishLaunch(ctx, l.ID, "launched", "", "s", 1); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.GetLaunch(ctx, l.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RelayOpen != (ch != "") || got.Kind != store.LaunchKindPlan {
+			t.Errorf("channel %q: relay_open=%v kind=%s", ch, got.RelayOpen, got.Kind)
+		}
+	}
+	if n, err := s.OpenRelayCount(ctx); err != nil || n != 1 {
+		t.Fatalf("OpenRelayCount = %d, %v", n, err)
+	}
+}
+
+func TestIdleRelays(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	l, err := s.InsertLaunch(ctx, store.Launch{Request: "x", Dir: "/d", DiscordChannelID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ClaimLaunch(ctx, l.ID); err != nil || !ok {
+		t.Fatalf("claim = %v, %v", ok, err)
+	}
+	if err := s.FinishLaunch(ctx, l.ID, "launched", "", "s", 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.IdleRelays(ctx, time.Now().Add(-time.Hour)); err != nil || len(got) != 0 {
+		t.Fatalf("fresh relay idle = %v, %v", got, err)
+	}
+	got, err := s.IdleRelays(ctx, time.Now().Add(time.Minute))
+	if err != nil || len(got) != 1 || got[0].ID != l.ID {
+		t.Fatalf("old relay = %v, %v", got, err)
+	}
+	if err := s.CloseRelay(ctx, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.IdleRelays(ctx, time.Now().Add(time.Minute)); err != nil || len(got) != 0 {
+		t.Fatalf("closed relay idle = %v, %v", got, err)
+	}
+}
+
+func TestAssistResultNoReview(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p, err := s.InsertProposal(ctx, store.Proposal{Kind: store.ProposalAssistResult, TodoistTaskID: "t1", RawContent: "x",
+		Proposal: json.RawMessage(`{"summary":"s"}`)})
+	if err != nil || p.ReviewID != 0 {
+		t.Fatalf("insert = %+v, %v", p, err)
+	}
+	if n, err := s.OpenItemCount(ctx, r.ID); err != nil || n != 0 {
+		t.Fatalf("OpenItemCount = %d, %v", n, err)
 	}
 }

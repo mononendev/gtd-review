@@ -72,6 +72,9 @@ func ptrTo[T any](v T) *T { return &v }
 // MaxReply is the longest reply text Validate accepts.
 const MaxReply = 1000
 
+// MaxAssist is the longest assist offer Validate accepts.
+const MaxAssist = 200
+
 // MaxTitle is the longest task title Validate accepts, in runes.
 const MaxTitle = 500
 
@@ -101,6 +104,16 @@ func Validate(p Proposal, vc ValidationContext) error {
 	}
 	if p.Reply != nil && utf8.RuneCountInString(*p.Reply) > MaxReply {
 		return fmt.Errorf("reply is longer than %d characters", MaxReply)
+	}
+	if p.Assist != nil {
+		switch {
+		case strings.TrimSpace(*p.Assist) == "":
+			return fmt.Errorf("assist is empty; use null")
+		case utf8.RuneCountInString(*p.Assist) > MaxAssist:
+			return fmt.Errorf("assist is longer than %d characters", MaxAssist)
+		case p.Action != ActionTask && p.Action != ActionProject:
+			return fmt.Errorf("assist is only valid for action=task or action=project")
+		}
 	}
 	if strings.TrimSpace(p.Reason) == "" {
 		return fmt.Errorf("reason is empty")
@@ -209,8 +222,8 @@ func validateCapture(p Proposal) error {
 		return fmt.Errorf("project and section must be null for a vault capture")
 	case len(p.Labels) > 0, p.Next, p.Priority != nil, p.Due != nil:
 		return fmt.Errorf("labels, next, priority and due must be empty for a vault capture")
-	case len(p.FirstActions) > 0, p.PlanDir != nil, p.RelatedNote != nil:
-		return fmt.Errorf("first_actions, plan_dir and related_note must be empty for a vault capture")
+	case len(p.FirstActions) > 0, p.PlanDir != nil, p.RelatedNote != nil, p.Assist != nil:
+		return fmt.Errorf("first_actions, plan_dir, related_note and assist must be empty for a vault capture")
 	}
 	return nil
 }
@@ -222,6 +235,9 @@ func validateActivate(p Proposal) error {
 	}
 	if len(p.FirstActions) > 0 || p.Note != nil {
 		return fmt.Errorf("first_actions and note must be empty for an activation")
+	}
+	if p.Assist != nil {
+		return fmt.Errorf("assist must be null for an activation")
 	}
 	if p.Action != ActionTask {
 		return nil

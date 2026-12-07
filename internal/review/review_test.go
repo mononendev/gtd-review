@@ -259,8 +259,8 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 	}
 }
 
-const noNoteJSON = `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null}`
-const goodNoteJSON = `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":{"path":"10-Resources/Personal/Quotes.md","mode":"create","title":"Quote","body":"fetched text"},"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null}`
+const noNoteJSON = `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null,"assist":null}`
+const goodNoteJSON = `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":{"path":"10-Resources/Personal/Quotes.md","mode":"create","title":"Quote","body":"fetched text"},"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null,"assist":null}`
 
 // retryServer answers with the given texts in order and records the request bodies.
 func retryServer(t *testing.T, texts ...string) (*proposer.Claude, *[]map[string]any) {

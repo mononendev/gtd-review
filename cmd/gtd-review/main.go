@@ -30,6 +30,7 @@ func main() {
 	root.AddCommand(evalCmd())
 	root.AddCommand(migrateCmd())
 	root.AddCommand(planLauncherCmd())
+	root.AddCommand(relayCmd())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := root.ExecuteContext(ctx); err != nil {

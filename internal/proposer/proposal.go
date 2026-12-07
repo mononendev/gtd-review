@@ -92,6 +92,7 @@ type Proposal struct {
 	RelatedNote  *string       `json:"related_note"`
 	PlanDir      *string       `json:"plan_dir"`
 	Reply        *string       `json:"reply"`
+	Assist       *string       `json:"assist"`
 
 	// AnsweredBy is set only by Fallback when the secondary proposer answered; never part of the model schema.
 	AnsweredBy string `json:"answered_by,omitempty"`
@@ -100,7 +101,7 @@ type Proposal struct {
 // proposalKeys are the JSON keys a response must carry, in schema order.
 var proposalKeys = []string{
 	"action", "title", "project", "section", "labels", "next", "priority", "due", "note",
-	"first_actions", "question", "reason", "related_note", "plan_dir", "reply",
+	"first_actions", "question", "reason", "related_note", "plan_dir", "reply", "assist",
 }
 
 // ParseProposal decodes one model response. It rejects unknown keys, missing keys, wrong types and trailing

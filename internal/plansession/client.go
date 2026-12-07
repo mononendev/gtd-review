@@ -21,17 +21,21 @@ import (
 // DialTimeout bounds the TCP connect and the SSH handshake.
 const DialTimeout = 10 * time.Second
 
-// LaunchRequest and LaunchResult are the wire types of the VM launcher.
+// LaunchRequest and LaunchResult are the wire types of the VM launcher; the Relay types carry the session relay.
 type (
 	LaunchRequest = planlauncher.Request
 	LaunchResult  = planlauncher.Result
+
+	RelayAck           = planlauncher.RelayAck
+	RelayMessage       = planlauncher.RelayMessage
+	RelayAnswerRequest = planlauncher.RelayAnswerRequest
 )
 
 // ErrRequestTooLarge means the launch request exceeds planlauncher.MaxRequestBytes; it is never sent.
 var ErrRequestTooLarge = fmt.Errorf("plan launch request larger than %d bytes", planlauncher.MaxRequestBytes)
 
 // encodeRequest marshals without HTML escaping, so the VM sees the prompt as written and the size is honest.
-func encodeRequest(req LaunchRequest) ([]byte, error) {
+func encodeRequest(req any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -181,6 +185,53 @@ func (c *Client) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, e
 		return LaunchResult{}, fmt.Errorf("agents launch output: %w", err)
 	}
 	return res, nil
+}
+
+// RelayPoll acks the delivered messages and returns the pending ones, oldest first. A nil acks list is sent as [].
+func (c *Client) RelayPoll(ctx context.Context, acks []RelayAck) ([]RelayMessage, error) {
+	if acks == nil {
+		acks = []RelayAck{}
+	}
+	body, err := encodeRequest(planlauncher.RelayPollRequest{Ack: acks})
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.run(ctx, "relay-poll", body)
+	if err != nil {
+		return nil, err
+	}
+	var res planlauncher.RelayPollResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return nil, fmt.Errorf("agents relay-poll output: %w", err)
+	}
+	return res.Messages, nil
+}
+
+// RelayAnswer hands Alex's answer to the session. Waiting reports whether a `relay ask` was still waiting for it.
+func (c *Client) RelayAnswer(ctx context.Context, req RelayAnswerRequest) (waiting bool, err error) {
+	body, err := encodeRequest(req)
+	if err != nil {
+		return false, err
+	}
+	out, err := c.run(ctx, "relay-answer", body)
+	if err != nil {
+		return false, err
+	}
+	var res planlauncher.RelayAnswerResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return false, fmt.Errorf("agents relay-answer output: %w", err)
+	}
+	return res.Waiting, nil
+}
+
+// RelayClose closes the relay of a launch on the VM.
+func (c *Client) RelayClose(ctx context.Context, launchID int64) error {
+	body, err := encodeRequest(planlauncher.RelayCloseRequest{LaunchID: launchID})
+	if err != nil {
+		return err
+	}
+	_, err = c.run(ctx, "relay-close", body)
+	return err
 }
 
 func (c *Client) run(ctx context.Context, command string, stdin []byte) ([]byte, error) {

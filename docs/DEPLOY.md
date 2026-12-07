@@ -92,6 +92,7 @@ daily and weekly review slot, and at the start of every review, so the first ite
 | `/brain-dump` | start a brain dump session: the weekly review's brain dump on its own, open until Done (a scheduled review supersedes it) |
 | `/review-status` | show the open review |
 | `/plan prompt:<text> dir:<dir>` | start an omp plan session (plan sessions are required in `serve`) |
+| `/assist task:<task> request:<text>` | start an omp assist session that does legwork for an open Todoist task (type 3+ characters to search; `request` defaults to the task title) |
 | `/note text:<text>` | capture a note for the vault: the bot proposes a note write, `✅ Write` needs a tap (dry-run makes no vault write) |
 
 Free text from the configured user in the review channel and its threads (`thread` mode) or in the DM (`dm` mode) is a
@@ -142,7 +143,7 @@ Lists are comma-separated, names trimmed.
 Plan sessions need `gtd-review plan-launcher` on the agents VM (`agents`, `agents.example.internal`). The pod reaches it over SSH
 with the key in Secret `gtd-review-app` (`agents-ssh-key`, with `agents-known-hosts` for the VM's host key).
 
-`serve` has no defaults for the plan-session variables and stops at start when one is unset. The chart sets all six:
+`serve` has no defaults for the plan-session variables and stops at start when one is unset. The chart sets all seven:
 
 | Variable | Chart value |
 |---|---|
@@ -151,9 +152,12 @@ with the key in Secret `gtd-review-app` (`agents-ssh-key`, with `agents-known-ho
 | `GTD_REVIEW_AGENTS_SSH_KEY_PATH` | `/etc/gtd-review/ssh/agents-ssh-key` |
 | `GTD_REVIEW_AGENTS_KNOWN_HOSTS_PATH` | `/etc/gtd-review/ssh/agents-known-hosts` |
 | `GTD_REVIEW_PLAN_PROMPT_PATH` | `/etc/gtd-review/prompt/plan-prompt.md` |
+| `GTD_REVIEW_ASSIST_PROMPT_PATH` | `/etc/gtd-review/prompt/assist-prompt.md` |
 | `GTD_REVIEW_TERN_WEB_URL` | `https://tern.example.com` |
 
-Install, and re-run after every launcher change (the VM does not update itself):
+Install, and re-run after every launcher change (the VM does not update itself). When a release changes the launch
+request (as the assist release did with `kind` and `launch_id`), run it right after CI deploys the pod: until then
+the old launcher refuses the new requests with `bad request JSON: unknown field ...`.
 
 ```sh
 make install-launcher   # CGO_ENABLED=0 go build -o ~/.local/bin/gtd-review ./cmd/gtd-review
@@ -167,9 +171,24 @@ arrives from (`10.10.33.110`–`.115`, the cluster nodes):
 from="10.10.33.110,10.10.33.111,10.10.33.112,10.10.33.113,10.10.33.114,10.10.33.115",command="/home/agent/.local/bin/gtd-review plan-launcher --root /home/agent/mononendev --root /home/agent/projects --root /home/agent/homelab",restrict ssh-ed25519 AAAA... gtd-review-plan-launch
 ```
 
-`restrict` disables ptys, port forwarding and agent forwarding. The launcher accepts only `list-dirs` and `launch`;
-anything else exits 2 with `unknown command`. Prompt files and the omp overlay live in
-`~/.local/state/gtd-review` (mode 0700/0600).
+`restrict` disables ptys, port forwarding and agent forwarding. The launcher accepts only `list-dirs`, `launch`,
+`relay-poll`, `relay-answer` and `relay-close`; anything else exits 2 with `unknown command`. Prompt files, the omp
+overlays, the relay files and the assist sessions' working dir live in `~/.local/state/gtd-review` (mode 0700/0600).
 
-The prompt template is ConfigMap `gtd-review-plan-prompt`, mounted without `subPath` at
-`/etc/gtd-review/prompt/plan-prompt.md`; an edit reaches the next launch within about a minute, with no restart.
+The prompt templates are ConfigMap `gtd-review-plan-prompt`, mounted without `subPath` at
+`/etc/gtd-review/prompt/` (`plan-prompt.md`, `assist-prompt.md`); an edit reaches the next launch within about a
+minute, with no restart.
+
+## Assist sessions and the relay
+
+Inbox `task` and `project` items whose proposal has an `assist` offer show `🤖 Assist`; a tap (or `/assist`) files the
+item like the Plan button and launches an omp assist session (normal mode) in a Tern tab, in
+`~/.local/state/gtd-review/assist-work`. The session reads `~/obsidian/vault`, searches the web, and submits a result
+with `gtd-review relay result`; the bot posts it with `✅ Apply` / `🗑 Discard`. Apply writes the vault note (and links
+it in the task description), appends profile facts to `10-Resources/Personal/Profile.md`, creates subtasks and adds a
+comment, through the normal stale guard and dry-run. Discard writes nothing. One assist session per task runs at a time.
+
+Every assist and plan launch gets a relay: the session runs `gtd-review relay post|ask|result|done --launch <id>` on
+the VM. While any relay is open, the bot polls the VM every 10 s over the same SSH forced command and posts the
+messages in the launch's channel. A Discord reply to a `❓ … asks:` message goes back to the waiting `relay ask`. A
+relay closes on `result` or `done`, or after 24 h with no message.

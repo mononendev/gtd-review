@@ -113,7 +113,7 @@ func TestBuildSchema(t *testing.T) {
 	if want := []any{"waiting_for", "calls", "email", "home"}; !slices.Equal(items, want) {
 		t.Errorf("label enum = %v, want %v (no next/en)", items, want)
 	}
-	for _, k := range []string{"title", "due", "question", "related_note"} {
+	for _, k := range []string{"title", "due", "question", "related_note", "assist"} {
 		ty, _ := props[k].(map[string]any)["type"].([]any)
 		if !slices.Contains(ty, any("null")) {
 			t.Errorf("%s is not nullable: %v", k, props[k])
@@ -137,7 +137,7 @@ func TestBuildSchemaPlanDirNullWhenEmpty(t *testing.T) {
 
 func TestParseProposal(t *testing.T) {
 	good := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,
-"due":null,"note":null,"first_actions":[],"question":"what?","reason":"r","related_note":null,"plan_dir":null,"reply":null}`
+"due":null,"note":null,"first_actions":[],"question":"what?","reason":"r","related_note":null,"plan_dir":null,"reply":null,"assist":null}`
 	p, err := ParseProposal([]byte(good))
 	if err != nil || p.Action != "unsure" || *p.Question != "what?" {
 		t.Fatalf("ParseProposal = %+v, %v", p, err)
@@ -660,7 +660,7 @@ func TestReplyField(t *testing.T) {
 	if _, ok := props["reply"]; !ok {
 		t.Error("schema has no reply")
 	}
-	good := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"q","reason":"r","related_note":null,"plan_dir":null,"reply":"yes"}`
+	good := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"q","reason":"r","related_note":null,"plan_dir":null,"reply":"yes","assist":null}`
 	got, err := ParseProposal([]byte(good))
 	if err != nil || got.Reply == nil || *got.Reply != "yes" {
 		t.Errorf("parse: %+v %v", got, err)
@@ -823,7 +823,7 @@ func TestNoteLinkFrom(t *testing.T) {
 		t.Errorf("no ResolveLink: %v", err)
 	}
 	// An old stored row without the link_from key still parses.
-	old := `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":{"path":"10-Resources/a.md","mode":"create","title":"t","body":"b"},"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null}`
+	old := `{"action":"note","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":{"path":"10-Resources/a.md","mode":"create","title":"t","body":"b"},"first_actions":[],"question":null,"reason":"r","related_note":null,"plan_dir":null,"reply":null,"assist":null}`
 	got, err := ParseProposal([]byte(old))
 	if err != nil || got.Note == nil || got.Note.LinkFrom != nil {
 		t.Errorf("old row: %+v %v", got, err)
@@ -874,5 +874,40 @@ func TestParseStoredToleratesMissingKeys(t *testing.T) {
 	}
 	if _, err := ParseStored([]byte(`{"action":"task","bonus":1}`)); err == nil {
 		t.Error("unknown key accepted")
+	}
+}
+
+func TestAssistField(t *testing.T) {
+	vc := testVC(false)
+	act := vc
+	act.Source = SourceActivate
+	task := func(f func(*Proposal)) Proposal { p := validTask(); f(&p); return p }
+	cases := []struct {
+		name string
+		p    Proposal
+		vc   ValidationContext
+		want string
+	}{
+		{"task", task(func(p *Proposal) { p.Assist = ptr("Find three cardiologists") }), vc, ""},
+		{"empty", task(func(p *Proposal) { p.Assist = ptr(" ") }), vc, "assist is empty"},
+		{"too long", task(func(p *Proposal) { p.Assist = ptr(strings.Repeat("é", MaxAssist+1)) }), vc, "longer than 200"},
+		{"max", task(func(p *Proposal) { p.Assist = ptr(strings.Repeat("é", MaxAssist)) }), vc, ""},
+		{"trash", Proposal{Action: ActionTrash, Labels: []string{}, FirstActions: []string{}, Reason: "r", Assist: ptr("x")}, vc, "only valid for action=task"},
+		{"note", validNote("create"), vc, ""},
+		{"activate", task(func(p *Proposal) { p.Next = true; p.Assist = ptr("x") }), act, "assist must be null for an activation"},
+		{"capture", func() Proposal { p := validNote("create"); p.Assist = ptr("x"); return p }(), captureVC(false), "assist must be empty"},
+	}
+	cases[5].p.Assist = ptr("x")
+	cases[5].want = "only valid for action=task"
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := Validate(c.p, c.vc)
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatalf("Validate: %v", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("Validate = %v, want %q", err, c.want)
+			}
+		})
 	}
 }

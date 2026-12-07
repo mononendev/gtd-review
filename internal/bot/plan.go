@@ -11,6 +11,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/assist"
 	"github.com/mononendev/gtd-review/internal/plansession"
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/store"
@@ -21,6 +22,9 @@ import (
 type Planner interface {
 	ListDirs(ctx context.Context) ([]string, error)
 	Launch(ctx context.Context, req plansession.LaunchRequest) (plansession.LaunchResult, error)
+	RelayPoll(ctx context.Context, acks []plansession.RelayAck) ([]plansession.RelayMessage, error)
+	RelayAnswer(ctx context.Context, req plansession.RelayAnswerRequest) (waiting bool, err error)
+	RelayClose(ctx context.Context, launchID int64) error
 }
 
 var _ Planner = (*plansession.Client)(nil)
@@ -146,7 +150,8 @@ func (b *Bot) onPlan(ctx context.Context, i *discordgo.Interaction, proposalID i
 		b.lookupFailed(i, "review", err)
 		return
 	}
-	l, err := b.st.InsertLaunch(ctx, store.Launch{ProposalID: &p.ID, ReviewID: &p.ReviewID, Request: request, Dir: dir})
+	l, err := b.st.InsertLaunch(ctx, store.Launch{ProposalID: &p.ID, ReviewID: &p.ReviewID, Request: request, Dir: dir,
+		TodoistTaskID: p.TodoistTaskID, DiscordChannelID: rev.DiscordThreadID})
 	if err != nil {
 		b.log.Error("bot: insert launch", "proposal_id", p.ID, "err", err)
 		b.followup(i, "Could not prepare the launch: "+err.Error())
@@ -202,6 +207,10 @@ func (b *Bot) onPlanDir(ctx context.Context, i *discordgo.Interaction, launchID 
 // the result on the tapped message.
 func (b *Bot) onLaunchTap(ctx context.Context, i *discordgo.Interaction, launchID int64) {
 	l, ok, err := b.st.ClaimLaunch(ctx, launchID)
+	if errors.Is(err, store.ErrAssistRunning) {
+		b.followup(i, assistRunningText)
+		return
+	}
 	if err != nil {
 		b.log.Error("bot: claim launch", "launch_id", launchID, "err", err)
 		b.followup(i, "Internal error: "+err.Error())
@@ -215,7 +224,11 @@ func (b *Bot) onLaunchTap(ctx context.Context, i *discordgo.Interaction, launchI
 	if i.Message != nil {
 		msgID = i.Message.ID
 	}
-	b.edit(i.ChannelID, msgID, "🧭 Launching in "+l.Dir+"…", nil)
+	interim := "🧭 Launching in " + l.Dir + "…"
+	if l.Kind == store.LaunchKindAssist {
+		interim = "🤖 Launching assist session…"
+	}
+	b.edit(i.ChannelID, msgID, interim, nil)
 	b.runLaunch(ctx, l, nil, func(text string, comps []discordgo.MessageComponent) {
 		b.edit(i.ChannelID, msgID, text, comps)
 	})
@@ -247,7 +260,7 @@ func (b *Bot) onPlanCommand(ctx context.Context, i *discordgo.Interaction) {
 		b.respond(i, "🧭 unknown directory "+truncate(oneLine(dir), maxFieldText)+": pick one from the list.", nil)
 		return
 	}
-	ins, err := b.st.InsertLaunch(ctx, store.Launch{Request: prompt, Dir: dir})
+	ins, err := b.st.InsertLaunch(ctx, store.Launch{Request: prompt, Dir: dir, DiscordChannelID: i.ChannelID})
 	if err != nil {
 		b.log.Error("bot: insert launch", "err", err)
 		b.respond(i, "🧭 launch failed: "+err.Error(), nil)
@@ -316,50 +329,63 @@ func (b *Bot) runLaunch(ctx context.Context, l store.Launch, dirs []string, show
 	}
 }
 
-// launch is the body of runLaunch: the dir check, the file step (item launches), the launch, the comment step.
-// filedIn is the review of an item that the file step ran for.
+// launch is the body of runLaunch: the dir check (plan launches), the file step (item launches), the launch, the
+// comment step. filedIn is the review of an item that the file step ran for.
 func (b *Bot) launch(ctx context.Context, l store.Launch, dirs []string) (text string, comps []discordgo.MessageComponent, filedIn int64) {
-	if dirs == nil {
-		var err error
-		if dirs, err = b.cfg.Planner.ListDirs(ctx); err != nil {
-			text, comps = b.launchFailed(ctx, l, err)
+	if l.Kind == store.LaunchKindPlan {
+		if dirs == nil {
+			var err error
+			if dirs, err = b.cfg.Planner.ListDirs(ctx); err != nil {
+				text, comps = b.launchFailed(ctx, l, err)
+				return text, comps, 0
+			}
+			dirs = b.setPlanDirs(dirs)
+		}
+		if !slices.Contains(dirs, l.Dir) {
+			// The dir is gone from the VM's list (or never was): ask again with the fresh list.
+			text, _ = b.launchFailed(ctx, l, fmt.Errorf("%s is not an allowed directory any more; pick another", l.Dir))
+			_, comps = planPicker(l, dirs)
 			return text, comps, 0
 		}
-		dirs = b.setPlanDirs(dirs)
 	}
-	if !slices.Contains(dirs, l.Dir) {
-		// The dir is gone from the VM's list (or never was): ask again with the fresh list.
-		text, _ = b.launchFailed(ctx, l, fmt.Errorf("%s is not an allowed directory any more; pick another", l.Dir))
-		_, comps = planPicker(l, dirs)
-		return text, comps, 0
-	}
-	var p store.Proposal
-	var task *todoist.Task
+	var p *store.Proposal
+	taskID := l.TodoistTaskID
 	if l.ProposalID != nil {
-		var err error
-		if p, err = b.st.GetProposal(ctx, *l.ProposalID); err != nil {
+		pp, err := b.st.GetProposal(ctx, *l.ProposalID)
+		if err != nil {
 			text, comps = b.launchFailed(ctx, l, err)
 			return text, comps, 0
 		}
-		if b.fileStep(ctx, p) {
-			filedIn = p.ReviewID
+		p = &pp
+		if b.fileStep(ctx, pp) {
+			filedIn = pp.ReviewID
 		}
-		t, err := b.todo.GetTask(ctx, p.TodoistTaskID)
+		if taskID == "" { // launches from before the task ID was stored
+			taskID = pp.TodoistTaskID
+		}
+	}
+	var task *todoist.Task
+	if taskID != "" {
+		t, err := b.todo.GetTask(ctx, taskID)
 		switch {
 		case todoist.IsGone(t, err):
 			// gone: the prompt falls back to the stored capture
 		case err != nil:
-			b.log.Warn("bot: fetch task for plan prompt", "task_id", p.TodoistTaskID, "err", err)
+			b.log.Warn("bot: fetch task for plan prompt", "task_id", taskID, "err", err)
 		default:
 			task = &t
 		}
 	}
-	prompt, err := b.renderPrompt(ctx, l, p, task)
+	prompt, err := b.renderPrompt(ctx, l, p, taskID, task)
 	if err != nil {
 		text, comps = b.launchFailed(ctx, l, err)
 		return text, comps, filedIn
 	}
-	res, err := b.cfg.Planner.Launch(ctx, plansession.LaunchRequest{Dir: l.Dir, Title: truncate(oneLine(l.Request), maxLaunchTitle), Prompt: prompt})
+	title := truncate(oneLine(l.Request), maxLaunchTitle)
+	if l.Kind == store.LaunchKindAssist {
+		title = truncate(oneLine("assist: "+l.Request), maxLaunchTitle)
+	}
+	res, err := b.cfg.Planner.Launch(ctx, plansession.LaunchRequest{Kind: l.Kind, LaunchID: l.ID, Dir: l.Dir, Title: title, Prompt: prompt})
 	if err != nil {
 		text, comps = b.launchFailed(ctx, l, err)
 		return text, comps, filedIn
@@ -368,36 +394,47 @@ func (b *Bot) launch(ctx context.Context, l store.Launch, dirs []string) (text s
 	if err := b.st.FinishLaunch(ctx, l.ID, store.LaunchLaunched, "", session, res.TabNumber); err != nil {
 		b.log.Error("bot: finish launch", "launch_id", l.ID, "err", err)
 	}
-	text = b.launchedText(l.Dir, session, res.TabNumber)
-	if l.ProposalID == nil {
+	text = b.launchedText(l, session, res.TabNumber)
+	if l.DiscordChannelID != "" {
+		text += "\n🛰 The session can message this channel."
+	}
+	if p == nil {
 		return text, nil, filedIn
 	}
 	b.recordStep(ctx, p.ID, stepLaunch, store.StepOK, "")
 	// The session exists now: the comment on the task must go out even when ctx is cancelled.
-	return compose(text, b.commentStep(context.WithoutCancel(ctx), p, l.Dir, session, res.TabNumber)), nil, filedIn
+	return compose(text, b.commentStep(context.WithoutCancel(ctx), *p, l, session, res.TabNumber)), nil, filedIn
 }
 
-func (b *Bot) launchedText(dir, session string, tab int) string {
-	text := "🧭 Plan session started in " + dir + " · tern session " + session
+// launchedText is the message that replaces the launch message once the session runs.
+func (b *Bot) launchedText(l store.Launch, session string, tab int) string {
+	where := " · tern session " + session
 	if tab > 0 {
-		text += fmt.Sprintf(", tab %d", tab)
+		where += fmt.Sprintf(", tab %d", tab)
 	}
 	if b.cfg.TernWebURL != "" {
-		text += " · " + b.cfg.TernWebURL
+		where += " · " + b.cfg.TernWebURL
 	}
-	return text
+	if l.Kind == store.LaunchKindAssist {
+		return "🤖 Assist session started" + where + "\nQuestions from the session appear here; reply to a question to answer it."
+	}
+	return "🧭 Plan session started in " + l.Dir + where
 }
 
 // launchFailed stores the failure and builds the failure message; only retryable errors get a Retry button.
 func (b *Bot) launchFailed(ctx context.Context, l store.Launch, err error) (string, []discordgo.MessageComponent) {
-	b.log.Error("bot: plan launch", "launch_id", l.ID, "err", err)
+	b.log.Error("bot: launch", "launch_id", l.ID, "kind", l.Kind, "err", err)
 	if ferr := b.st.FinishLaunch(ctx, l.ID, store.LaunchFailed, err.Error(), "", 0); ferr != nil {
 		b.log.Error("bot: finish launch", "launch_id", l.ID, "err", ferr)
 	}
 	if l.ProposalID != nil {
 		b.recordStep(ctx, *l.ProposalID, stepLaunch, store.StepFailed, err.Error())
 	}
-	text := "🧭 launch failed: " + truncate(oneLine(err.Error()), maxFailText)
+	prefix := "🧭 launch failed: "
+	if l.Kind == store.LaunchKindAssist {
+		prefix = "🤖 launch failed: "
+	}
+	text := prefix + truncate(oneLine(err.Error()), maxFailText)
 	if retryable(err) {
 		return text, []discordgo.MessageComponent{row(btn("Retry", customID(verbPlanRetry, l.ID), discordgo.PrimaryButton))}
 	}
@@ -433,21 +470,32 @@ func (b *Bot) fileStep(ctx context.Context, p store.Proposal) (ran bool) {
 	return true
 }
 
-// renderPrompt builds the prompt file text from the template (read on every launch), the live task and the item's
-// conversation, dropping the oldest turns and comments when the request is too large.
-func (b *Bot) renderPrompt(ctx context.Context, l store.Launch, p store.Proposal, task *todoist.Task) (string, error) {
-	tmpl, err := plansession.LoadTemplate(b.cfg.PlanPromptPath)
+// renderPrompt builds the prompt file text from the template of the launch's kind (read on every launch), the live
+// task and the item's conversation, dropping the oldest turns and comments when the request is too large. p is the
+// launch's item, nil for /plan and /assist; taskID is the task the launch is about, "" for none.
+func (b *Bot) renderPrompt(ctx context.Context, l store.Launch, p *store.Proposal, taskID string, task *todoist.Task) (string, error) {
+	path := b.cfg.PlanPromptPath
+	if l.Kind == store.LaunchKindAssist {
+		path = b.cfg.AssistPromptPath
+	}
+	tmpl, err := plansession.LoadTemplate(path)
 	if err != nil {
 		return "", err
 	}
 	data := plansession.PlanPromptData{
 		Request: l.Request, Dir: l.Dir, Date: b.cfg.Now().In(b.cfg.Location).Format("2006-01-02"),
+		ProfilePath: assist.ProfileNotePath,
 	}
-	if l.ProposalID != nil {
-		pt := &plansession.PlanTask{ID: p.TodoistTaskID, Content: p.RawContent,
-			URL: "https://app.todoist.com/app/task/" + p.TodoistTaskID}
-		if prop := parseProposal(p); prop != nil {
-			pt.ProposalReason = prop.Reason
+	if taskID != "" {
+		content := l.Request
+		if p != nil {
+			content = p.RawContent
+		}
+		pt := &plansession.PlanTask{ID: taskID, Content: content, URL: "https://app.todoist.com/app/task/" + taskID}
+		if p != nil {
+			if prop := parseProposal(*p); prop != nil {
+				pt.ProposalReason = prop.Reason
+			}
 		}
 		if task != nil {
 			pt.Content, pt.Description = task.Content, task.Description
@@ -467,6 +515,8 @@ func (b *Bot) renderPrompt(ctx context.Context, l store.Launch, p store.Proposal
 			}
 		}
 		data.Task = pt
+	}
+	if p != nil {
 		if data.Conversation, err = b.st.Turns(ctx, p.ID); err != nil {
 			return "", err
 		}
@@ -476,13 +526,16 @@ func (b *Bot) renderPrompt(ctx context.Context, l store.Launch, p store.Proposal
 
 // commentStep leaves a Todoist comment on the task through apply, which records the step (and logs it in dry-run). A
 // task that is gone gets none.
-func (b *Bot) commentStep(ctx context.Context, p store.Proposal, dir, session string, tab int) string {
+func (b *Bot) commentStep(ctx context.Context, p store.Proposal, l store.Launch, session string, tab int) string {
 	where := "tern session " + session
 	if tab > 0 {
 		where += fmt.Sprintf(", tab %d", tab)
 	}
-	text := fmt.Sprintf("omp plan session started %s in %s (%s)",
-		b.cfg.Now().In(b.cfg.Location).Format("2006-01-02 15:04"), dir, where)
+	at := b.cfg.Now().In(b.cfg.Location).Format("2006-01-02 15:04")
+	text := fmt.Sprintf("omp plan session started %s in %s (%s)", at, l.Dir, where)
+	if l.Kind == store.LaunchKindAssist {
+		text = fmt.Sprintf("omp assist session started %s (%s)", at, where)
+	}
 	res, gone, err := b.ap.Comment(ctx, p.ID, text)
 	switch {
 	case err != nil:

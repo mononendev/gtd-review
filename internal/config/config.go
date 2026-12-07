@@ -35,6 +35,7 @@ const (
 	EnvAgentsSSHKeyPath  = "GTD_REVIEW_AGENTS_SSH_KEY_PATH"
 	EnvAgentsKnownHosts  = "GTD_REVIEW_AGENTS_KNOWN_HOSTS_PATH"
 	EnvPlanPromptPath    = "GTD_REVIEW_PLAN_PROMPT_PATH"
+	EnvAssistPromptPath  = "GTD_REVIEW_ASSIST_PROMPT_PATH"
 	EnvTernWebURL        = "GTD_REVIEW_TERN_WEB_URL"
 	EnvProposer          = "GTD_REVIEW_PROPOSER"
 	EnvLocalBaseURL      = "GTD_REVIEW_LOCAL_BASE_URL"
@@ -60,7 +61,7 @@ type Needs struct {
 	Proposer bool
 	// Discord requires the Discord user ID and, in thread mode (the default), the channel ID.
 	Discord bool
-	// PlanSessions requires the agents SSH address, user, key and known_hosts paths, the plan prompt path and the
+	// PlanSessions requires the agents SSH address, user, key and known_hosts paths, the plan and assist prompt paths and the
 	// Tern web URL. They have no defaults: the chart sets them.
 	PlanSessions bool
 }
@@ -131,6 +132,7 @@ type Config struct {
 	AgentsSSHKeyPath  string
 	AgentsKnownHosts  string
 	PlanPromptPath    string
+	AssistPromptPath  string
 	TernWebURL        string
 	Proposer          ProposerKind
 	LocalBaseURL      string // OpenAI-compatible root, ending in /v1, no trailing slash
@@ -193,6 +195,7 @@ func load(getenv func(string) string, n Needs) (Config, error) {
 		AgentsSSHKeyPath:  getenv(EnvAgentsSSHKeyPath),
 		AgentsKnownHosts:  getenv(EnvAgentsKnownHosts),
 		PlanPromptPath:    getenv(EnvPlanPromptPath),
+		AssistPromptPath:  getenv(EnvAssistPromptPath),
 		TernWebURL:        getenv(EnvTernWebURL),
 		Proposer:          ProposerKind(get(EnvProposer, string(ProposerClaude))),
 		LocalBaseURL:      strings.TrimRight(getenv(EnvLocalBaseURL), "/"),
@@ -215,7 +218,7 @@ func load(getenv func(string) string, n Needs) (Config, error) {
 		EnvVaultPath: c.VaultPath, EnvModel: c.Model, EnvObsidianVaultName: c.ObsidianVaultName,
 		EnvSchedule: c.Schedule, EnvNudgeSchedule: c.NudgeSchedule, EnvWeeklySchedule: c.WeeklySchedule, EnvTZ: c.TZ, EnvWriteMode: string(c.WriteMode),
 		EnvAgentsSSHAddr: c.AgentsSSHAddr, EnvAgentsSSHUser: c.AgentsSSHUser, EnvAgentsSSHKeyPath: c.AgentsSSHKeyPath,
-		EnvAgentsKnownHosts: c.AgentsKnownHosts, EnvPlanPromptPath: c.PlanPromptPath, EnvTernWebURL: c.TernWebURL,
+		EnvAgentsKnownHosts: c.AgentsKnownHosts, EnvPlanPromptPath: c.PlanPromptPath, EnvAssistPromptPath: c.AssistPromptPath, EnvTernWebURL: c.TernWebURL,
 	}
 	switch c.Proposer {
 	case ProposerClaude, ProposerLocal:
@@ -249,7 +252,7 @@ func load(getenv func(string) string, n Needs) (Config, error) {
 		}
 	}
 	if n.PlanSessions {
-		names = append(names, EnvAgentsSSHAddr, EnvAgentsSSHUser, EnvAgentsSSHKeyPath, EnvAgentsKnownHosts, EnvPlanPromptPath, EnvTernWebURL)
+		names = append(names, EnvAgentsSSHAddr, EnvAgentsSSHUser, EnvAgentsSSHKeyPath, EnvAgentsKnownHosts, EnvPlanPromptPath, EnvAssistPromptPath, EnvTernWebURL)
 	}
 	var missing []string
 	for _, name := range names {

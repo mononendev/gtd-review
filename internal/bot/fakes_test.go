@@ -169,7 +169,7 @@ func (d *fakeDiscord) FollowupMessageCreate(i *discordgo.Interaction, _ bool, da
 	d.followupMentions = append(d.followupMentions, data.AllowedMentions)
 	if data.Flags&discordgo.MessageFlagsEphemeral == 0 {
 		// Only the /plan result is public: it is the response of a non-ephemeral deferral.
-		if c, ok := i.Data.(discordgo.ApplicationCommandInteractionData); !ok || (c.Name != cmdPlan && c.Name != cmdNote) {
+		if c, ok := i.Data.(discordgo.ApplicationCommandInteractionData); !ok || (c.Name != cmdPlan && c.Name != cmdNote && c.Name != cmdAssist) {
 			return nil, fmt.Errorf("follow-up is not ephemeral")
 		}
 		id := d.next("pub")
@@ -401,7 +401,8 @@ type fakeTodo struct {
 	projects     []todoist.Project
 	open         []todoist.Task
 	comments     map[string][]todoist.Comment
-	taskErr      error // GetTask fails with it for every task
+	taskErr      error    // GetTask fails with it for every task
+	searches     []string // the typed text of every "search:" filter
 }
 
 func (f *fakeTodo) GetTask(_ context.Context, id string) (todoist.Task, error) {
@@ -416,6 +417,16 @@ func (f *fakeTodo) GetTask(_ context.Context, id string) (todoist.Task, error) {
 }
 
 func (f *fakeTodo) ListTasksByFilter(_ context.Context, q string) ([]todoist.Task, error) {
+	if typed, ok := strings.CutPrefix(q, "search: "); ok {
+		f.searches = append(f.searches, typed)
+		var out []todoist.Task
+		for _, t := range f.tasks {
+			if strings.Contains(strings.ToLower(t.Content), strings.ToLower(typed)) {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	}
 	if q != "overdue" {
 		return nil, fmt.Errorf("unexpected filter %q", q)
 	}
@@ -451,6 +462,46 @@ type fakePlanner struct {
 	gate       chan struct{} // when set, Launch blocks until it is closed
 	started    chan struct{}
 	startedOne sync.Once
+	// Relay: pollMsgs holds one batch per RelayPoll call (then empty); polls, answers and closes record the calls.
+	pollMsgs      [][]plansession.RelayMessage
+	pollErr       error
+	polls         [][]plansession.RelayAck
+	answerWaiting bool
+	answerErr     error
+	answers       []plansession.RelayAnswerRequest
+	closes        []int64
+}
+
+func (p *fakePlanner) RelayPoll(_ context.Context, acks []plansession.RelayAck) ([]plansession.RelayMessage, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.polls = append(p.polls, slices.Clone(acks))
+	if p.pollErr != nil {
+		return nil, p.pollErr
+	}
+	if len(p.pollMsgs) == 0 {
+		return nil, nil
+	}
+	batch := p.pollMsgs[0]
+	p.pollMsgs = p.pollMsgs[1:]
+	return batch, nil
+}
+
+func (p *fakePlanner) RelayAnswer(_ context.Context, req plansession.RelayAnswerRequest) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.answerErr != nil {
+		return false, p.answerErr
+	}
+	p.answers = append(p.answers, req)
+	return p.answerWaiting, nil
+}
+
+func (p *fakePlanner) RelayClose(_ context.Context, launchID int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closes = append(p.closes, launchID)
+	return nil
 }
 
 func (p *fakePlanner) ListDirs(context.Context) ([]string, error) {
@@ -594,6 +645,7 @@ func newPlanEnv(t *testing.T) *env {
 		result: plansession.LaunchResult{Session: "gtd-review", TabID: 7, TabNumber: 3}}
 	return newEnvWith(t, func(c *Config) {
 		c.Planner, c.PlanPromptPath, c.TernWebURL = pl, "../plansession/testdata/plan-prompt.md", "https://tern.example"
+		c.AssistPromptPath = "../plansession/testdata/assist-prompt.md"
 	})
 }
 

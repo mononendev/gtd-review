@@ -4,6 +4,7 @@ package plansession
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"text/template"
@@ -20,6 +21,7 @@ type PlanPromptData struct {
 	Date         string       // YYYY-MM-DD in TZ
 	Task         *PlanTask    // nil for /plan
 	Conversation []store.Turn // the item's Discuss turns, oldest first
+	ProfilePath  string       // vault-relative profile note; read by the assist template
 }
 
 // PlanTask describes the Todoist task an item launch starts from.
@@ -76,7 +78,8 @@ func RenderFit(t *template.Template, data PlanPromptData, title string) (string,
 		if err != nil {
 			return "", err
 		}
-		body, err := encodeRequest(LaunchRequest{Dir: data.Dir, Title: title, Prompt: prompt})
+		// The longest kind and launch ID stand in for the real ones, so that the real request never comes out bigger.
+		body, err := encodeRequest(LaunchRequest{Kind: planlauncher.KindAssist, LaunchID: math.MaxInt64, Dir: data.Dir, Title: title, Prompt: prompt})
 		if err != nil {
 			return "", err
 		}

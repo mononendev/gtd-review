@@ -76,8 +76,8 @@ func nullableString() map[string]any { return map[string]any{"type": []any{"stri
 // pc. Every key is required, nullable fields allow null, and no extra keys are allowed. Rules a schema cannot
 // express (item counts, cross-field rules, related_note membership) are enforced by Validate.
 //
-// For SourceCapture the action enum is note and unsure, and project, section, priority, due, related_note and
-// plan_dir allow only null. Labels, next and first_actions keep their types; Validate requires them empty.
+// For SourceCapture the action enum is note and unsure, and project, section, priority, due, related_note,
+// plan_dir and assist allow only null. Labels, next and first_actions keep their types; Validate requires them empty.
 func BuildSchema(pc PromptContext, source string) map[string]any {
 	capture := source == SourceCapture
 	acts := Actions
@@ -121,13 +121,17 @@ func BuildSchema(pc PromptContext, source string) map[string]any {
 		"related_note":  nullableString(),
 		"plan_dir":      nullableEnum(pc.PlanDirs),
 		"reply":         nullableString(),
+		"assist":        nullableString(),
 	}
 	required := anySlice(proposalKeys)
 	if capture {
 		null := map[string]any{"type": "null"}
-		for _, k := range []string{"project", "section", "priority", "due", "related_note", "plan_dir"} {
+		for _, k := range []string{"project", "section", "priority", "due", "related_note", "plan_dir", "assist"} {
 			props[k] = null
 		}
+	}
+	if source == SourceActivate {
+		props["assist"] = map[string]any{"type": "null"}
 	}
 	return map[string]any{
 		"type":                 "object",

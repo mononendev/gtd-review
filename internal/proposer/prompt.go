@@ -211,7 +211,7 @@ func BuildUserMessage(in ProposalInput) string {
 	if in.Source == SourceCapture {
 		b.WriteString("This is a direct vault capture sent from Discord, not a Todoist Inbox item. The text in <capture> is " +
 			"the content Alex wants in the vault. There is no Todoist task: answer with `note` or `unsure` only, and " +
-			"leave project, section, labels, next, priority, due, first_actions, related_note and plan_dir empty.\n\n")
+			"leave project, section, labels, next, priority, due, first_actions, related_note, plan_dir and assist empty.\n\n")
 		section(&b, "capture", esc(in.Content))
 		writeToday(&b, in)
 		writeCandidates(&b, in.Candidates)

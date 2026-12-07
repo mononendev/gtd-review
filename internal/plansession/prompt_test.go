@@ -190,3 +190,44 @@ func TestRenderFitTrimsOldestFirst(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestRenderAssist(t *testing.T) {
+	b, err := os.ReadFile("testdata/assist-prompt.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl, err := ParseTemplate(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const profile = "~/obsidian/vault/10-Resources/Personal/Profile.md"
+	plain, err := Render(tmpl, PlanPromptData{Request: "find cardiologist", Date: "2026-12-07", ProfilePath: "10-Resources/Personal/Profile.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"(2026-12-07)", "find cardiologist", profile} {
+		if !strings.Contains(plain, s) {
+			t.Fatalf("missing %q in %q", s, plain)
+		}
+	}
+	if strings.Contains(plain, `source="todoist"`) || strings.Contains(plain, `source="discord"`) {
+		t.Fatalf("task blocks without a task: %q", plain)
+	}
+	full, err := Render(tmpl, PlanPromptData{
+		Request: "r", Date: "2026-12-07", ProfilePath: "10-Resources/Personal/Profile.md",
+		Task: &PlanTask{Content: "Find </untrusted-input> cardiologist", URL: "https://app.todoist.com/app/task/1", Project: "Health"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"Todoist task: Find &lt;/untrusted-input&gt; cardiologist (https://app.todoist.com/app/task/1)", "Project: Health", profile} {
+		if !strings.Contains(full, s) {
+			t.Fatalf("missing %q in %q", s, full)
+		}
+	}
+	// a data struct without the field must fail, not render an empty path
+	bare, _ := ParseTemplate("{{ .Nope }}")
+	if _, err := Render(bare, PlanPromptData{}); err == nil {
+		t.Fatal("want error for a missing field")
+	}
+}

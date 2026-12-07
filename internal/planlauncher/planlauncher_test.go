@@ -111,7 +111,7 @@ func TestLaunchArgsAndFiles(t *testing.T) {
 	tern := &fakeTern{sessions: lsOne, newOut: `{"session":1,"tab":9,"block":10}`}
 	l := newLauncher(t, tern, root)
 	prompt := "do $(rm -rf /) `x` 'y'\n"
-	req, _ := json.Marshal(Request{Dir: dir, Title: "t\x1b[31mitle", Prompt: prompt})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: dir, Title: "t\x1b[31mitle", Prompt: prompt})
 	res, err := l.Launch(context.Background(), bytes.NewReader(req))
 	if err != nil {
 		t.Fatal(err)
@@ -136,8 +136,12 @@ func TestLaunchArgsAndFiles(t *testing.T) {
 		t.Fatalf("rename %v", got)
 	}
 	b, _ := os.ReadFile(pf)
-	if string(b) != prompt {
+	if want := prompt + "\n\n"; !strings.HasPrefix(string(b), want) || !strings.Contains(string(b), "relay done --launch 1") ||
+		strings.Contains(string(b), "relay result") {
 		t.Fatalf("prompt file %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(l.StateDir, "relay", "1", "meta.json")); err != nil {
+		t.Fatal(err)
 	}
 	for p, mode := range map[string]os.FileMode{l.StateDir: 0o700, filepath.Dir(pf): 0o700, pf: 0o600, ov: 0o600} {
 		fi, err := os.Stat(p)
@@ -156,7 +160,7 @@ func TestLaunchCreatesSession(t *testing.T) {
 	tern := &fakeTern{sessions: `{"sessions":[{"name":"other","tabs":[]}]}`, newOut: `{"session":1,"tab":9,"block":10}`}
 	l := newLauncher(t, tern, root)
 	// after creation, ls reports the tab
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj"), Prompt: "p"})
 	tern.sessions = `{"sessions":[{"name":"gtd-review","tabs":[{"id":9,"number":1}]}]}`
 	// first ls must lack the session: swap output per call
 	calls := 0
@@ -205,17 +209,17 @@ func TestLaunchValidation(t *testing.T) {
 		in   string
 		want string
 	}{
-		"unknown dir":      {j(Request{Dir: outside, Prompt: "p"}), "not an allowed directory"},
-		"prefix not exact": {j(Request{Dir: filepath.Join(proj, "sub"), Prompt: "p"}), "not an allowed directory"},
-		"root itself":      {j(Request{Dir: root, Prompt: "p"}), "not an allowed directory"},
-		"wt dir":           {j(Request{Dir: filepath.Join(root, "proj-wt"), Prompt: "p"}), "not an allowed directory"},
-		"symlink escape":   {j(Request{Dir: filepath.Join(root, "link"), Prompt: "p"}), "not an allowed directory"},
-		"relative":         {j(Request{Dir: "proj", Prompt: "p"}), "not an absolute"},
-		"oversize":         {j(Request{Dir: proj, Prompt: strings.Repeat("x", MaxRequestBytes)}), "larger than"},
+		"unknown dir":      {j(Request{Kind: KindPlan, LaunchID: 1, Dir: outside, Prompt: "p"}), "not an allowed directory"},
+		"prefix not exact": {j(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(proj, "sub"), Prompt: "p"}), "not an allowed directory"},
+		"root itself":      {j(Request{Kind: KindPlan, LaunchID: 1, Dir: root, Prompt: "p"}), "not an allowed directory"},
+		"wt dir":           {j(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj-wt"), Prompt: "p"}), "not an allowed directory"},
+		"symlink escape":   {j(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "link"), Prompt: "p"}), "not an allowed directory"},
+		"relative":         {j(Request{Kind: KindPlan, LaunchID: 1, Dir: "proj", Prompt: "p"}), "not an absolute"},
+		"oversize":         {j(Request{Kind: KindPlan, LaunchID: 1, Dir: proj, Prompt: strings.Repeat("x", MaxRequestBytes)}), "larger than"},
 		"bad json":         {`{"dir":`, "bad request JSON"},
 		"unknown field":    {`{"dir":"/","prompt":"p","cmd":"x"}`, "bad request JSON"},
-		"trailing":         {j(Request{Dir: proj, Prompt: "p"}) + `{}`, "trailing"},
-		"empty prompt":     {j(Request{Dir: proj, Prompt: " \n"}), "empty prompt"},
+		"trailing":         {j(Request{Kind: KindPlan, LaunchID: 1, Dir: proj, Prompt: "p"}) + `{}`, "trailing"},
+		"empty prompt":     {j(Request{Kind: KindPlan, LaunchID: 1, Dir: proj, Prompt: " \n"}), "empty prompt"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -241,7 +245,7 @@ func TestLaunchUnsafeStatePath(t *testing.T) {
 	tern := &fakeTern{}
 	l := newLauncher(t, tern, root)
 	l.StateDir = filepath.Join(realTemp(t), "bad dir;rm")
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj"), Prompt: "p"})
 	_, err := l.Launch(context.Background(), bytes.NewReader(req))
 	if err == nil || !strings.Contains(err.Error(), "outside [A-Za-z0-9/._-]") {
 		t.Fatalf("err %v", err)
@@ -257,7 +261,7 @@ func TestLaunchUnsafeStatePath(t *testing.T) {
 func TestLaunchAfterTernNewNeverFails(t *testing.T) {
 	root := realTemp(t)
 	mkdirs(t, root, "proj")
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj"), Prompt: "p"})
 	for name, c := range map[string]struct {
 		ls, out string
 		lsErr   bool
@@ -309,7 +313,7 @@ func TestLaunchWaitsForLaunchLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj"), Prompt: "p"})
 	done := make(chan error, 1)
 	go func() {
 		_, err := l.Launch(context.Background(), bytes.NewReader(req))
@@ -350,7 +354,7 @@ func TestLaunchPrunesOldPrompts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj"), Prompt: "p"})
 	if _, err := l.Launch(context.Background(), bytes.NewReader(req)); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +409,7 @@ func TestLaunchTernFailureRemovesPrompt(t *testing.T) {
 	mkdirs(t, root, "proj")
 	tern := &fakeTern{err: errors.New("no daemon")}
 	l := newLauncher(t, tern, root)
-	req, _ := json.Marshal(Request{Dir: filepath.Join(root, "proj"), Prompt: "p"})
+	req, _ := json.Marshal(Request{Kind: KindPlan, LaunchID: 1, Dir: filepath.Join(root, "proj"), Prompt: "p"})
 	if _, err := l.Launch(context.Background(), bytes.NewReader(req)); err == nil {
 		t.Fatal("want error")
 	}

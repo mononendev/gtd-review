@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -154,14 +155,14 @@ func TestListDirsAndLaunch(t *testing.T) {
 	if err != nil || len(dirs) != 2 || dirs[1] != "/b" {
 		t.Fatalf("dirs %v err %v", dirs, err)
 	}
-	res, err := c.Launch(context.Background(), LaunchRequest{Dir: "/a", Title: "t", Prompt: "p $(x)\n"})
+	res, err := c.Launch(context.Background(), LaunchRequest{Kind: "plan", LaunchID: 3, Dir: "/a", Title: "t", Prompt: "p $(x)\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.TabNumber != 2 || res.TabID != 9 || res.Session != "gtd-review" {
 		t.Fatalf("res %+v", res)
 	}
-	if want := `{"dir":"/a","title":"t","prompt":"p $(x)\n"}`; strings.TrimSuffix(gotStdin, "\n") != want {
+	if want := `{"kind":"plan","launch_id":3,"dir":"/a","title":"t","prompt":"p $(x)\n"}`; strings.TrimSuffix(gotStdin, "\n") != want {
 		t.Fatalf("stdin %q", gotStdin)
 	}
 	if strings.Join(gotCmds, ",") != "list-dirs,launch" {
@@ -314,5 +315,44 @@ func TestOutputOverLimitFails(t *testing.T) {
 	_, err = c.ListDirs(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "output larger than") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRelayCalls(t *testing.T) {
+	var cmds, stdins []string
+	cfg, _ := setup(t, func(cmd string, stdin []byte) (string, string, int) {
+		cmds = append(cmds, cmd)
+		stdins = append(stdins, strings.TrimSpace(string(stdin)))
+		switch cmd {
+		case "relay-poll":
+			return `{"messages":[{"launch_id":7,"id":"0000000000000000001-00000001","kind":"ask","text":"ZIP?","at":"2026-12-07T00:00:00Z"}]}` + "\n", "", 0
+		case "relay-answer":
+			return `{"waiting":true}` + "\n", "", 0
+		}
+		return "", "", 0
+	})
+	c, err := NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	msgs, err := c.RelayPoll(ctx, nil)
+	if err != nil || len(msgs) != 1 || msgs[0].Kind != "ask" || msgs[0].LaunchID != 7 {
+		t.Fatalf("poll %+v %v", msgs, err)
+	}
+	if _, err := c.RelayPoll(ctx, []RelayAck{{LaunchID: 7, ID: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := c.RelayAnswer(ctx, RelayAnswerRequest{LaunchID: 7, AskID: "x", Text: "78701 <ok>"})
+	if err != nil || !waiting {
+		t.Fatalf("answer %v %v", waiting, err)
+	}
+	if err := c.RelayClose(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	wantCmds := "relay-poll,relay-poll,relay-answer,relay-close"
+	wantIn := []string{`{"ack":[]}`, `{"ack":[{"launch_id":7,"id":"a"}]}`, `{"launch_id":7,"ask_id":"x","text":"78701 <ok>"}`, `{"launch_id":7}`}
+	if strings.Join(cmds, ",") != wantCmds || !reflect.DeepEqual(stdins, wantIn) {
+		t.Fatalf("cmds %v stdins %q", cmds, stdins)
 	}
 }

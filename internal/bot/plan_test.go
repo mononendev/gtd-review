@@ -407,7 +407,7 @@ func TestPlanResultOmitsTabZeroAndNeverOffersRetryAfterSuccess(t *testing.T) {
 	e.planCommand("write a plan", "/home/u/homelab")
 	e.bot.Wait()
 	m := e.dc.msg(e.dc.public[0])
-	if m.Content != "🧭 Plan session started in /home/u/homelab · tern session gtd-review · https://tern.example" || len(m.Comps) != 0 {
+	if m.Content != "🧭 Plan session started in /home/u/homelab · tern session gtd-review · https://tern.example\n🛰 The session can message this channel." || len(m.Comps) != 0 {
 		t.Fatalf("result = %+v", m)
 	}
 }

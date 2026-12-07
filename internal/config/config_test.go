@@ -257,7 +257,7 @@ func TestLoadWithOverrides(t *testing.T) {
 	}
 }
 
-var planSessionVars = []string{EnvAgentsSSHAddr, EnvAgentsSSHUser, EnvAgentsSSHKeyPath, EnvAgentsKnownHosts, EnvPlanPromptPath, EnvTernWebURL}
+var planSessionVars = []string{EnvAgentsSSHAddr, EnvAgentsSSHUser, EnvAgentsSSHKeyPath, EnvAgentsKnownHosts, EnvPlanPromptPath, EnvAssistPromptPath, EnvTernWebURL}
 
 func TestNeedsVarsHaveNoDefault(t *testing.T) {
 	for name, n := range map[string]Needs{"serve": ServeNeeds, "review": ReviewNeeds, "eval": EvalNeeds, "migrate": MigrateNeeds} {

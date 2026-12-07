@@ -210,6 +210,9 @@ func (b *Bot) inboxText(p store.Proposal) string {
 	if prop != nil && prop.Reason != "" {
 		fmt.Fprintf(&sb, "\n_%s_", truncate(oneLine(prop.Reason), maxReason))
 	}
+	if prop != nil && prop.Assist != nil {
+		fmt.Fprintf(&sb, "\n🤖 %s", truncate(oneLine(*prop.Assist), maxReason))
+	}
 	if prop != nil && prop.AnsweredBy != "" {
 		sb.WriteString("\n_answered by Claude: the local model was unavailable_")
 	}
@@ -281,7 +284,12 @@ func inboxButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 		somedayBtn(p.ID),
 		deleteBtn(p.ID, "🗑 Trash"),
 	)
-	return []discordgo.MessageComponent{row(cs...)}
+	rows := []discordgo.MessageComponent{row(cs...)}
+	if prop != nil && prop.Assist != nil && (prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject) {
+		// The first row holds Discord's limit of five buttons.
+		rows = append(rows, row(btn("🤖 Assist", customID(verbAssist, p.ID), discordgo.PrimaryButton)))
+	}
+	return rows
 }
 
 // stepsLine renders per-step status: "move ✅, update ❌ (HTTP 503)".

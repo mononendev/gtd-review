@@ -58,7 +58,7 @@ func TestMigrationVersionsUnique(t *testing.T) {
 func TestMigrationAddsReplyToStoredProposals(t *testing.T) {
 	pool := dbtest.NewFresh(t)
 	ctx := context.Background()
-	old := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"q","reason":"r","related_note":null,"plan_dir":null}`
+	old := `{"action":"unsure","title":null,"project":null,"section":null,"labels":[],"next":false,"priority":null,"due":null,"note":null,"first_actions":[],"question":"q","reason":"r","related_note":null,"plan_dir":null,"assist":null}`
 	var reviewID, withID, withoutID, overdueID int64
 	if err := pool.QueryRow(ctx, `INSERT INTO reviews (kind) VALUES ('daily') RETURNING id`).Scan(&reviewID); err != nil {
 		t.Fatal(err)

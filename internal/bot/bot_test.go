@@ -24,7 +24,7 @@ func TestSetupReadsGuildAndRegistersCommands(t *testing.T) {
 	for _, c := range e.dc.cmds {
 		names = append(names, c.Name)
 	}
-	if !slices.Equal(names, []string{"review", "weekly-review", "brain-dump", "review-status", "note", "plan"}) {
+	if !slices.Equal(names, []string{"review", "weekly-review", "brain-dump", "review-status", "note", "plan", "assist"}) {
 		t.Fatalf("commands = %v", names)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/plansession"
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
@@ -70,7 +71,9 @@ type Config struct {
 	// Planner runs plan sessions on the agents VM. Required: Setup fails without it.
 	Planner        Planner
 	PlanPromptPath string // the prompt template, read on every launch
-	TernWebURL     string // shown in the launch result
+	// AssistPromptPath is the prompt template of assist sessions, read on every launch.
+	AssistPromptPath string
+	TernWebURL       string // shown in the launch result
 	// Projects are the project rules from the configuration; the zero value applies none.
 	Projects ProjectRules
 }
@@ -126,6 +129,10 @@ type Bot struct {
 	activating map[string]bool
 	// dirs are the allowed plan directories, read from the agents VM at each review start (guarded by mu).
 	dirs []string
+	// relayAcks are the relay messages delivered since the last poll; relayDown is whether the last poll failed.
+	// Only the relay loop touches them.
+	relayAcks []plansession.RelayAck
+	relayDown bool
 
 	guildID string
 	appID   string
@@ -352,6 +359,8 @@ func Run(ctx context.Context, d Deps) error {
 	if err := b.Setup(ctx, s.State.User.ID); err != nil {
 		return err
 	}
+	b.wg.Add(1)
+	go func() { defer b.wg.Done(); b.relayLoop(ctx) }()
 	b.log.Info("bot: ready", "guild_id", b.guildID, "dm", b.cfg.DM)
 	if d.Ready != nil {
 		d.Ready(b)

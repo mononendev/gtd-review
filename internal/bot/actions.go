@@ -53,6 +53,10 @@ func (b *Bot) applyTap(ctx context.Context, i *discordgo.Interaction, req apply.
 		b.applyCapture(ctx, i, req)
 		return 0, false // a capture belongs to no review
 	}
+	if p.Kind == store.ProposalAssistResult {
+		b.applyAssist(ctx, i, req)
+		return 0, false // an assist result belongs to no review
+	}
 	defer b.lockReview(p.ReviewID)()
 	res, err := b.applyLocked(ctx, req)
 	if err != nil {

@@ -1,5 +1,6 @@
-// Package planlauncher is the agents-VM side of plan sessions: the forced SSH command that lists the allowed
-// directories and opens a Tern tab running omp in plan mode. It knows nothing of Discord or the store.
+// Package planlauncher is the agents-VM side of plan and assist sessions: the forced SSH command that lists the
+// allowed directories, opens a Tern tab running omp, and carries the relay between the sessions and the bot
+// (commands list-dirs, launch, relay-poll, relay-answer and relay-close). It knows nothing of Discord or the store.
 package planlauncher
 
 import (
@@ -37,7 +38,11 @@ const (
 //go:embed omp-plan.yml
 var overlay []byte
 
-// ErrUnknownCommand is returned for any SSH_ORIGINAL_COMMAND other than list-dirs and launch. The caller exits 2.
+//go:embed omp-assist.yml
+var assistOverlay []byte
+
+// ErrUnknownCommand is returned for any SSH_ORIGINAL_COMMAND other than list-dirs, launch, relay-poll,
+// relay-answer and relay-close. The caller exits 2.
 var ErrUnknownCommand = errors.New("unknown command")
 
 // safePath is the only charset allowed in a path that Tern places in a shell command line.
@@ -45,9 +50,11 @@ var safePath = regexp.MustCompile(`^[A-Za-z0-9/._-]+$`)
 
 // Request is the stdin JSON of `launch`.
 type Request struct {
-	Dir    string `json:"dir"`
-	Title  string `json:"title"`
-	Prompt string `json:"prompt"`
+	Kind     string `json:"kind"` // plan | assist
+	LaunchID int64  `json:"launch_id"`
+	Dir      string `json:"dir"` // plan only; an assist launch runs in StateDir/assist-work
+	Title    string `json:"title"`
+	Prompt   string `json:"prompt"`
 }
 
 // Result is the stdout JSON of `launch`. TabNumber is 0 when the tab was opened but its number could not be read.
@@ -123,7 +130,7 @@ type Launcher struct {
 	Rand     io.Reader // random source for prompt file names
 }
 
-// Run executes one SSH_ORIGINAL_COMMAND: list-dirs or launch.
+// Run executes one SSH_ORIGINAL_COMMAND: list-dirs, launch, relay-poll, relay-answer or relay-close.
 func (l *Launcher) Run(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) error {
 	switch command {
 	case "list-dirs":
@@ -138,9 +145,55 @@ func (l *Launcher) Run(ctx context.Context, command string, stdin io.Reader, std
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(res)
+	case "relay-poll":
+		var req RelayPollRequest
+		if err := decodeStrict(stdin, &req); err != nil {
+			return err
+		}
+		res, err := l.Poll(req)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
+	case "relay-answer":
+		var req RelayAnswerRequest
+		if err := decodeStrict(stdin, &req); err != nil {
+			return err
+		}
+		res, err := l.Answer(req)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(res)
+	case "relay-close":
+		var req RelayCloseRequest
+		if err := decodeStrict(stdin, &req); err != nil {
+			return err
+		}
+		return l.CloseRelay(req)
 	default:
 		return ErrUnknownCommand
 	}
+}
+
+// decodeStrict reads one JSON document of at most MaxRequestBytes from stdin into v, refusing unknown fields.
+func decodeStrict(stdin io.Reader, v any) error {
+	raw, err := io.ReadAll(io.LimitReader(stdin, MaxRequestBytes+1))
+	if err != nil {
+		return fmt.Errorf("read request: %w", err)
+	}
+	if len(raw) > MaxRequestBytes {
+		return fmt.Errorf("request larger than %d bytes", MaxRequestBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return fmt.Errorf("bad request JSON: %w", err)
+	}
+	if dec.More() {
+		return errors.New("bad request JSON: trailing data")
+	}
+	return nil
 }
 
 // ListDirs returns the allowed directories as sorted absolute paths with symlinks resolved. A root that contains
@@ -192,7 +245,7 @@ func (l *Launcher) ListDirs() ([]string, error) {
 	return dirs, nil
 }
 
-// Launch validates the request on stdin, writes the prompt and overlay files, and opens the Tern tab.
+// Launch validates the request on stdin, writes the prompt and overlay files and the relay dir, and opens the Tern tab.
 func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, MaxRequestBytes+1))
 	if err != nil {
@@ -213,14 +266,32 @@ func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) 
 	if strings.TrimSpace(req.Prompt) == "" {
 		return Result{}, errors.New("empty prompt")
 	}
-	dir, err := l.allowedDir(req.Dir)
-	if err != nil {
+	if req.Kind != KindPlan && req.Kind != KindAssist {
+		return Result{}, fmt.Errorf("unknown kind %q", req.Kind)
+	}
+	if req.LaunchID <= 0 {
+		return Result{}, errors.New("launch_id must be positive")
+	}
+	var dir string
+	overlayName, overlayData := "omp-plan.yml", overlay
+	if req.Kind == KindAssist {
+		if req.Dir != "" {
+			return Result{}, errors.New("assist launches take no dir")
+		}
+		dir = filepath.Join(l.StateDir, "assist-work")
+		overlayName, overlayData = "omp-assist.yml", assistOverlay
+	} else if dir, err = l.allowedDir(req.Dir); err != nil {
 		return Result{}, err
 	}
 	title := cleanTitle(req.Title)
+	exe, err := os.Executable()
+	if err != nil {
+		return Result{}, err
+	}
+	prompt := req.Prompt + "\n\n" + relayBlock(req.Kind, req.LaunchID, exe)
 
 	promptDir := filepath.Join(l.StateDir, "prompts")
-	overlayPath := filepath.Join(l.StateDir, "omp-plan.yml")
+	overlayPath := filepath.Join(l.StateDir, overlayName)
 	name, err := l.promptName()
 	if err != nil {
 		return Result{}, err
@@ -250,13 +321,18 @@ func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) 
 	if err := os.Chmod(promptDir, 0o700); err != nil {
 		return Result{}, err
 	}
+	if req.Kind == KindAssist {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return Result{}, err
+		}
+	}
 	unlock, err := lockLaunch(filepath.Join(l.StateDir, "launch.lock"))
 	if err != nil {
 		return Result{}, err
 	}
 	defer unlock()
 	l.prune(promptDir)
-	if err := writeFile(promptPath, []byte(req.Prompt), true); err != nil {
+	if err := writeFile(promptPath, []byte(prompt), true); err != nil {
 		return Result{}, err
 	}
 	launched := false
@@ -265,7 +341,10 @@ func (l *Launcher) Launch(ctx context.Context, stdin io.Reader) (Result, error) 
 			os.Remove(promptPath)
 		}
 	}()
-	if err := writeFile(overlayPath, overlay, false); err != nil {
+	if err := writeFile(overlayPath, overlayData, false); err != nil {
+		return Result{}, err
+	}
+	if err := l.initRelay(req.Kind, req.LaunchID); err != nil {
 		return Result{}, err
 	}
 
