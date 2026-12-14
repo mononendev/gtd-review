@@ -31,6 +31,7 @@ type Task struct {
 	NoteCount   int       `json:"note_count"`
 	AddedAt     time.Time `json:"added_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	CompletedAt time.Time `json:"completed_at"` // set only on tasks from ListCompletedTasks
 }
 
 // UnmarshalJSON decodes a task and normalizes its labels.

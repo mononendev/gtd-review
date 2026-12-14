@@ -91,16 +91,18 @@ func (b *Bot) buttons(p store.Proposal, o buttonOpts) []discordgo.MessageCompone
 	return b.itemButtons(p, o)
 }
 
-// taskLaunchRow is the extra row of a taskLaunch item: Plan and Assist on its task, when plan sessions work. The
-// first row of these items can hold five buttons, so the launches get their own row.
+// taskLaunchRow is the extra row of a taskLaunch item: Plan and Assist on its task when plan sessions work, then a
+// link to the task in Todoist. The first row of these items can hold five buttons, so these get their own row.
 func taskLaunchRow(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
-	if !o.Plan {
-		return nil
+	var cs []discordgo.MessageComponent
+	if o.Plan {
+		cs = append(cs,
+			btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton),
+			btn("🤖 Assist", customID(verbAssist, p.ID), discordgo.PrimaryButton),
+		)
 	}
-	return []discordgo.MessageComponent{row(
-		btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton),
-		btn("🤖 Assist", customID(verbAssist, p.ID), discordgo.PrimaryButton),
-	)}
+	cs = append(cs, discordgo.Button{Label: "Open in Todoist", Style: discordgo.LinkButton, URL: todoist.TaskURL(p.TodoistTaskID)})
+	return []discordgo.MessageComponent{row(cs...)}
 }
 
 // planPicker is the follow-up message of a Plan tap: the directory select (the launch's dir first and selected) and
@@ -515,7 +517,7 @@ func (b *Bot) renderPrompt(ctx context.Context, l store.Launch, p *store.Proposa
 		if p != nil {
 			content = p.RawContent
 		}
-		pt := &plansession.PlanTask{ID: taskID, Content: content, URL: "https://app.todoist.com/app/task/" + taskID}
+		pt := &plansession.PlanTask{ID: taskID, Content: content, URL: todoist.TaskURL(taskID)}
 		if p != nil {
 			if prop := parseProposal(*p); prop != nil {
 				pt.ProposalReason = prop.Reason

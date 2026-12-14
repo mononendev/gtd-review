@@ -109,10 +109,10 @@ func TestPhase4ListsWaitingTasksOldestFirst(t *testing.T) {
 	m := e.dc.msg(rows[1].DiscordMessageID)
 	contains(t, m.Content, "**reply from vendor**", "→ Waiting · Software · due 2026-12-05", "> sent quote\n> asked twice")
 	want := []string{closeID(rows[1].ID, "kept"), customID(verbResched, rows[1].ID), customID(verbResolve, rows[1].ID), customID(verbFollowUp, rows[1].ID)}
-	if got := customIDs(m.Comps); !slices.Equal(got, want) {
+	if got := customIDs(m.Comps[:1]); !slices.Equal(got, want) {
 		t.Fatalf("ids = %v", got)
 	}
-	if got := labels(m.Comps); !slices.Equal(got, []string{"⏳ Still blocked", "📅 Follow up…", "✅ Resolved", "➡ Next step…"}) {
+	if got := labels(m.Comps[:1]); !slices.Equal(got, []string{"⏳ Still blocked", "📅 Follow up…", "✅ Resolved", "➡ Next step…"}) {
 		t.Fatalf("labels = %v", got)
 	}
 	if strings.Contains(e.dc.msg(rows[0].DiscordMessageID).Content, "> ") {

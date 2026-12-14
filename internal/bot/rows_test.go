@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -69,8 +70,45 @@ func TestIsZombie(t *testing.T) {
 		{"checked", with(func(c *todoist.Task) { c.Checked = true }), false},
 		{"unknown age", with(func(c *todoist.Task) { c.AddedAt = time.Time{} }), false},
 	} {
-		if got := isZombie(now, tc.task); got != tc.want {
+		if got := isZombie(now, tc.task, lastTouched(tc.task)); got != tc.want {
 			t.Errorf("%s: isZombie = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLastActivityCountsTheSubtree(t *testing.T) {
+	now := day(12, 14)
+	old := now.Add(-100 * 24 * time.Hour)
+	open := []todoist.Task{
+		{ID: "builds", AddedAt: old},
+		{ID: "dave", ParentID: "builds", AddedAt: old},
+		{ID: "tire", ParentID: "dave", AddedAt: now.Add(-13 * 24 * time.Hour)},
+		{ID: "quiet", AddedAt: old},
+		{ID: "quiet-sub", ParentID: "quiet", AddedAt: old},
+		{ID: "done-recently", AddedAt: old},
+		{ID: "stale", AddedAt: old},
+		{ID: "stale-sub", ParentID: "stale", AddedAt: old.Add(24 * time.Hour)},
+	}
+	completed := []todoist.Task{
+		{ID: "patty", ParentID: "done-recently", CompletedAt: now.Add(-2 * 24 * time.Hour)},
+	}
+	act := lastActivity(open, completed)
+	for _, tc := range []struct {
+		id     string
+		zombie bool
+		days   int
+	}{
+		{"builds", false, 13},       // a grandchild was added 13 days ago
+		{"quiet", true, 100},        // nothing moved below it
+		{"done-recently", false, 2}, // a subtask was completed 2 days ago
+		{"stale", true, 99},         // the newest activity is its subtask's
+	} {
+		task := open[slices.IndexFunc(open, func(x todoist.Task) bool { return x.ID == tc.id })]
+		if got := isZombie(now, task, act[tc.id]); got != tc.zombie {
+			t.Errorf("%s: isZombie = %v, want %v", tc.id, got, tc.zombie)
+		}
+		if got := zombieDays(now, act[tc.id]); got != tc.days {
+			t.Errorf("%s: days = %d, want %d", tc.id, got, tc.days)
 		}
 	}
 }

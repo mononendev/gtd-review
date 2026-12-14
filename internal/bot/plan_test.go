@@ -288,8 +288,12 @@ func TestReviewTaskItemOffersPlanAndAssistAndStaysOpen(t *testing.T) {
 	r := e.startThenFinishInbox()
 	p := e.phase2Item(r.ID, "o-a")
 	m := e.dc.msg(p.DiscordMessageID)
-	if len(m.Comps) != 2 || !slices.Equal(labels(m.Comps[1:]), []string{"🧭 Plan in omp", "🤖 Assist"}) {
+	if len(m.Comps) != 2 || !slices.Equal(labels(m.Comps[1:]), []string{"🧭 Plan in omp", "🤖 Assist", "Open in Todoist"}) {
 		t.Fatalf("rows = %v", buttonLabels(m.Comps))
+	}
+	if link := m.Comps[1].(discordgo.ActionsRow).Components[2].(discordgo.Button); link.Style != discordgo.LinkButton ||
+		link.URL != "https://app.todoist.com/app/task/o-a" || link.CustomID != "" {
+		t.Fatalf("todoist link = %+v", link)
 	}
 
 	msgID, id := e.tapPlan(p)

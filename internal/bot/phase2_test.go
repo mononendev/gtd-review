@@ -228,11 +228,11 @@ func TestPhase2AutoStartsWhenInboxHasNoOpenItems(t *testing.T) {
 	if a.Kind != "overdue" || a.DiscordMessageID != e.dc.sentOrder[3] || b.DiscordMessageID != e.dc.sentOrder[4] {
 		t.Fatalf("rows = %+v %+v", a, b)
 	}
-	if got := labels(msgs[1].Comps); !slices.Equal(got, []string{"Keep today", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
+	if got := labels(msgs[1].Comps); !slices.Equal(got, []string{"Keep today", "Reschedule…", "💤 Someday", "🗑 Delete", "Open in Todoist"}) {
 		t.Fatalf("overdue buttons = %v", got)
 	}
 	want := []string{customID("keep", a.ID), customID("resched", a.ID), customID("someday", a.ID), customID("trash", a.ID)}
-	if got := customIDs(msgs[1].Comps); !slices.Equal(got, want) {
+	if got := customIDs(msgs[1].Comps[:1]); !slices.Equal(got, want) {
 		t.Fatalf("overdue ids = %v", got)
 	}
 	contains(t, msgs[1].Content, "**renew license**", "→ Overdue · Garage · due 2026-11-10")
@@ -370,7 +370,7 @@ func TestRecurringRescheduleRefusalIsShown(t *testing.T) {
 	e.bot.Wait()
 	m := e.dc.msg(p.DiscordMessageID)
 	contains(t, m.Content, "❓ recurring task: change the date in Todoist")
-	if got := labels(m.Comps); !slices.Equal(got, []string{"Keep today", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
+	if got := labels(m.Comps[:1]); !slices.Equal(got, []string{"Keep today", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
 		t.Fatalf("buttons = %v", got)
 	}
 }
@@ -384,7 +384,7 @@ func TestFailedRescheduleRetriesWithItsDate(t *testing.T) {
 	e.modal(testUser, customID(verbReschedModal, p.ID), "due_string", "2026-12-07")
 	e.bot.Wait()
 	m := e.dc.msg(p.DiscordMessageID)
-	if got := labels(m.Comps); got[0] != "🔁 Retry" || len(got) != 5 {
+	if got := labels(m.Comps[:1]); got[0] != "🔁 Retry" || len(got) != 5 {
 		t.Fatalf("buttons = %v", got)
 	}
 	retry := customIDs(m.Comps)[0]
@@ -590,7 +590,7 @@ func TestStaleOverdueItemIsShownAgainWithFreshDue(t *testing.T) {
 
 	m := e.dc.msg(p.DiscordMessageID)
 	contains(t, m.Content, "changed in Todoist, re-proposed", "due 2026-11-25", "**renew license early**", "captured as “renew license”")
-	if got := labels(m.Comps); len(got) != 4 {
+	if got := labels(m.Comps[:1]); len(got) != 4 {
 		t.Fatalf("buttons = %v", got)
 	}
 	var stale, fresh2 int

@@ -72,6 +72,37 @@ func TestListTasksPaginatesThreePages(t *testing.T) {
 	}
 }
 
+func TestListCompletedTasksSendsWindowAndPaginates(t *testing.T) {
+	var cursors []string
+	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/tasks/completed/by_completion_date" || q.Get("since") != "2026-11-30T12:00:00Z" ||
+			q.Get("until") != "2026-12-14T12:00:00Z" || q.Get("limit") != "200" {
+			t.Errorf("url=%s", r.URL)
+		}
+		cursors = append(cursors, q.Get("cursor"))
+		switch q.Get("cursor") {
+		case "":
+			fmt.Fprint(w, `{"items":[{"id":"1","parent_id":"p","completed_at":"2026-12-01T17:11:47.136000Z"}],"next_cursor":"c2"}`)
+		case "c2":
+			fmt.Fprint(w, `{"items":[{"id":"2"}]}`)
+		default:
+			t.Errorf("unexpected cursor %q", q.Get("cursor"))
+		}
+	})
+	loc := time.FixedZone("EST", -5*3600)
+	got, err := c.ListCompletedTasks(context.Background(), time.Date(2026, 11, 30, 7, 0, 0, 0, loc), time.Date(2026, 12, 14, 7, 0, 0, 0, loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ParentID != "p" || !got[0].CompletedAt.Equal(time.Date(2026, 12, 1, 17, 11, 47, 136000000, time.UTC)) || got[1].ID != "2" {
+		t.Fatalf("tasks = %+v", got)
+	}
+	if strings.Join(cursors, "|") != "|c2" {
+		t.Errorf("cursors=%q", cursors)
+	}
+}
+
 func TestListTasksByFilterSendsQuery(t *testing.T) {
 	c, _ := newTest(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/tasks/filter" || r.URL.Query().Get("query") != "overdue & !#Someday/Maybe" {

@@ -54,6 +54,7 @@ type Todo interface {
 	GetTask(ctx context.Context, id string) (todoist.Task, error)
 	ListTasks(ctx context.Context, q todoist.TaskQuery) ([]todoist.Task, error)
 	ListTasksByFilter(ctx context.Context, query string) ([]todoist.Task, error)
+	ListCompletedTasks(ctx context.Context, since, until time.Time) ([]todoist.Task, error)
 	ListProjects(ctx context.Context) ([]todoist.Project, error)
 	ListComments(ctx context.Context, taskID string) ([]todoist.Comment, error)
 	ListSections(ctx context.Context, projectID string) ([]todoist.Section, error)

@@ -433,6 +433,7 @@ type fakeTodo struct {
 	overdueTasks []todoist.Task
 	projects     []todoist.Project
 	open         []todoist.Task
+	completed    []todoist.Task // what ListCompletedTasks returns, whatever the window
 	comments     map[string][]todoist.Comment
 	sections     map[string][]todoist.Section // by project ID
 	taskErr      error                        // GetTask fails with it for every task
@@ -490,6 +491,10 @@ func (f *fakeTodo) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.
 		return nil, fmt.Errorf("unexpected task query %+v", q)
 	}
 	return f.open, nil
+}
+
+func (f *fakeTodo) ListCompletedTasks(context.Context, time.Time, time.Time) ([]todoist.Task, error) {
+	return f.completed, nil
 }
 
 func (f *fakeTodo) ListComments(_ context.Context, id string) ([]todoist.Comment, error) {

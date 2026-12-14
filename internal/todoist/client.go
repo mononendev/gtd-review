@@ -240,6 +240,31 @@ func (c *Client) ListTasksByFilter(ctx context.Context, query string) ([]Task, e
 	return listAll[Task](ctx, c, "/tasks/filter", url.Values{"query": {query}})
 }
 
+// ListCompletedTasks returns the tasks completed from since to until, across all pages. Todoist limits the window to
+// about three months.
+func (c *Client) ListCompletedTasks(ctx context.Context, since, until time.Time) ([]Task, error) {
+	q := url.Values{
+		"since": {since.UTC().Format(time.RFC3339)},
+		"until": {until.UTC().Format(time.RFC3339)},
+		"limit": {strconv.Itoa(pageLimit)},
+	}
+	var all []Task
+	for {
+		var p struct {
+			Items      []Task `json:"items"`
+			NextCursor string `json:"next_cursor"`
+		}
+		if err := c.do(ctx, http.MethodGet, "/tasks/completed/by_completion_date", q, nil, &p); err != nil {
+			return nil, err
+		}
+		all = append(all, p.Items...)
+		if p.NextCursor == "" {
+			return all, nil
+		}
+		q.Set("cursor", p.NextCursor)
+	}
+}
+
 // GetTask returns one task. A deleted or unknown task is ErrNotFound. A
 // completed task is returned with Checked set.
 func (c *Client) GetTask(ctx context.Context, id string) (Task, error) {
@@ -439,6 +464,7 @@ type API interface {
 	ListLabels(ctx context.Context) ([]Label, error)
 	ListTasks(ctx context.Context, q TaskQuery) ([]Task, error)
 	ListTasksByFilter(ctx context.Context, query string) ([]Task, error)
+	ListCompletedTasks(ctx context.Context, since, until time.Time) ([]Task, error)
 	GetTask(ctx context.Context, id string) (Task, error)
 	MoveTask(ctx context.Context, id string, p MoveParams) (Task, error)
 	UpdateTask(ctx context.Context, cur Task, p UpdateParams) (Task, error)

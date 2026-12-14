@@ -106,7 +106,7 @@ func init() {
 		buttons: func(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent { return zombieButtons(p, o) },
 		restale: func(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 			return b.restaleInfo(ctx, rev, old, res, func(t todoist.Task, n map[string]string) any {
-				return zombieInfo{Project: n[t.ProjectID], Days: zombieDays(b.cfg.Now(), t)}
+				return zombieInfo{Project: n[t.ProjectID], Days: zombieDays(b.cfg.Now(), lastTouched(t))}
 			})
 		},
 		left:       leftAsItIs,
@@ -150,8 +150,35 @@ func lastTouched(t todoist.Task) time.Time {
 	return t.AddedAt
 }
 
-func zombieDays(now time.Time, t todoist.Task) int {
-	return int(now.Sub(lastTouched(t)) / (24 * time.Hour))
+func zombieDays(now, lastActive time.Time) int {
+	return int(now.Sub(lastActive) / (24 * time.Hour))
+}
+
+// lastActivity maps every task ID to the newest activity in its subtree: its own add or edit, the add or edit of an
+// open descendant, or the completion of a completed descendant. A parent whose subtasks move is not a zombie.
+func lastActivity(open, completed []todoist.Task) map[string]time.Time {
+	parent := make(map[string]string, len(open)+len(completed))
+	for _, t := range open {
+		parent[t.ID] = t.ParentID
+	}
+	for _, t := range completed {
+		parent[t.ID] = t.ParentID
+	}
+	out := make(map[string]time.Time, len(parent))
+	// bump walks up from id. It stops at an ancestor that is already as new: every bump goes up to the root, so the
+	// ancestors above that one are as new too.
+	bump := func(id string, at time.Time) {
+		for ; id != "" && at.After(out[id]); id = parent[id] {
+			out[id] = at
+		}
+	}
+	for _, t := range open {
+		bump(t.ID, lastTouched(t))
+	}
+	for _, t := range completed {
+		bump(t.ID, t.CompletedAt)
+	}
+	return out
 }
 
 // hasLabelBesidesEn reports a label other than en: en alone does not make a task labeled.
@@ -159,16 +186,16 @@ func hasLabelBesidesEn(t todoist.Task) bool {
 	return slices.ContainsFunc(t.Labels, func(l string) bool { return l != proposer.LabelEn })
 }
 
-// isZombie: open, top-level (a subtask belongs to its parent's plan), no labels besides en, no due date, untouched
-// for zombieAge.
-func isZombie(now time.Time, t todoist.Task) bool {
-	if !isOpenTask(t) || t.ParentID != "" || t.Due != nil || lastTouched(t).IsZero() {
+// isZombie: open, top-level (a subtask belongs to its parent's plan), no labels besides en, no due date, and no
+// activity in its subtree (lastActive, from lastActivity) for zombieAge.
+func isZombie(now time.Time, t todoist.Task, lastActive time.Time) bool {
+	if !isOpenTask(t) || t.ParentID != "" || t.Due != nil || lastActive.IsZero() {
 		return false
 	}
 	if hasLabelBesidesEn(t) {
 		return false
 	}
-	return now.Sub(lastTouched(t)) >= zombieAge
+	return now.Sub(lastActive) >= zombieAge
 }
 
 // sweepProject is one active project of the weekly sweep with its open tasks.
@@ -243,6 +270,13 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 	if err != nil {
 		return nil, fmt.Errorf("read vault note index: %w", err)
 	}
+	now := b.cfg.Now()
+	// Only completions inside zombieAge can make a task active.
+	completed, err := b.todo.ListCompletedTasks(ctx, now.Add(-zombieAge), now)
+	if err != nil {
+		return nil, fmt.Errorf("read completed tasks: %w", err)
+	}
+	activity := lastActivity(tasks, completed)
 	return func(ctx context.Context) error {
 		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects))
 		if err != nil || closed {
@@ -253,9 +287,8 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 		if !b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID, head) {
 			return nil
 		}
-		now := b.cfg.Now()
 		for _, sp := range active {
-			closed, err := b.postSweepProject(ctx, rev, sp, index, now)
+			closed, err := b.postSweepProject(ctx, rev, sp, index, now, activity)
 			if err != nil || closed {
 				return err
 			}
@@ -264,8 +297,9 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 	}, nil
 }
 
-// postSweepProject posts the summary of one project and its coverage, next-multiple and zombie items.
-func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepProject, index []string, now time.Time) (closed bool, err error) {
+// postSweepProject posts the summary of one project and its coverage, next-multiple and zombie items. activity is
+// lastActivity of every task.
+func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepProject, index []string, now time.Time, activity map[string]time.Time) (closed bool, err error) {
 	subtask := b.cfg.Projects.subtaskProject(sp.project.Name)
 	var holders []todoist.Task
 	for _, t := range sp.tasks {
@@ -306,18 +340,18 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 
 	var zombies []todoist.Task
 	for _, t := range sp.tasks {
-		if isZombie(now, t) {
+		if isZombie(now, t, activity[t.ID]) {
 			zombies = append(zombies, t)
 		}
 	}
 	sort.SliceStable(zombies, func(i, j int) bool {
-		if li, lj := lastTouched(zombies[i]), lastTouched(zombies[j]); !li.Equal(lj) {
+		if li, lj := activity[zombies[i].ID], activity[zombies[j].ID]; !li.Equal(lj) {
 			return li.Before(lj)
 		}
 		return zombies[i].ID < zombies[j].ID
 	})
 	for _, t := range zombies {
-		if closed, err := b.postTaskRow(ctx, rev, store.ProposalZombie, t, zombieInfo{Project: sp.project.Name, Days: zombieDays(now, t)}); err != nil || closed {
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalZombie, t, zombieInfo{Project: sp.project.Name, Days: zombieDays(now, activity[t.ID])}); err != nil || closed {
 			return closed, err
 		}
 	}

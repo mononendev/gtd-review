@@ -113,11 +113,11 @@ func TestWeeklySweepPostsOverdueSummariesAndItems(t *testing.T) {
 	}
 	z := e.dc.msg(zombies[0].DiscordMessageID)
 	contains(t, z.Content, "**tidy shelf**", "→ Zombie · Garage · no labels, no date, untouched 15 days")
-	if got := labels(z.Comps); !slices.Equal(got, []string{"Keep", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
+	if got := labels(z.Comps[:1]); !slices.Equal(got, []string{"Keep", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
 		t.Fatalf("zombie buttons = %v", got)
 	}
 	want := []string{closeID(zombies[0].ID, "kept"), customID(verbResched, zombies[0].ID), customID(verbSomeday, zombies[0].ID), customID(verbTrash, zombies[0].ID)}
-	if got := customIDs(z.Comps); !slices.Equal(got, want) {
+	if got := customIDs(z.Comps[:1]); !slices.Equal(got, want) {
 		t.Fatalf("zombie ids = %v", got)
 	}
 }

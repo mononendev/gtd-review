@@ -111,6 +111,11 @@ func IsNextHolder(t Task, subtaskProject bool) bool {
 	return slices.Contains(t.Labels, "next") && !(subtaskProject && t.ParentID != "")
 }
 
+// TaskURL is the Todoist web app page of a task.
+func TaskURL(taskID string) string {
+	return "https://app.todoist.com/app/task/" + taskID
+}
+
 // IsGone reports whether a GetTask result means the task no longer exists for review purposes: Todoist answered 404,
 // or the task is completed or deleted.
 func IsGone(t Task, err error) bool {

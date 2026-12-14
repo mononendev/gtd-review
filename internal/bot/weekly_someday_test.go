@@ -88,7 +88,7 @@ func TestSomedayPhaseListsInChunksOf25AndStaleItems(t *testing.T) {
 	}
 	s := e.dc.msg(stale[0].DiscordMessageID)
 	contains(t, s.Content, "**maybe 00**", "→ In Someday/Maybe since 2026-06-01 (182 days)")
-	if got := labels(s.Comps); !slices.Equal(got, []string{"Keep", "🗑 Delete"}) {
+	if got := labels(s.Comps[:1]); !slices.Equal(got, []string{"Keep", "🗑 Delete"}) {
 		t.Fatalf("stale buttons = %v", got)
 	}
 }
