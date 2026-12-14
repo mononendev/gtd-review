@@ -1169,3 +1169,101 @@ func TestAssistResultNoReview(t *testing.T) {
 		t.Fatalf("OpenItemCount = %d, %v", n, err)
 	}
 }
+
+func TestChatPlanLifecycle(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "fp")
+	mk := func(status string) store.ChatPlan {
+		cp, err := s.InsertChatPlan(ctx, store.ChatPlan{ProposalID: p.ID, UserMessage: "m", Reply: "r", Body: "b",
+			Actions: json.RawMessage(`[{"type":"complete"}]`), TaskFingerprints: map[string]string{"t1": "fp"}, Status: status})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cp
+	}
+	a := mk(store.ChatPlanPending)
+	if a.Status != "pending" || a.TaskFingerprints["t1"] != "fp" || string(a.Actions) != `[{"type": "complete"}]` {
+		t.Fatalf("inserted = %+v", a)
+	}
+	if err := s.SetChatPlanMessage(ctx, a.ID, "dm1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ChatPlanByMessage(ctx, "dm1"); err != nil || got.ID != a.ID || got.DiscordMessageID != "dm1" {
+		t.Errorf("ChatPlanByMessage = %+v, %v", got, err)
+	}
+	if _, err := s.ChatPlanByMessage(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown message err = %v", err)
+	}
+	if _, err := s.GetChatPlan(ctx, 9999); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetChatPlan err = %v", err)
+	}
+
+	// Claim: only one tap wins; a running plan cannot be claimed or cancelled.
+	if cl, ok, err := s.ClaimChatPlan(ctx, a.ID); err != nil || !ok || cl.Status != "running" {
+		t.Fatalf("claim = %+v ok=%v err=%v", cl, ok, err)
+	}
+	if _, ok, _ := s.ClaimChatPlan(ctx, a.ID); ok {
+		t.Error("second claim won")
+	}
+	if _, ok, _ := s.CancelChatPlan(ctx, a.ID); ok {
+		t.Error("cancelled a running plan")
+	}
+	if err := s.FinishChatPlan(ctx, a.ID, store.ChatPlanFailed); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishChatPlan(ctx, a.ID, store.ChatPlanDone); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("finish of a plan that is not running err = %v", err)
+	}
+	// A failed plan can be claimed again (Retry) and cancelled.
+	if _, ok, _ := s.ClaimChatPlan(ctx, a.ID); !ok {
+		t.Error("retry claim lost")
+	}
+	if err := s.FinishChatPlan(ctx, a.ID, store.ChatPlanDone); err != nil {
+		t.Fatal(err)
+	}
+
+	b, c, d := mk(store.ChatPlanPending), mk(store.ChatPlanFailed), mk(store.ChatPlanAnswered)
+	if cp, ok, _ := s.CancelChatPlan(ctx, b.ID); !ok || cp.Status != "cancelled" {
+		t.Errorf("cancel = %+v ok=%v", cp, ok)
+	}
+	if _, ok, _ := s.CancelChatPlan(ctx, b.ID); ok {
+		t.Error("cancelled twice")
+	}
+	e := mk(store.ChatPlanPending)
+	sup, err := s.SupersedeChatPlans(ctx, p.ID)
+	if err != nil || len(sup) != 2 || sup[0].ID != c.ID || sup[1].ID != e.ID || sup[0].Status != "superseded" {
+		t.Fatalf("supersede = %+v err %v", sup, err)
+	}
+	var got []string
+	all, _ := s.ChatPlans(ctx, p.ID)
+	for _, cp := range all {
+		got = append(got, cp.Status)
+	}
+	want := []string{"done", "cancelled", "superseded", "answered", "superseded"}
+	if !slices.Equal(got, want) {
+		t.Errorf("statuses = %v, want %v (answered plan %d untouched)", got, want, d.ID)
+	}
+}
+
+func TestMarkStaleMovesChatPlans(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	p := mustProposal(t, s, r.ID, "old")
+	cp, err := s.InsertChatPlan(ctx, store.ChatPlan{ProposalID: p.ID, UserMessage: "m", Reply: "r", Body: "b", Status: store.ChatPlanPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	np, err := s.MarkStale(ctx, p.ID, "new", "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetChatPlan(ctx, cp.ID); got.ProposalID != np.ID {
+		t.Errorf("plan proposal = %d, want %d", got.ProposalID, np.ID)
+	}
+	if old, _ := s.ChatPlans(ctx, p.ID); len(old) != 0 {
+		t.Errorf("plans left on the stale row: %+v", old)
+	}
+}

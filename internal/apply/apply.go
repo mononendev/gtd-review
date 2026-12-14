@@ -44,6 +44,7 @@ const (
 	KindRelink     Kind = "relink"     // weekly dead_link: point the link at Request.NotePath (one of the options)
 	KindUnlink     Kind = "unlink"     // weekly dead_link: replace the link with its display text
 	KindLinkFrom   Kind = "link_from"  // weekly orphan_note: append a link to the note on hub Request.NotePath
+	KindActions    Kind = "actions"    // an approved chat plan: Request.ChatPlanID
 )
 
 // Request is one apply call. Steps already ok for this proposal are skipped, so a repeated request resumes.
@@ -55,6 +56,7 @@ type Request struct {
 	Text       string   // follow_up: the new task's title
 	Labels     []string // follow_up: the new task's labels
 	NotePath   string   // link_from: the hub note that gets the link; relink: the note the dead link points to
+	ChatPlanID int64    // actions: the chat plan to run
 }
 
 // Status is the overall result of an Apply.
@@ -214,6 +216,9 @@ func (s *service) record(ctx context.Context, p store.Proposal, name, status, er
 }
 
 func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Result, error) {
+	if req.Kind == KindActions {
+		return s.runActions(ctx, p, req)
+	}
 	if noTask[p.Kind] {
 		return s.runNoTask(ctx, p, req)
 	}

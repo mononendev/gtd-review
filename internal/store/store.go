@@ -65,6 +65,16 @@ const (
 	OutcomeLinked     = "linked"
 	OutcomeUnlinked   = "unlinked"
 	OutcomeAssisted   = "assisted"
+	OutcomeActioned   = "actioned" // an approved chat plan wrote something
+
+	// Chat plan statuses.
+	ChatPlanAnswered   = "answered"   // a reply with no actions
+	ChatPlanPending    = "pending"    // actions waiting for ✅ / ❌
+	ChatPlanRunning    = "running"    // claimed by ✅
+	ChatPlanDone       = "done"       // applied
+	ChatPlanFailed     = "failed"     // apply failed or was refused; Retry works
+	ChatPlanCancelled  = "cancelled"  // ❌
+	ChatPlanSuperseded = "superseded" // a newer reply, or the item closed
 
 	// Launch kinds: an omp plan session (a project dir, plan mode) or an assist session (legwork for one task).
 	LaunchKindPlan   = "plan"
@@ -189,6 +199,20 @@ type ApplyStep struct {
 	// Detail identifies what a step wrote (for write_note: mode and path), so a retry can tell a repeated write.
 	Detail string
 	At     time.Time
+}
+
+// ChatPlan is the bot's answer to one reply on a review item and the actions it proposes. Empty strings stand for
+// NULL text columns.
+type ChatPlan struct {
+	ID, ProposalID     int64
+	UserMessage, Reply string
+	Body               string            // the Discord message text without status lines
+	Actions            json.RawMessage   // []proposer.ChatAction
+	TaskFingerprints   map[string]string // task ID → todoist.Fingerprint when the plan was made
+	Status             string
+	DiscordMessageID   string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // Turn is one message of an item's discussion.
@@ -496,6 +520,10 @@ func (s *Store) FailInterrupted(ctx context.Context) (applies, launches int64, e
 		return 0, 0, err
 	}
 	applies = tag.RowsAffected()
+	// A running chat plan was cut off with its apply; the plan message offers Retry again.
+	if _, err = s.pool.Exec(ctx, `update chat_plans set status = 'failed', updated_at = now() where status = 'running'`); err != nil {
+		return applies, 0, err
+	}
 	tag, err = s.pool.Exec(ctx, `update plan_launches set status = 'failed',
 		error = 'interrupted by a restart; check Tern before launching again'
 		where status = 'launching' or (status = 'pending' and kind = 'assist')`)
@@ -561,6 +589,9 @@ func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTask
 		return Proposal{}, err
 	}
 	if _, err := tx.Exec(ctx, `update turns set proposal_id = $2 where proposal_id = $1`, id, np.ID); err != nil {
+		return Proposal{}, err
+	}
+	if _, err := tx.Exec(ctx, `update chat_plans set proposal_id = $2 where proposal_id = $1`, id, np.ID); err != nil {
 		return Proposal{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -705,6 +736,112 @@ func (s *Store) Turns(ctx context.Context, proposalID int64) ([]Turn, error) {
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// ---- chat plans ----
+
+const chatPlanCols = `id, proposal_id, user_message, reply, body, actions, task_fingerprints, status,
+	coalesce(discord_message_id,''), created_at, updated_at`
+
+func scanChatPlan(row pgx.Row) (ChatPlan, error) {
+	var p ChatPlan
+	err := row.Scan(&p.ID, &p.ProposalID, &p.UserMessage, &p.Reply, &p.Body, &p.Actions, &p.TaskFingerprints, &p.Status,
+		&p.DiscordMessageID, &p.CreatedAt, &p.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, ErrNotFound
+	}
+	return p, err
+}
+
+// InsertChatPlan inserts a plan from the fields p.ProposalID, UserMessage, Reply, Body, Actions (nil is []),
+// TaskFingerprints (nil is {}), Status and DiscordMessageID.
+func (s *Store) InsertChatPlan(ctx context.Context, p ChatPlan) (ChatPlan, error) {
+	if len(p.Actions) == 0 {
+		p.Actions = json.RawMessage(`[]`)
+	}
+	if p.TaskFingerprints == nil {
+		p.TaskFingerprints = map[string]string{}
+	}
+	return scanChatPlan(s.pool.QueryRow(ctx, `insert into chat_plans
+		(proposal_id, user_message, reply, body, actions, task_fingerprints, status, discord_message_id)
+		values ($1,$2,$3,$4,$5,$6,$7,$8) returning `+chatPlanCols,
+		p.ProposalID, p.UserMessage, p.Reply, p.Body, p.Actions, p.TaskFingerprints, p.Status, nullText(p.DiscordMessageID)))
+}
+
+// GetChatPlan returns one plan or ErrNotFound.
+func (s *Store) GetChatPlan(ctx context.Context, id int64) (ChatPlan, error) {
+	return scanChatPlan(s.pool.QueryRow(ctx, `select `+chatPlanCols+` from chat_plans where id = $1`, id))
+}
+
+// ChatPlanByMessage returns the plan shown in a Discord message, or ErrNotFound.
+func (s *Store) ChatPlanByMessage(ctx context.Context, discordMessageID string) (ChatPlan, error) {
+	return scanChatPlan(s.pool.QueryRow(ctx, `select `+chatPlanCols+` from chat_plans where discord_message_id = $1`, discordMessageID))
+}
+
+// ChatPlans returns an item's plans, oldest first.
+func (s *Store) ChatPlans(ctx context.Context, proposalID int64) ([]ChatPlan, error) {
+	rows, err := s.pool.Query(ctx, `select `+chatPlanCols+` from chat_plans where proposal_id = $1 order by id`, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChatPlan
+	for rows.Next() {
+		p, err := scanChatPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// SetChatPlanMessage records the Discord message that shows the plan.
+func (s *Store) SetChatPlanMessage(ctx context.Context, id int64, discordMessageID string) error {
+	return s.execOne(ctx, `update chat_plans set discord_message_id = $2, updated_at = now() where id = $1`, id, discordMessageID)
+}
+
+// ClaimChatPlan moves a pending or failed plan to running. ok is false when it was in another state: the tap is a
+// duplicate and the caller does nothing.
+func (s *Store) ClaimChatPlan(ctx context.Context, id int64) (ChatPlan, bool, error) {
+	return found(scanChatPlan(s.pool.QueryRow(ctx, `update chat_plans set status = 'running', updated_at = now()
+		where id = $1 and status in ('pending','failed') returning `+chatPlanCols, id)))
+}
+
+// FinishChatPlan ends a running plan with status done, failed or superseded.
+func (s *Store) FinishChatPlan(ctx context.Context, id int64, status string) error {
+	ctx, cancel := detach(ctx)
+	defer cancel()
+	return s.execOne(ctx, `update chat_plans set status = $2, updated_at = now() where id = $1 and status = 'running'`, id, status)
+}
+
+// CancelChatPlan moves a pending or failed plan to cancelled. ok is false when it was in another state.
+func (s *Store) CancelChatPlan(ctx context.Context, id int64) (ChatPlan, bool, error) {
+	return found(scanChatPlan(s.pool.QueryRow(ctx, `update chat_plans set status = 'cancelled', updated_at = now()
+		where id = $1 and status in ('pending','failed') returning `+chatPlanCols, id)))
+}
+
+// SupersedeChatPlans moves the item's pending and failed plans to superseded and returns those rows, oldest first.
+func (s *Store) SupersedeChatPlans(ctx context.Context, proposalID int64) ([]ChatPlan, error) {
+	rows, err := s.pool.Query(ctx, `update chat_plans set status = 'superseded', updated_at = now()
+		where proposal_id = $1 and status in ('pending','failed') returning `+chatPlanCols, proposalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ChatPlan
+	for rows.Next() {
+		p, err := scanChatPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }
 
 // ---- plan launches ----

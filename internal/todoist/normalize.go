@@ -50,6 +50,21 @@ func PriorityToAPI(p string) (int, bool) {
 	return 0, false
 }
 
+// PriorityFromAPI converts the API value to "p1".."p4" (4 is p1); "" for any other value.
+func PriorityFromAPI(api int) string {
+	switch api {
+	case 4:
+		return "p1"
+	case 3:
+		return "p2"
+	case 2:
+		return "p3"
+	case 1:
+		return "p4"
+	}
+	return ""
+}
+
 // fingerprintView fixes field order and shape for Fingerprint.
 type fingerprintView struct {
 	Content     string   `json:"content"`

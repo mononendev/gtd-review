@@ -118,3 +118,11 @@ func TestIsNextHolder(t *testing.T) {
 		}
 	}
 }
+
+func TestPriorityFromAPI(t *testing.T) {
+	for api, want := range map[int]string{4: "p1", 3: "p2", 2: "p3", 1: "p4", 0: "", 5: ""} {
+		if got := PriorityFromAPI(api); got != want {
+			t.Errorf("PriorityFromAPI(%d) = %q, want %q", api, got, want)
+		}
+	}
+}
