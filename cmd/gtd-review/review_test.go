@@ -171,7 +171,7 @@ func TestRunReview(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	fp.usage = proposer.Usage{Calls: 6, InputTokens: 100, CacheReadTokens: 500, OutputTokens: 60}
-	err := runReview(context.Background(), review.New(td.serve(t), testVault(t), fp, review.Options{}), &out)
+	err := runReview(context.Background(), review.New(td.serve(t), testVault(t), proposer.Single(fp), review.Options{}), &out)
 	if err != nil {
 		t.Fatal(err)
 	}

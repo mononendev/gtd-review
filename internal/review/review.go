@@ -46,23 +46,23 @@ type Options struct {
 
 // Runner proposes for Inbox items.
 type Runner struct {
-	todo todoist.API
-	v    *vault.Vault
-	p    proposer.Proposer
-	opts Options
+	todo   todoist.API
+	v      *vault.Vault
+	routes proposer.Routes
+	opts   Options
 
 	retries atomic.Int64 // validation retries so far
 }
 
 // New returns a Runner.
-func New(todo todoist.API, v *vault.Vault, p proposer.Proposer, opts Options) *Runner {
+func New(todo todoist.API, v *vault.Vault, routes proposer.Routes, opts Options) *Runner {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Runner{todo: todo, v: v, p: p, opts: opts}
+	return &Runner{todo: todo, v: v, routes: routes, opts: opts}
 }
 
 // Context is the live data of one review: the cached prompt context plus what the rules need.
@@ -276,14 +276,14 @@ func recentNotes(entries []vault.NoteEntry, n int) []string {
 
 // Warms reports whether the proposer gains from Warm.
 func (r *Runner) Warms() bool {
-	_, ok := r.p.(proposer.Warmer)
+	_, ok := r.routes.For("inbox").(proposer.Warmer)
 	return ok
 }
 
 // Warm loads the review's system prompt into the proposer's cache. It does nothing when the proposer is not a
 // proposer.Warmer. c is not changed.
 func (r *Runner) Warm(ctx context.Context, c *Context) error {
-	w, ok := r.p.(proposer.Warmer)
+	w, ok := r.routes.For("inbox").(proposer.Warmer)
 	if !ok {
 		return nil
 	}
@@ -327,7 +327,7 @@ func (r *Runner) ScanDailyNotes(ctx context.Context) (actions []proposer.Scanned
 	if len(notes) == 0 {
 		return nil, nil, nil
 	}
-	scanner, ok := r.p.(proposer.NoteScanner)
+	scanner, ok := r.routes.For("notes_candidate").(proposer.NoteScanner)
 	if !ok {
 		return nil, nil, errors.New("review: the proposer cannot scan notes")
 	}
@@ -553,7 +553,7 @@ func (r *Runner) check(c *Context, it Item, p proposer.Proposal, state *proposer
 // (see retry). The code never repairs a proposal itself.
 func (r *Runner) ProposeItem(ctx context.Context, c *Context, it Item, state *proposer.RuleState) (proposer.Proposal, string, error) {
 	ctx = proposer.WithPromptContext(ctx, &c.Prompt)
-	raw, err := r.p.Propose(ctx, it.Input)
+	raw, err := r.routes.For(sourceKind(it.Input.Source)).Propose(ctx, it.Input)
 	if err != nil {
 		return proposer.Proposal{}, "", err
 	}
@@ -567,7 +567,7 @@ func (r *Runner) ProposeItem(ctx context.Context, c *Context, it Item, state *pr
 // against it.
 func (r *Runner) ReviseItem(ctx context.Context, c *Context, it Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error) {
 	ctx = proposer.WithPromptContext(ctx, &c.Prompt)
-	raw, err := r.p.Revise(ctx, it.Input, history, userMessage)
+	raw, err := r.routes.For(sourceKind(it.Input.Source)).Revise(ctx, it.Input, history, userMessage)
 	if err != nil {
 		return proposer.Proposal{}, "", err
 	}
@@ -593,7 +593,7 @@ func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []propose
 	}
 	turns = append(turns, at, proposer.Turn{Role: proposer.RoleRejected, Content: validationErr})
 	r.retries.Add(1)
-	again, err := r.p.Revise(ctx, it.Input, turns, "")
+	again, err := r.routes.For(sourceKind(it.Input.Source)).Revise(ctx, it.Input, turns, "")
 	if err != nil {
 		r.opts.Logger.Warn("validation retry failed", "task_id", it.Task.ID, "err", err)
 		return p, problem
@@ -602,10 +602,24 @@ func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []propose
 	return r.check(c, it, again, state)
 }
 
-// Usage returns the proposer's token totals so far, or zero when the proposer does not count tokens.
-func (r *Runner) Usage() proposer.Usage {
-	if u, ok := r.p.(proposer.UsageReporter); ok {
-		return u.Totals()
+// sourceKind maps an item source to the review kind whose route answers it.
+func sourceKind(source string) string {
+	switch source {
+	case proposer.SourceCapture:
+		return "capture"
+	case proposer.SourceActivate:
+		return "someday_activate"
 	}
-	return proposer.Usage{}
+	return "inbox"
+}
+
+// Usage returns the token totals so far of every distinct proposer that counts tokens.
+func (r *Runner) Usage() proposer.Usage {
+	var sum proposer.Usage
+	for _, p := range r.routes.Distinct() {
+		if u, ok := p.(proposer.UsageReporter); ok {
+			sum = sum.Add(u.Totals())
+		}
+	}
+	return sum
 }

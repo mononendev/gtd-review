@@ -33,7 +33,7 @@ func scanRunner(t *testing.T, p proposer.Proposer) (*Runner, *vault.Vault, strin
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 6, 19, 0, 0, 0, time.UTC) // Sunday
-	return New(fakeTodo{}, v, p, Options{Now: func() time.Time { return now }}), v, dir
+	return New(fakeTodo{}, v, proposer.Single(p), Options{Now: func() time.Time { return now }}), v, dir
 }
 
 func writeDaily(t *testing.T, v *vault.Vault, name, body string) {

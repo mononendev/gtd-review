@@ -62,7 +62,7 @@ func TestInboxOrderCaptureFallbackAndFingerprint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := New(fakeTodo{captureErr: errors.New("activity log down")}, v, fakeProposer{}, Options{})
+	r := New(fakeTodo{captureErr: errors.New("activity log down")}, v, proposer.Single(fakeProposer{}), Options{})
 	items, err := r.Inbox(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestProposeAndReviseUpdateState(t *testing.T) {
 		Action: proposer.ActionTask, Project: ptr("Cars"), Priority: ptr("p1"), Next: true,
 		Labels: []string{}, FirstActions: []string{}, Reason: "r",
 	}
-	r := New(fakeTodo{}, v, fakeProposer{p: next}, Options{})
+	r := New(fakeTodo{}, v, proposer.Single(fakeProposer{p: next}), Options{})
 	c, err := r.LoadContext(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestProposeAndReviseUpdateState(t *testing.T) {
 	}
 	bad := next
 	bad.Priority = nil
-	r = New(fakeTodo{}, v, fakeProposer{p: bad}, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(fakeProposer{p: bad}), Options{})
 	if _, problem, err := r.ProposeItem(context.Background(), c, it, c.NewRuleState()); err != nil || problem != "invalid: task needs a priority" {
 		t.Errorf("invalid: problem %q err %v", problem, err)
 	}
@@ -144,7 +144,7 @@ func TestCaptureItemAndProposal(t *testing.T) {
 		Action: proposer.ActionNote, Labels: []string{}, FirstActions: []string{}, Reason: "r",
 		Note: &proposer.NoteProposal{Path: "Swole/Bench press.md", Mode: proposer.NoteAppend, Title: "11-30", Body: "5x5 at 80kg"},
 	}
-	r := New(fakeTodo{}, v, fakeProposer{p: note}, Options{})
+	r := New(fakeTodo{}, v, proposer.Single(fakeProposer{p: note}), Options{})
 	it, err := r.Capture(context.Background(), "  bench press 5x5 at 80kg ")
 	if err != nil {
 		t.Fatal(err)
@@ -172,13 +172,13 @@ func TestCaptureItemAndProposal(t *testing.T) {
 
 	// Capture validation: a task answer is a problem, and a missing append target too.
 	task := proposer.Proposal{Action: proposer.ActionTask, Project: ptr("Cars"), Priority: ptr("p3"), Labels: []string{}, FirstActions: []string{}, Reason: "r"}
-	r = New(fakeTodo{}, v, fakeProposer{p: task}, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(fakeProposer{p: task}), Options{})
 	if _, problem, _ := r.ProposeItem(context.Background(), c, it, nil); problem != "invalid: a vault capture can only be note or unsure, not \"task\"" {
 		t.Errorf("task answer: problem %q", problem)
 	}
 	missing := note
 	missing.Note = &proposer.NoteProposal{Path: "Swole/none.md", Mode: proposer.NoteAppend, Title: "t", Body: "b"}
-	r = New(fakeTodo{}, v, fakeProposer{p: missing}, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(fakeProposer{p: missing}), Options{})
 	if _, problem, _ := r.ProposeItem(context.Background(), c, it, nil); problem == "" {
 		t.Error("append to a missing note accepted")
 	}
@@ -191,7 +191,7 @@ func TestCaptureDailyNoteFirstAndLocation(t *testing.T) {
 	utc := time.Date(2026, 12, 1, 3, 30, 0, 0, time.UTC)
 	ny, _ := time.LoadLocation("America/New_York")
 	newRunner := func(p proposer.Proposal) *Runner {
-		return New(fakeTodo{}, v, fakeProposer{p: p}, Options{Now: func() time.Time { return utc }, Location: ny})
+		return New(fakeTodo{}, v, proposer.Single(fakeProposer{p: p}), Options{Now: func() time.Time { return utc }, Location: ny})
 	}
 	journal := proposer.Proposal{Action: proposer.ActionNote, Labels: []string{}, FirstActions: []string{}, Reason: "r"}
 	journal.Note = &proposer.NoteProposal{Path: vault.DailyDir + "/11-30-2026.md", Mode: proposer.NoteCreate, Title: "Day", Body: "walk"}
@@ -305,7 +305,7 @@ func TestValidationRetry(t *testing.T) {
 
 	// Propose: the first answer has no note object; the retry carries the error and the rejected answer.
 	cl, bodies := retryServer(t, noNoteJSON, goodNoteJSON)
-	r := New(fakeTodo{}, v, cl, Options{})
+	r := New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	p, problem, err := r.ProposeItem(ctx, c, it, c.NewRuleState())
 	if err != nil || problem != "" || p.Note == nil || p.Note.Body != "fetched text" {
 		t.Fatalf("propose: %+v problem %q err %v", p, problem, err)
@@ -324,7 +324,7 @@ func TestValidationRetry(t *testing.T) {
 
 	// Revise: the retry keeps the history and the user's message before the rejected answer.
 	cl, bodies = retryServer(t, noNoteJSON, goodNoteJSON)
-	r = New(fakeTodo{}, v, cl, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	hist := []proposer.Turn{{Role: proposer.RoleAssistant, Content: "{}"}}
 	p, problem, err = r.ReviseItem(ctx, c, it, hist, "note the linked content", c.NewRuleState())
 	if err != nil || problem != "" || p.Note == nil {
@@ -340,7 +340,7 @@ func TestValidationRetry(t *testing.T) {
 
 	// A second invalid answer is returned as the problem (one retry only).
 	cl, bodies = retryServer(t, noNoteJSON)
-	r = New(fakeTodo{}, v, cl, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	if _, problem, err = r.ProposeItem(ctx, c, it, c.NewRuleState()); err != nil || problem != "invalid: note needs a note object" {
 		t.Errorf("second failure: problem %q err %v", problem, err)
 	}
@@ -350,7 +350,7 @@ func TestValidationRetry(t *testing.T) {
 
 	// A rule problem (valid proposal) is not retried.
 	cl, bodies = retryServer(t, goodNoteJSON)
-	r = New(fakeTodo{}, v, cl, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	if _, problem, _ = r.ProposeItem(ctx, c, it, c.NewRuleState()); problem != "" || len(*bodies) != 1 {
 		t.Errorf("valid answer retried: problem %q requests %d", problem, len(*bodies))
 	}
@@ -363,7 +363,7 @@ func TestValidationRetryFailureKeepsFirstProblem(t *testing.T) {
 	it := Item{Task: todoist.Task{ID: "a", Content: "x"}, Input: proposer.ProposalInput{TaskID: "a", Content: "x"}}
 	// The second response is not JSON: the retry call errors, the first problem stands.
 	cl, _ := retryServer(t, noNoteJSON, "not json")
-	r := New(fakeTodo{}, v, cl, Options{})
+	r := New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	_, problem, err := r.ProposeItem(context.Background(), c, it, c.NewRuleState())
 	if err != nil || problem != "invalid: note needs a note object" {
 		t.Errorf("problem %q err %v", problem, err)
@@ -383,7 +383,7 @@ func TestLoadContextNoteIndex(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "10-Resources/Personal"), 0o755)
 	os.WriteFile(filepath.Join(root, "10-Resources/Personal/Social & Philosophy.md"), []byte("# S"), 0o644)
 	v, _ := vault.Open(root)
-	c, err := New(fakeTodo{}, v, fakeProposer{}, Options{}).LoadContext(context.Background())
+	c, err := New(fakeTodo{}, v, proposer.Single(fakeProposer{}), Options{}).LoadContext(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,7 @@ func TestLoadContextRecentNotes(t *testing.T) {
 		os.Chtimes(p, mt, mt)
 	}
 	v, _ := vault.Open(root)
-	c, err := New(fakeTodo{}, v, fakeProposer{}, Options{}).LoadContext(context.Background())
+	c, err := New(fakeTodo{}, v, proposer.Single(fakeProposer{}), Options{}).LoadContext(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestExcludeTaskIDsSkipsExamplesAndNextHolders(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
 	}
 	v, _ := vault.Open(root)
-	r := New(exampleTodo{}, v, fakeProposer{}, Options{ExcludeTaskIDs: []string{"x2"}})
+	r := New(exampleTodo{}, v, proposer.Single(fakeProposer{}), Options{ExcludeTaskIDs: []string{"x2"}})
 	c, err := r.LoadContext(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -481,7 +481,7 @@ func TestReplayItem(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "10-Resources"), 0o755)
 	os.WriteFile(filepath.Join(root, "10-Resources/printer.md"), []byte("# Printer calibration\nbed leveling steps\n"), 0o644)
 	v, _ := vault.Open(root)
-	r := New(fakeTodo{}, v, fakeProposer{}, Options{Now: func() time.Time { return time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC) }})
+	r := New(fakeTodo{}, v, proposer.Single(fakeProposer{}), Options{Now: func() time.Time { return time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC) }})
 	added := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	it := r.ReplayItem("e1", "printer bed leveling", added)
 	if it.Task.ID != "e1" || it.Capture != "printer bed leveling" || it.Input.TaskID != "e1" || it.Input.Content != "printer bed leveling" ||
@@ -502,7 +502,7 @@ func TestValidationRetriesCounter(t *testing.T) {
 	c.Prompt.Projects = []proposer.ProjectInfo{{Name: "Inbox"}}
 	it := Item{Task: todoist.Task{ID: "a", Content: "x"}, Input: proposer.ProposalInput{TaskID: "a", Content: "x"}}
 	cl, _ := retryServer(t, noNoteJSON, goodNoteJSON)
-	r := New(fakeTodo{}, v, cl, Options{})
+	r := New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	if _, _, err := r.ProposeItem(context.Background(), c, it, c.NewRuleState()); err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +510,7 @@ func TestValidationRetriesCounter(t *testing.T) {
 		t.Errorf("retries = %d, want 1", n)
 	}
 	cl, _ = retryServer(t, goodNoteJSON)
-	r = New(fakeTodo{}, v, cl, Options{})
+	r = New(fakeTodo{}, v, proposer.Single(cl), Options{})
 	r.ProposeItem(context.Background(), c, it, c.NewRuleState())
 	if n := r.ValidationRetries(); n != 0 {
 		t.Errorf("retries = %d, want 0", n)
@@ -534,7 +534,7 @@ func TestCandidatesFollowLinks(t *testing.T) {
 		}
 	}
 	v, _ := vault.Open(root)
-	r := New(fakeTodo{}, v, fakeProposer{}, Options{})
+	r := New(fakeTodo{}, v, proposer.Single(fakeProposer{}), Options{})
 	it, err := r.Item(context.Background(), todoist.Task{ID: "t", Content: "zebra", Description: "check [[Ceph]] and [[Missing]]"})
 	if err != nil {
 		t.Fatal(err)
@@ -589,7 +589,7 @@ func TestLoadContextSkipsArchivedAndDeleted(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644)
 	}
 	v, _ := vault.Open(root)
-	c, err := New(archivedTodo{}, v, fakeProposer{}, Options{}).LoadContext(context.Background())
+	c, err := New(archivedTodo{}, v, proposer.Single(fakeProposer{}), Options{}).LoadContext(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -617,9 +617,56 @@ func TestInboxCommentErrorFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := New(fakeTodo{commentsErr: errors.New("boom")}, v, fakeProposer{}, Options{})
+	r := New(fakeTodo{commentsErr: errors.New("boom")}, v, proposer.Single(fakeProposer{}), Options{})
 	_, err = r.Inbox(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "review: comments of task") {
 		t.Fatalf("err = %v, want review: comments of task", err)
+	}
+}
+
+// namedProposer answers with its own name in the proposal's question so tests see which route ran.
+type namedProposer struct {
+	name  string
+	calls *[]string
+	usage proposer.Usage
+}
+
+func (n *namedProposer) Propose(context.Context, proposer.ProposalInput) (proposer.Proposal, error) {
+	*n.calls = append(*n.calls, n.name)
+	return proposer.Proposal{}, nil
+}
+func (n *namedProposer) Revise(ctx context.Context, in proposer.ProposalInput, _ []proposer.Turn, _ string) (proposer.Proposal, error) {
+	return n.Propose(ctx, in)
+}
+func (n *namedProposer) Totals() proposer.Usage { return n.usage }
+
+func TestProposeItemUsesRouteOfSource(t *testing.T) {
+	v, _ := vault.Open(t.TempDir())
+	var calls []string
+	def := &namedProposer{name: "default", calls: &calls}
+	capt := &namedProposer{name: "capture", calls: &calls}
+	act := &namedProposer{name: "activate", calls: &calls}
+	r := New(fakeTodo{}, v, proposer.Routes{Default: def, ByKind: map[string]proposer.Proposer{"capture": capt, "someday_activate": act}}, Options{})
+	c := &Context{}
+	for _, src := range []string{proposer.SourceCapture, proposer.SourceInbox, proposer.SourceActivate} {
+		it := Item{Input: proposer.ProposalInput{Source: src, Content: "x"}}
+		if _, _, err := r.ProposeItem(context.Background(), c, it, c.NewRuleState()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The empty proposal fails validation, so each item is asked twice (propose, then the retry), on the same route.
+	if got := strings.Join(calls, ","); got != "capture,capture,default,default,activate,activate" {
+		t.Errorf("routes called = %s", got)
+	}
+}
+
+func TestUsageCountsSharedProposerOnce(t *testing.T) {
+	v, _ := vault.Open(t.TempDir())
+	var calls []string
+	shared := &namedProposer{name: "s", calls: &calls, usage: proposer.Usage{Calls: 3}}
+	other := &namedProposer{name: "o", calls: &calls, usage: proposer.Usage{Calls: 2}}
+	r := New(fakeTodo{}, v, proposer.Routes{Default: shared, ByKind: map[string]proposer.Proposer{"overdue": shared, "zombie": other}}, Options{})
+	if u := r.Usage(); u.Calls != 5 {
+		t.Errorf("usage calls = %d, want 5", u.Calls)
 	}
 }

@@ -89,7 +89,7 @@ func TestRunEval(t *testing.T) {
 		ids[i] = it.ID
 	}
 	td := fakeTodoist{}
-	r := review.New(td.serve(t), testVault(t), fp, review.Options{ExcludeTaskIDs: ids})
+	r := review.New(td.serve(t), testVault(t), proposer.Single(fp), review.Options{ExcludeTaskIDs: ids})
 	var out, jsonl bytes.Buffer
 	if err := runEval(context.Background(), r, items, "local", "qwen", &out, &jsonl); err != nil {
 		t.Fatal(err)

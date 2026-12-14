@@ -83,7 +83,7 @@ func evalCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg, err := config.LoadWithOverrides(map[string]string{config.EnvProposer: proposerName}, config.EvalNeeds)
+			cfg, err := config.LoadWithOverrides(map[string]string{config.EnvProposer: proposerName, config.EnvModelRoutes: ""}, config.EvalNeeds)
 			if err != nil {
 				return err
 			}
@@ -103,7 +103,7 @@ func evalCmd() *cobra.Command {
 			if cfg.Proposer == config.ProposerLocal {
 				model = cfg.LocalModel
 			}
-			r := review.New(todoist.New(cfg.TodoistToken), v, newProposer(cfg), review.Options{Location: loc, ExcludeTaskIDs: ids, SubtaskProjects: cfg.SubtaskProjects})
+			r := review.New(todoist.New(cfg.TodoistToken), v, newRoutes(cfg), review.Options{Location: loc, ExcludeTaskIDs: ids, SubtaskProjects: cfg.SubtaskProjects})
 			var jsonl io.Writer
 			if outPath != "" {
 				f, err := os.Create(outPath)

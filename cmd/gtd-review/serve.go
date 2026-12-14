@@ -66,7 +66,7 @@ func serveCmd() *cobra.Command {
 			if _, err := plansession.LoadTemplate(cfg.AssistPromptPath); err != nil {
 				return err
 			}
-			runner := review.New(todo, v, newProposer(cfg), review.Options{Location: loc, SubtaskProjects: cfg.SubtaskProjects})
+			runner := review.New(todo, v, newRoutes(cfg), review.Options{Location: loc, SubtaskProjects: cfg.SubtaskProjects})
 			applier := apply.New(apply.Deps{
 				Store: st, Todoist: todo, Vault: v, Mode: cfg.WriteMode,
 				ObsidianVaultName: cfg.ObsidianVaultName, Location: loc, SubtaskProjects: cfg.SubtaskProjects,

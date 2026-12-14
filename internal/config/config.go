@@ -44,6 +44,7 @@ const (
 	EnvLocalTimeout      = "GTD_REVIEW_LOCAL_TIMEOUT"
 	EnvLocalThinking     = "GTD_REVIEW_LOCAL_THINKING"
 	EnvProposerFallback  = "GTD_REVIEW_PROPOSER_FALLBACK"
+	EnvModelRoutes       = "GTD_REVIEW_MODEL_ROUTES"
 
 	EnvCoverageExcludedProjects = "GTD_REVIEW_COVERAGE_EXCLUDED_PROJECTS"
 	EnvSweepExcludedPrefixes    = "GTD_REVIEW_SWEEP_EXCLUDED_PREFIXES"
@@ -102,6 +103,51 @@ const (
 	ProposerLocal  ProposerKind = "local"
 )
 
+// ModelRoute is the proposer for one review kind. An empty Model is the provider's default model:
+// GTD_REVIEW_MODEL for claude, GTD_REVIEW_LOCAL_MODEL for local.
+type ModelRoute struct {
+	Provider ProposerKind
+	Model    string
+}
+
+// ModelRouteKinds are the review kinds GTD_REVIEW_MODEL_ROUTES may name: the store proposal kinds.
+var ModelRouteKinds = []string{"inbox", "overdue", "next_coverage", "next_multiple", "zombie", "someday_list", "someday_activate", "someday_stale", "waiting_for", "notes_candidate", "brain_dump", "link_edit", "dead_link", "orphan_note", "capture", "assist_result"}
+
+// parseModelRoutes parses kind=provider[:model] entries separated by commas.
+func parseModelRoutes(raw string) (map[string]ModelRoute, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	routes := map[string]ModelRoute{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		kind, route, ok := strings.Cut(entry, "=")
+		kind, route = strings.TrimSpace(kind), strings.TrimSpace(route)
+		provider, model, hasModel := strings.Cut(route, ":")
+		provider, model = strings.TrimSpace(provider), strings.TrimSpace(model)
+		if !ok || kind == "" || provider == "" {
+			return nil, fmt.Errorf("%s entry %q is not kind=provider[:model]", EnvModelRoutes, entry)
+		}
+		if !slices.Contains(ModelRouteKinds, kind) {
+			return nil, fmt.Errorf("%s: unknown kind %q (known: %s)", EnvModelRoutes, kind, strings.Join(ModelRouteKinds, ", "))
+		}
+		if _, dup := routes[kind]; dup {
+			return nil, fmt.Errorf("%s: kind %q appears twice", EnvModelRoutes, kind)
+		}
+		switch ProposerKind(provider) {
+		case ProposerClaude, ProposerLocal:
+		default:
+			return nil, fmt.Errorf("%s: provider of %q must be %q or %q, got %q", EnvModelRoutes, kind, ProposerClaude, ProposerLocal, provider)
+		}
+		if hasModel && model == "" {
+			return nil, fmt.Errorf("%s: model of %q is empty", EnvModelRoutes, kind)
+		}
+		routes[kind] = ModelRoute{Provider: ProposerKind(provider), Model: model}
+	}
+	return routes, nil
+}
+
 // FallbackKind says what answers when the local proposer's endpoint is down.
 type FallbackKind string
 
@@ -140,7 +186,8 @@ type Config struct {
 	LocalAPIKey       string
 	LocalTimeout      time.Duration // per HTTP attempt
 	LocalThinking     bool
-	ProposerFallback  FallbackKind // asked when the local endpoint is unavailable; local proposer only
+	ModelRoutes       map[string]ModelRoute // per review kind; a kind without a route uses Proposer
+	ProposerFallback  FallbackKind          // asked when the local endpoint is unavailable; local proposer only
 
 	// Project rules (comma-separated in the environment; names and prefixes are matched as the bot documents).
 	CoverageExcludedProjects []string // projects the coverage check never flags
@@ -225,24 +272,42 @@ func load(getenv func(string) string, n Needs) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvProposer, ProposerClaude, ProposerLocal, c.Proposer)
 	}
+	routes, err := parseModelRoutes(getenv(EnvModelRoutes))
+	if err != nil {
+		return Config{}, err
+	}
+	c.ModelRoutes = routes
+	claudeUsed, localUsed, localDefaultModel := c.Proposer == ProposerClaude, c.Proposer == ProposerLocal, c.Proposer == ProposerLocal
+	for _, r := range routes {
+		switch r.Provider {
+		case ProposerClaude:
+			claudeUsed = true
+		case ProposerLocal:
+			localUsed = true
+			if r.Model == "" {
+				localDefaultModel = true
+			}
+		}
+	}
 	switch c.ProposerFallback {
 	case FallbackNone:
 	case FallbackClaude:
-		if c.Proposer != ProposerLocal {
-			return Config{}, fmt.Errorf("%s=%s needs %s=%s", EnvProposerFallback, FallbackClaude, EnvProposer, ProposerLocal)
+		if !localUsed {
+			return Config{}, fmt.Errorf("%s=%s needs %s=%s or a local route in %s", EnvProposerFallback, FallbackClaude, EnvProposer, ProposerLocal, EnvModelRoutes)
 		}
 	default:
 		return Config{}, fmt.Errorf("%s must be %q or %q, got %q", EnvProposerFallback, FallbackNone, FallbackClaude, c.ProposerFallback)
 	}
 	names := slices.Clone(n.Vars)
 	if n.Proposer {
-		if c.Proposer == ProposerLocal {
-			names = append(names, EnvLocalBaseURL, EnvLocalModel)
-			if c.ProposerFallback == FallbackClaude {
-				names = append(names, EnvAnthropicAPIKey)
-			}
-		} else {
+		if claudeUsed || c.ProposerFallback == FallbackClaude {
 			names = append(names, EnvAnthropicAPIKey)
+		}
+		if localUsed {
+			names = append(names, EnvLocalBaseURL)
+		}
+		if localDefaultModel {
+			names = append(names, EnvLocalModel)
 		}
 	}
 	if n.Discord {

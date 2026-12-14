@@ -228,7 +228,7 @@ func TestProposerFallback(t *testing.T) {
 		t.Errorf("local+claude with key: %q, %v", c.ProposerFallback, err)
 	}
 	_, err = load(env(map[string]string{EnvProposerFallback: "claude", EnvAnthropicAPIKey: "k"}), Needs{})
-	if err == nil || err.Error() != "GTD_REVIEW_PROPOSER_FALLBACK=claude needs GTD_REVIEW_PROPOSER=local" {
+	if err == nil || err.Error() != "GTD_REVIEW_PROPOSER_FALLBACK=claude needs GTD_REVIEW_PROPOSER=local or a local route in GTD_REVIEW_MODEL_ROUTES" {
 		t.Errorf("claude+claude: %v", err)
 	}
 	_, err = load(env(map[string]string{EnvProposerFallback: "gpt"}), Needs{})
@@ -324,5 +324,74 @@ func TestProjectListsParse(t *testing.T) {
 	d, err := load(env(nil), Needs{})
 	if err != nil || len(d.CoverageExcludedProjects)+len(d.SweepExcludedPrefixes)+len(d.SubtaskProjects)+len(d.OverviewProjects) != 0 || d.OverviewDir != "" {
 		t.Errorf("defaults not empty: %+v, %v", d, err)
+	}
+}
+
+func TestModelRoutes(t *testing.T) {
+	base := map[string]string{EnvAnthropicAPIKey: "a", EnvLocalBaseURL: "http://h/v1", EnvLocalModel: "m", EnvTodoistToken: "t"}
+	with := func(routes string, kv ...string) map[string]string {
+		m := map[string]string{EnvModelRoutes: routes}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return m
+	}
+	known := strings.Join(ModelRouteKinds, ", ")
+	for routes, want := range map[string]string{
+		"overdue":                      `GTD_REVIEW_MODEL_ROUTES entry "overdue" is not kind=provider[:model]`,
+		"=local":                       `GTD_REVIEW_MODEL_ROUTES entry "=local" is not kind=provider[:model]`,
+		"overdue=":                     `GTD_REVIEW_MODEL_ROUTES entry "overdue=" is not kind=provider[:model]`,
+		"overdue=:m":                   `GTD_REVIEW_MODEL_ROUTES entry "overdue=:m" is not kind=provider[:model]`,
+		"nope=local":                   `GTD_REVIEW_MODEL_ROUTES: unknown kind "nope" (known: ` + known + `)`,
+		"overdue=local,overdue=claude": `GTD_REVIEW_MODEL_ROUTES: kind "overdue" appears twice`,
+		"overdue=lokal":                `GTD_REVIEW_MODEL_ROUTES: provider of "overdue" must be "claude" or "local", got "lokal"`,
+		"overdue=local:":               `GTD_REVIEW_MODEL_ROUTES: model of "overdue" is empty`,
+	} {
+		if _, err := load(env(with(routes)), ReviewNeeds); err == nil || err.Error() != want {
+			t.Errorf("%q: got %v, want %q", routes, err, want)
+		}
+	}
+	c, err := load(env(with(" overdue = local:qwen3:30b , zombie=claude ")), ReviewNeeds)
+	if err != nil || c.ModelRoutes["overdue"] != (ModelRoute{ProposerLocal, "qwen3:30b"}) || c.ModelRoutes["zombie"] != (ModelRoute{Provider: ProposerClaude}) {
+		t.Errorf("routes = %+v, %v", c.ModelRoutes, err)
+	}
+	if c, err = load(env(with("  ")), ReviewNeeds); err != nil || c.ModelRoutes != nil {
+		t.Errorf("empty routes = %+v, %v", c.ModelRoutes, err)
+	}
+}
+
+func TestModelRoutesNeeds(t *testing.T) {
+	// A local route under a claude default needs the base URL, and the model unless the route names one.
+	m := map[string]string{EnvAnthropicAPIKey: "a", EnvTodoistToken: "t", EnvModelRoutes: "overdue=local"}
+	_, err := load(env(m), ReviewNeeds)
+	if err == nil || err.Error() != "missing required environment variables: "+EnvLocalBaseURL+", "+EnvLocalModel {
+		t.Errorf("got %v", err)
+	}
+	m[EnvModelRoutes] = "overdue=local:q"
+	_, err = load(env(m), ReviewNeeds)
+	if err == nil || err.Error() != "missing required environment variables: "+EnvLocalBaseURL {
+		t.Errorf("got %v", err)
+	}
+	m[EnvLocalBaseURL] = "http://h/v1"
+	if _, err = load(env(m), ReviewNeeds); err != nil {
+		t.Error(err)
+	}
+	// A local default with only claude routes needs the key.
+	m = map[string]string{EnvProposer: "local", EnvLocalBaseURL: "http://h/v1", EnvLocalModel: "m", EnvTodoistToken: "t", EnvModelRoutes: "overdue=claude"}
+	if _, err = load(env(m), ReviewNeeds); err == nil || !strings.Contains(err.Error(), EnvAnthropicAPIKey) {
+		t.Errorf("got %v", err)
+	}
+	// Fallback claude: valid with only a local route, invalid with none.
+	m = map[string]string{EnvAnthropicAPIKey: "a", EnvTodoistToken: "t", EnvLocalBaseURL: "http://h/v1", EnvLocalModel: "m", EnvProposerFallback: "claude"}
+	want := "GTD_REVIEW_PROPOSER_FALLBACK=claude needs GTD_REVIEW_PROPOSER=local or a local route in GTD_REVIEW_MODEL_ROUTES"
+	if _, err = load(env(m), ReviewNeeds); err == nil || err.Error() != want {
+		t.Errorf("got %v", err)
+	}
+	m[EnvModelRoutes] = "overdue=local"
+	if _, err = load(env(m), ReviewNeeds); err != nil {
+		t.Errorf("fallback with local route: %v", err)
 	}
 }
