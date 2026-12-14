@@ -487,6 +487,15 @@ func (f *fakeTodo) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.
 		}
 		return out, nil
 	}
+	if q.ProjectID != "" && q == (todoist.TaskQuery{ProjectID: q.ProjectID}) { // the tasks of a project
+		var out []todoist.Task
+		for _, t := range f.open {
+			if t.ProjectID == q.ProjectID {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	}
 	if q != (todoist.TaskQuery{}) {
 		return nil, fmt.Errorf("unexpected task query %+v", q)
 	}

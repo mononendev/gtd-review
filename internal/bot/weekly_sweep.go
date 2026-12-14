@@ -63,7 +63,12 @@ func parseNextMultiple(p store.Proposal) (coverageInfo, bool) {
 }
 
 func nextMultipleText(p store.Proposal) string {
-	return fmt.Sprintf("**%s**\nPick the one that stays next.", truncate(oneLine(p.RawContent), maxCapture))
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "**%s**\nPick the one that stays next.", truncate(oneLine(p.RawContent), maxCapture))
+	if c, ok := parseNextMultiple(p); ok {
+		writeOptionLines(&sb, c.Options)
+	}
+	return truncate(sb.String(), maxItemText)
 }
 
 func nextMultipleButtons(p store.Proposal) []discordgo.MessageComponent {
@@ -71,12 +76,8 @@ func nextMultipleButtons(p store.Proposal) []discordgo.MessageComponent {
 	if !ok || len(c.Options) == 0 {
 		return nil
 	}
-	opts := make([]discordgo.SelectMenuOption, 0, len(c.Options))
-	for _, o := range c.Options {
-		opts = append(opts, discordgo.SelectMenuOption{Label: o.Label, Value: o.ID})
-	}
 	return []discordgo.MessageComponent{row(discordgo.SelectMenu{
-		CustomID: customID(verbKeepNext, p.ID), Placeholder: "Pick the next action to keep", Options: opts,
+		CustomID: customID(verbKeepNext, p.ID), Placeholder: "Pick the next action to keep", Options: menuOptions(c.Options),
 	})}
 }
 
@@ -278,7 +279,7 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 	}
 	activity := lastActivity(tasks, completed)
 	return func(ctx context.Context) error {
-		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects))
+		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects), todoist.NewForest(tasks))
 		if err != nil || closed {
 			return err
 		}
@@ -300,6 +301,7 @@ func weeklySweepPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx
 // postSweepProject posts the summary of one project and its coverage, next-multiple and zombie items. activity is
 // lastActivity of every task.
 func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepProject, index []string, now time.Time, activity map[string]time.Time) (closed bool, err error) {
+	forest := todoist.NewForest(sp.tasks)
 	subtask := b.cfg.Projects.subtaskProject(sp.project.Name)
 	var holders []todoist.Task
 	for _, t := range sp.tasks {
@@ -318,13 +320,10 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 			}
 		}
 	case len(holders) >= 2:
-		slices.SortStableFunc(holders, byAddedThenID)
-		info := coverageInfo{Project: sp.project.Name}
-		for _, t := range holders {
+		ordered := treeOrder(holders)
+		info := coverageInfo{Project: sp.project.Name, Options: treeOptions(ordered[:min(len(ordered), maxSelectOptions)], forest, pickLabel)}
+		for _, t := range ordered {
 			info.Holders = append(info.Holders, t.ID)
-			if len(info.Options) < maxSelectOptions {
-				info.Options = append(info.Options, pickOption{ID: t.ID, Label: truncate(oneLine(t.Content), 100)})
-			}
 		}
 		raw, merr := json.Marshal(info)
 		if merr != nil {
@@ -351,7 +350,7 @@ func (b *Bot) postSweepProject(ctx context.Context, rev store.Review, sp sweepPr
 		return zombies[i].ID < zombies[j].ID
 	})
 	for _, t := range zombies {
-		if closed, err := b.postTaskRow(ctx, rev, store.ProposalZombie, t, zombieInfo{Project: sp.project.Name, Days: zombieDays(now, activity[t.ID])}); err != nil || closed {
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalZombie, t, forest.Lineage(t), zombieInfo{Project: sp.project.Name, Days: zombieDays(now, activity[t.ID])}); err != nil || closed {
 			return closed, err
 		}
 	}

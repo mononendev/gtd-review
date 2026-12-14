@@ -47,9 +47,7 @@ func somedayListText(p store.Proposal) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "**%s**", p.RawContent)
 	if l, ok := parseSomedayList(p); ok {
-		for _, o := range l.Options {
-			sb.WriteString("\n• " + o.Label)
-		}
+		writeOptionLines(&sb, l.Options)
 	}
 	return truncate(sb.String(), maxItemText)
 }
@@ -59,10 +57,7 @@ func somedayListButtons(p store.Proposal) []discordgo.MessageComponent {
 	if !ok || len(l.Options) == 0 {
 		return nil
 	}
-	opts := make([]discordgo.SelectMenuOption, 0, len(l.Options))
-	for _, o := range l.Options {
-		opts = append(opts, discordgo.SelectMenuOption{Label: o.Label, Value: o.ID})
-	}
+	opts := menuOptions(l.Options)
 	one := 1
 	return []discordgo.MessageComponent{
 		row(discordgo.SelectMenu{
@@ -167,10 +162,15 @@ func somedayPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx con
 			tasks = append(tasks, t)
 		}
 	}
-	slices.SortStableFunc(tasks, byAddedThenID)
+	slices.SortStableFunc(tasks, todoist.ByAddedThenID)
 	return func(ctx context.Context) error {
 		return b.postSomeday(ctx, rev, tasks)
 	}, nil
+}
+
+// somedayLabel is the label of a task in the Someday/Maybe list.
+func somedayLabel(t todoist.Task) string {
+	return fmt.Sprintf("%s · since %s", truncate(oneLine(t.Content), 80), t.AddedAt.Format("2006-01-02"))
 }
 
 func (b *Bot) postSomeday(ctx context.Context, rev store.Review, tasks []todoist.Task) error {
@@ -182,13 +182,10 @@ func (b *Bot) postSomeday(ctx context.Context, rev store.Review, tasks []todoist
 	if !b.sayIfOpen(ctx, rev.ID, rev.DiscordThreadID, head) {
 		return nil
 	}
-	for from := 0; from < len(tasks); from += maxSelectOptions {
-		chunk := tasks[from:min(from+maxSelectOptions, len(tasks))]
-		var list somedayList
-		for _, t := range chunk {
-			list.Options = append(list.Options, pickOption{ID: t.ID,
-				Label: fmt.Sprintf("%s · since %s", truncate(oneLine(t.Content), 80), t.AddedAt.Format("2006-01-02"))})
-		}
+	forest := todoist.NewForest(tasks)
+	from := 0
+	for _, chunk := range treeChunks(tasks, maxSelectOptions) {
+		list := somedayList{Options: treeOptions(chunk, forest, somedayLabel)}
 		raw, err := json.Marshal(list)
 		if err != nil {
 			return err
@@ -200,6 +197,7 @@ func (b *Bot) postSomeday(ctx context.Context, rev store.Review, tasks []todoist
 		if err != nil || closed {
 			return err
 		}
+		from += len(chunk)
 	}
 
 	now := b.cfg.Now()
@@ -217,7 +215,7 @@ func (b *Bot) postSomeday(ctx context.Context, rev store.Review, tasks []todoist
 		return nil
 	}
 	for _, t := range stale {
-		if closed, err := b.postTaskRow(ctx, rev, store.ProposalSomedayStale, t, staleInfoFor(now, t)); err != nil || closed {
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalSomedayStale, t, forest.Lineage(t), staleInfoFor(now, t)); err != nil || closed {
 			return err
 		}
 	}
@@ -279,6 +277,11 @@ func (b *Bot) onActivate(ctx context.Context, i *discordgo.Interaction, proposal
 			b.followup(i, fmt.Sprintf("Could not read task %s: %v", id, err))
 			continue
 		}
+		lineage, err := b.readLineage(ctx, task)
+		if err != nil {
+			b.followup(i, fmt.Sprintf("Could not read the subtasks of task %s: %v", id, err))
+			continue
+		}
 		it, err := b.rv.ActivationItem(ctx, task)
 		if err != nil {
 			b.followup(i, fmt.Sprintf("Could not prepare task %s: %v", id, err))
@@ -289,7 +292,7 @@ func (b *Bot) onActivate(ctx context.Context, i *discordgo.Interaction, proposal
 			b.followup(i, "Could not store the proposal: "+err.Error())
 			continue
 		}
-		row := taskRow(rev.ID, store.ProposalSomedayActivate, task, raw)
+		row := taskRow(rev.ID, store.ProposalSomedayActivate, task, lineage, raw)
 		row.Fingerprint, row.Problem = it.Fingerprint, problem
 		closed, err := b.insertAndPost(ctx, rev.DiscordThreadID, row)
 		if err != nil {

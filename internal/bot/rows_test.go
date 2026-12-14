@@ -1,6 +1,7 @@
 package bot
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -11,18 +12,28 @@ import (
 
 func TestTaskRow(t *testing.T) {
 	task := todoist.Task{ID: "t1", Content: "buy milk", ProjectID: "p1"}
-	row := taskRow(7, store.ProposalOverdue, task, []byte(`{"x":1}`))
+	row := taskRow(7, store.ProposalOverdue, task, todoist.Lineage{}, []byte(`{"x":1}`))
 	if row.TaskAddedAt != nil {
 		t.Errorf("zero AddedAt stored as %v, want nil", row.TaskAddedAt)
+	}
+	if row.TaskTree != nil {
+		t.Errorf("TaskTree of a task without a tree = %s, want nil", row.TaskTree)
 	}
 	if row.ReviewID != 7 || row.Kind != store.ProposalOverdue || row.TodoistTaskID != "t1" || row.TodoistProjectID != "p1" ||
 		row.RawContent != "buy milk" || row.Fingerprint != todoist.Fingerprint(task) || string(row.Proposal) != `{"x":1}` {
 		t.Errorf("row = %+v", row)
 	}
 	task.AddedAt = day(11, 3)
-	row = taskRow(7, store.ProposalOverdue, task, nil)
+	lineage := todoist.Lineage{
+		Ancestors: []todoist.TreeNode{{ID: "p", Content: "parent"}},
+		Subtasks:  []todoist.TreeNode{{ID: "c", Content: "child", Children: []todoist.TreeNode{{ID: "g", Content: "grandchild"}}}},
+	}
+	row = taskRow(7, store.ProposalOverdue, task, lineage, nil)
 	if row.TaskAddedAt == nil || !row.TaskAddedAt.Equal(day(11, 3)) {
 		t.Errorf("TaskAddedAt = %v, want %v", row.TaskAddedAt, day(11, 3))
+	}
+	if got := lineageOf(row); !reflect.DeepEqual(got, lineage) {
+		t.Errorf("stored lineage = %+v, want %+v", got, lineage)
 	}
 }
 

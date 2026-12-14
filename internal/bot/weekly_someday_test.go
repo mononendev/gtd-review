@@ -93,6 +93,50 @@ func TestSomedayPhaseListsInChunksOf25AndStaleItems(t *testing.T) {
 	}
 }
 
+func TestSomedayListShowsSubtaskTrees(t *testing.T) {
+	e := newEnv(t)
+	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "sd", Name: "Someday/Maybe"}}
+	for _, task := range []todoist.Task{
+		{ID: "tq", Content: "Taqueria", ProjectID: "sd", AddedAt: day(11, 3)},
+		{ID: "pt", Content: "take practice test", ProjectID: "sd", ParentID: "c2", AddedAt: day(11, 2)},
+		{ID: "c2", Content: "complete 2 sections", ProjectID: "sd", ParentID: "ck", AddedAt: day(11, 1)},
+		{ID: "ck", Content: "Complete CKA", ProjectID: "sd", AddedAt: day(6, 1)},
+	} {
+		e.todo.open = append(e.todo.open, task)
+		e.todo.tasks[task.ID] = task
+	}
+	r := e.startWeekly()
+	lists := e.kindRows(r.ID, store.ProposalSomedayList)
+	if len(lists) != 1 {
+		t.Fatalf("list rows = %+v", lists)
+	}
+	m := e.dc.msg(lists[0].DiscordMessageID)
+	contains(t, m.Content, strings.Join([]string{
+		"• Complete CKA · since 2026-06-01",
+		treeListIndent + treeLast + "complete 2 sections · since 2026-11-01",
+		treeListIndent + treeGap + treeLast + "take practice test · since 2026-11-02",
+		"• Taqueria · since 2026-11-03",
+	}, "\n"))
+	opts := selectOptions(m.Comps)
+	var values []string
+	for _, o := range opts {
+		values = append(values, o.Value)
+	}
+	if want := []string{"ck", "c2", "pt", "tq"}; !slices.Equal(values, want) {
+		t.Fatalf("option order = %v, want %v", values, want)
+	}
+	if o := opts[2]; o.Label != "↳ take practice test · since 2026-11-02" || o.Description != "Complete CKA"+treePathSep+"complete 2 sections" {
+		t.Fatalf("subtask option = %+v", o)
+	}
+
+	stale := e.kindRows(r.ID, store.ProposalSomedayStale)
+	if len(stale) != 1 || stale[0].TodoistTaskID != "ck" {
+		t.Fatalf("stale rows = %+v", stale)
+	}
+	contains(t, e.dc.msg(stale[0].DiscordMessageID).Content,
+		"**Complete CKA**", "\n"+treeLast+"complete 2 sections\n"+treeGap+treeLast+"take practice test")
+}
+
 func TestSomedayMissingProjectCouldNotStart(t *testing.T) {
 	e := newEnv(t)
 	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}}

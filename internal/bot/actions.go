@@ -167,7 +167,11 @@ func (b *Bot) restale(ctx context.Context, rev store.Review, old store.Proposal,
 func (b *Bot) restaleInbox(ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 	fp := todoist.Fingerprint(*res.Task)
 	raw, problem := b.reproposal(ctx, old.Kind, *res.Task)
-	np, err := b.st.MarkStale(ctx, old.ID, fp, res.Task.Content, raw, problem)
+	lineage, err := b.readLineage(ctx, *res.Task)
+	if err != nil {
+		return err
+	}
+	np, err := b.st.MarkStale(ctx, old.ID, fp, res.Task.Content, treeJSON(lineage), raw, problem)
 	if err != nil {
 		return fmt.Errorf("mark stale: %w", err)
 	}

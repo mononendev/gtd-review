@@ -174,16 +174,30 @@ func (b *Bot) onAssistAutocomplete(i *discordgo.Interaction) {
 	if len([]rune(typed)) >= 3 {
 		ctx, cancel := context.WithTimeout(b.ctx, autocompleteBudget)
 		defer cancel()
+		type allTasks struct {
+			tasks []todoist.Task
+			err   error
+		}
+		allCh := make(chan allTasks, 1)
+		go func() {
+			tasks, err := b.todo.ListTasks(ctx, todoist.TaskQuery{})
+			allCh <- allTasks{tasks, err}
+		}()
 		tasks, err := b.todo.ListTasksByFilter(ctx, "search: "+typed)
 		if err != nil {
 			b.log.Warn("bot: assist autocomplete", "err", err)
 		}
+		all := <-allCh
+		if all.err != nil {
+			b.log.Warn("bot: assist autocomplete tree", "err", all.err)
+		}
+		forest := todoist.NewForest(all.tasks) // empty on error: the choices show bare titles
 		for _, t := range tasks {
 			if len(choices) == maxSelectOptions {
 				break
 			}
 			choices = append(choices, &discordgo.ApplicationCommandOptionChoice{
-				Name: truncate(oneLine(t.Content), maxOptionText), Value: t.ID,
+				Name: pathChoiceName(forest.Ancestors(t), t.Content), Value: t.ID,
 			})
 		}
 	}
@@ -224,9 +238,13 @@ func (b *Bot) deliverResult(ctx context.Context, l store.Launch, row store.Relay
 		case err != nil:
 			return "", err
 		}
+		lineage, err := b.readLineage(ctx, t)
+		if err != nil {
+			return "", err
+		}
 		p, err = b.st.InsertProposal(ctx, store.Proposal{
 			Kind: store.ProposalAssistResult, TodoistTaskID: t.ID, TodoistProjectID: t.ProjectID,
-			RawContent: t.Content, TaskContent: t.Content, Fingerprint: todoist.Fingerprint(t),
+			RawContent: t.Content, TaskContent: t.Content, TaskTree: treeJSON(lineage), Fingerprint: todoist.Fingerprint(t),
 			Proposal: m.Result, Problem: problem,
 		})
 		if err != nil {
@@ -259,7 +277,7 @@ func launchRef(l store.Launch) *discordgo.MessageReference {
 // assistText renders an assist result: the task, the summary and one line per write ✅ Apply makes.
 func assistText(_ *Bot, p store.Proposal) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "🤖 **%s**", truncate(oneLine(p.TaskContent), maxAssistTitle))
+	sb.WriteString("🤖 " + treeAround(lineageOf(p), fmt.Sprintf("**%s**", truncate(oneLine(p.TaskContent), maxAssistTitle))))
 	if r, err := assist.Parse(p.Proposal); err == nil {
 		fmt.Fprintf(&sb, "\n%s", truncate(strings.TrimSpace(r.Summary), maxAssistSummary))
 		if r.Note != nil {
@@ -329,7 +347,13 @@ func (b *Bot) applyAssist(ctx context.Context, i *discordgo.Interaction, req app
 			b.followup(i, "Internal error: apply reported a stale result without the fresh task")
 			return
 		}
-		np, err := b.st.MarkStale(ctx, p.ID, todoist.Fingerprint(*res.Task), res.Task.Content, p.Proposal, p.Problem)
+		lineage, err := b.readLineage(ctx, *res.Task)
+		if err != nil {
+			b.log.Error("bot: read task tree", "proposal_id", p.ID, "err", err)
+			b.followup(i, "Internal error: "+err.Error())
+			return
+		}
+		np, err := b.st.MarkStale(ctx, p.ID, todoist.Fingerprint(*res.Task), res.Task.Content, treeJSON(lineage), p.Proposal, p.Problem)
 		if err != nil {
 			b.log.Error("bot: mark assist result stale", "proposal_id", p.ID, "err", err)
 			b.followup(i, "Internal error: "+err.Error())

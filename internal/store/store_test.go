@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,36 @@ func mustProposal(t *testing.T, s *store.Store, reviewID int64, fp string) store
 		t.Fatal(err)
 	}
 	return p
+}
+
+// sameJSON reports whether a and b decode to equal values (jsonb reorders keys and adds spaces).
+func sameJSON(t *testing.T, a, b json.RawMessage) bool {
+	t.Helper()
+	var av, bv any
+	if err := json.Unmarshal(a, &av); err != nil {
+		t.Fatalf("decode %s: %v", a, err)
+	}
+	if err := json.Unmarshal(b, &bv); err != nil {
+		t.Fatalf("decode %s: %v", b, err)
+	}
+	return reflect.DeepEqual(av, bv)
+}
+
+func TestInsertProposalKeepsTaskTree(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	r := mustReview(t, s, "daily")
+	tree := json.RawMessage(`{"ancestors":[{"id":"p","content":"parent"}],"subtasks":[{"id":"c","content":"child","children":[{"id":"g","content":"grandchild"}]}]}`)
+	p, err := s.InsertProposal(ctx, store.Proposal{ReviewID: r.ID, Kind: "inbox", TodoistTaskID: "t1", RawContent: "buy milk", TaskTree: tree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetProposal(ctx, p.ID); !sameJSON(t, got.TaskTree, tree) {
+		t.Errorf("task tree = %s, want %s", got.TaskTree, tree)
+	}
+	if bare := mustProposal(t, s, r.ID, "fp"); bare.TaskTree != nil {
+		t.Errorf("task tree of a row without one = %s, want nil", bare.TaskTree)
+	}
 }
 
 func TestOneOpenReview(t *testing.T) {
@@ -173,9 +204,13 @@ func TestMarkStale(t *testing.T) {
 	if err := s.SetReviewPhase(ctx, r.ID, 2); err != nil {
 		t.Fatal(err)
 	}
-	np, err := s.MarkStale(ctx, p.ID, "new", "fresh title", json.RawMessage(`{"action":"note"}`), "why")
+	tree := json.RawMessage(`{"ancestors":[{"id":"p","content":"parent"}]}`)
+	np, err := s.MarkStale(ctx, p.ID, "new", "fresh title", tree, json.RawMessage(`{"action":"note"}`), "why")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !sameJSON(t, np.TaskTree, tree) {
+		t.Errorf("new task tree = %s, want %s", np.TaskTree, tree)
 	}
 	if np.ID == p.ID || np.Status != "proposed" || np.Fingerprint != "new" || np.DiscordMessageID != "m1" ||
 		np.Problem != "why" || np.TodoistTaskID != "t1" || np.ReviewID != r.ID || np.RawContent != "buy milk" || np.TaskContent != "fresh title" {
@@ -210,7 +245,7 @@ func TestMarkStale(t *testing.T) {
 	if n, _ := s.OpenPhaseItemCount(ctx, r.ID, 2); n != 0 {
 		t.Errorf("open phase 2 items = %d, want 0", n)
 	}
-	if _, err := s.MarkStale(ctx, p.ID, "x", "", nil, ""); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.MarkStale(ctx, p.ID, "x", "", nil, nil, ""); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("MarkStale on stale err = %v", err)
 	}
 	if err := s.MarkGone(ctx, np.ID); err != nil {
@@ -1256,7 +1291,7 @@ func TestMarkStaleMovesChatPlans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	np, err := s.MarkStale(ctx, p.ID, "new", "", nil, "")
+	np, err := s.MarkStale(ctx, p.ID, "new", "", nil, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

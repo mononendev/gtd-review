@@ -170,8 +170,9 @@ func TestAssistCommand(t *testing.T) {
 
 func TestAssistAutocomplete(t *testing.T) {
 	e := newPlanEnv(t)
-	e.todo.tasks["t1"] = todoist.Task{ID: "t1", Content: "find cardiologist"}
+	e.todo.tasks["t1"] = todoist.Task{ID: "t1", Content: "find cardiologist", ParentID: "p"}
 	e.todo.tasks["t2"] = todoist.Task{ID: "t2", Content: "buy milk"}
+	e.todo.open = []todoist.Task{{ID: "p", Content: "health"}, e.todo.tasks["t1"]}
 	ac := func(typed string) []*discordgo.ApplicationCommandOptionChoice {
 		e.bot.HandleInteraction(&discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
 			ID: "i-ac", Token: "tok", Type: discordgo.InteractionApplicationCommandAutocomplete, ChannelID: testChannel,
@@ -190,7 +191,7 @@ func TestAssistAutocomplete(t *testing.T) {
 		t.Fatalf("short input searched: %v %v", got, e.todo.searches)
 	}
 	got := ac("cardio")
-	if len(got) != 1 || got[0].Name != "find cardiologist" || got[0].Value != "t1" {
+	if len(got) != 1 || got[0].Name != "health"+treePathSep+"find cardiologist" || got[0].Value != "t1" {
 		t.Fatalf("choices = %+v", got)
 	}
 	ac("card&io|(l)")

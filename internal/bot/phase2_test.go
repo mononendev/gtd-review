@@ -208,6 +208,23 @@ func (e *env) phase2Item(reviewID int64, key string) store.Proposal {
 	return store.Proposal{}
 }
 
+func TestOverdueSubtaskShowsItsTree(t *testing.T) {
+	e := newEnv(t)
+	e.todo.projects = []todoist.Project{{ID: "inbox", Name: "Inbox", InboxProject: true}, {ID: "tax", Name: "Taxes"}}
+	w2 := dueTask("w2", "gather W-2", "tax", "2026-11-10", day(11, 2))
+	w2.ParentID = "ft"
+	e.todo.overdueTasks = []todoist.Task{w2}
+	e.todo.open = []todoist.Task{
+		{ID: "ft", Content: "file taxes", ProjectID: "tax", AddedAt: day(11, 1)},
+		w2,
+		{ID: "env", Content: "find envelope", ProjectID: "tax", ParentID: "w2", AddedAt: day(11, 3)},
+	}
+	r := e.startThenFinishInbox()
+	row := e.phase2Item(r.ID, "w2")
+	contains(t, e.dc.msg(row.DiscordMessageID).Content,
+		"file taxes\n"+treeLast+"**gather W-2**", "\n"+treeGap+treeLast+"find envelope", "→ Overdue · Taxes · due 2026-11-10")
+}
+
 func TestPhase2AutoStartsWhenInboxHasNoOpenItems(t *testing.T) {
 	e := newEnv(t)
 	e.setupPhase2Data()

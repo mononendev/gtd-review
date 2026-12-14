@@ -87,6 +87,7 @@ func TestWeeklySweepPostsOverdueSummariesAndItems(t *testing.T) {
 	if len(cov) != 1 || cov[0].TodoistProjectID != "gar" {
 		t.Fatalf("coverage rows = %+v", cov)
 	}
+	contains(t, e.dc.msg(cov[0].DiscordMessageID).Content, "\n• oil hinges\n"+treeListIndent+treeLast+"buy hinge oil")
 	multi := e.kindRows(r.ID, store.ProposalNextMultiple)
 	if len(multi) != 1 || multi[0].TodoistProjectID != "sw" {
 		t.Fatalf("next_multiple rows = %+v", multi)

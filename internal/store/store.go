@@ -174,7 +174,9 @@ type Proposal struct {
 	TodoistProjectID string
 	RawContent       string
 	// TaskContent is the Todoist task's current content; empty on rows from before it was stored.
-	TaskContent      string
+	TaskContent string
+	// TaskTree is the todoist.Lineage JSON of the row's task; nil when the task has no open ancestor or subtask.
+	TaskTree         json.RawMessage
 	Fingerprint      string
 	Proposal         json.RawMessage
 	Problem          string
@@ -389,13 +391,13 @@ func (s *Store) SetReviewNudged(ctx context.Context, id int64) error {
 
 // ---- proposals ----
 
-const proposalCols = `id, coalesce(review_id,0), kind, coalesce(todoist_task_id,''), coalesce(todoist_project_id,''), raw_content, coalesce(task_content,''),
+const proposalCols = `id, coalesce(review_id,0), kind, coalesce(todoist_task_id,''), coalesce(todoist_project_id,''), raw_content, coalesce(task_content,''), task_tree,
 	coalesce(fingerprint,''), proposal, coalesce(problem,''), status, coalesce(outcome,''),
 	coalesce(discord_message_id,''), task_added_at, created_at, updated_at`
 
 func scanProposal(row pgx.Row) (Proposal, error) {
 	var p Proposal
-	err := row.Scan(&p.ID, &p.ReviewID, &p.Kind, &p.TodoistTaskID, &p.TodoistProjectID, &p.RawContent, &p.TaskContent,
+	err := row.Scan(&p.ID, &p.ReviewID, &p.Kind, &p.TodoistTaskID, &p.TodoistProjectID, &p.RawContent, &p.TaskContent, &p.TaskTree,
 		&p.Fingerprint, &p.Proposal, &p.Problem, &p.Status, &p.Outcome, &p.DiscordMessageID, &p.TaskAddedAt, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrNotFound
@@ -450,10 +452,11 @@ func (s *Store) InsertProposal(ctx context.Context, p Proposal) (Proposal, error
 		p.TaskContent = p.RawContent
 	}
 	return scanProposal(s.pool.QueryRow(ctx, `insert into proposals
-		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at, task_content, phase)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13, (select phase from reviews where id = $1)) returning `+proposalCols,
+		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, status, outcome, discord_message_id, task_added_at, task_content, task_tree, phase)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, (select phase from reviews where id = $1)) returning `+proposalCols,
 		nullID(p.ReviewID), p.Kind, nullText(p.TodoistTaskID), nullText(p.TodoistProjectID), p.RawContent, nullText(p.Fingerprint),
-		nullJSON(p.Proposal), nullText(p.Problem), p.Status, nullText(p.Outcome), nullText(p.DiscordMessageID), p.TaskAddedAt, nullText(p.TaskContent)))
+		nullJSON(p.Proposal), nullText(p.Problem), p.Status, nullText(p.Outcome), nullText(p.DiscordMessageID), p.TaskAddedAt, nullText(p.TaskContent),
+		nullJSON(p.TaskTree)))
 }
 
 // GetProposal returns one proposal or ErrNotFound.
@@ -562,9 +565,9 @@ func (s *Store) FinishApply(ctx context.Context, id int64, status, outcome strin
 }
 
 // MarkStale marks an in-flight item stale and inserts a new proposed row for the changed task with the same review,
-// phase, kind, task, raw content, task_added_at and Discord message. The new row carries newTaskContent, newProposal and problem. The
-// review's discuss pointer and the item's turns move to the new row. It returns the new row.
-func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTaskContent string, newProposal json.RawMessage, problem string) (Proposal, error) {
+// phase, kind, task, raw content, task_added_at and Discord message. The new row carries newTaskContent, newTaskTree, newProposal
+// and problem. The review's discuss pointer and the item's turns move to the new row. It returns the new row.
+func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTaskContent string, newTaskTree, newProposal json.RawMessage, problem string) (Proposal, error) {
 	ctx, cancel := detach(ctx)
 	defer cancel()
 	tx, err := s.pool.Begin(ctx)
@@ -578,10 +581,11 @@ func (s *Store) MarkStale(ctx context.Context, id int64, newFingerprint, newTask
 		return Proposal{}, err
 	}
 	np, err := scanProposal(tx.QueryRow(ctx, `insert into proposals
-		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at, task_content, phase)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, (select phase from proposals where id = $12)) returning `+proposalCols,
+		(review_id, kind, todoist_task_id, todoist_project_id, raw_content, fingerprint, proposal, problem, discord_message_id, task_added_at, task_content, task_tree, phase)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, (select phase from proposals where id = $13)) returning `+proposalCols,
 		nullID(old.ReviewID), old.Kind, nullText(old.TodoistTaskID), nullText(old.TodoistProjectID), old.RawContent,
-		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt, nullText(newTaskContent), id))
+		nullText(newFingerprint), nullJSON(newProposal), nullText(problem), nullText(old.DiscordMessageID), old.TaskAddedAt, nullText(newTaskContent),
+		nullJSON(newTaskTree), id))
 	if err != nil {
 		return Proposal{}, err
 	}

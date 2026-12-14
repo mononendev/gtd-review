@@ -32,6 +32,10 @@ type overdueInfo struct {
 type pickOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	// Tree is the glyph prefix of the option's line in a tree list; empty for a root line.
+	Tree string `json:"tree,omitempty"`
+	// Path names the option's open ancestors, root first, joined by " › "; empty for a top-level task.
+	Path string `json:"path,omitempty"`
 }
 
 // coverageInfo is a next-coverage message: the project and the tasks the select menu offers.
@@ -151,10 +155,11 @@ func isNext(t todoist.Task) bool {
 	return slices.Contains(t.Labels, proposer.LabelNext)
 }
 
-// coverageGaps finds the projects to report, sorted by name. The select options are the project's open tasks, oldest
-// first, without the waiting_for ones, at most maxSelectOptions. A project whose open tasks are all waiting_for has
-// nothing to pick and is not reported.
+// coverageGaps finds the projects to report, sorted by name. The select options are the project's open tasks without
+// the waiting_for ones, in tree order (each top-level task oldest first, followed by its subtasks), at most
+// maxSelectOptions. A project whose open tasks are all waiting_for has nothing to pick and is not reported.
 func coverageGaps(rules ProjectRules, projects []todoist.Project, tasks []todoist.Task) []coverageGap {
+	forest := todoist.NewForest(tasks)
 	byProject := map[string][]todoist.Task{}
 	for _, t := range tasks {
 		if isOpenTask(t) {
@@ -170,24 +175,22 @@ func coverageGaps(rules ProjectRules, projects []todoist.Project, tasks []todois
 		if len(open) == 0 || slices.ContainsFunc(open, isNext) {
 			continue
 		}
-		slices.SortStableFunc(open, byAddedThenID)
-		g := coverageGap{Project: p.Name, ID: p.ID}
-		for _, t := range open {
-			if len(g.Options) == maxSelectOptions {
-				break
-			}
-			if slices.Contains(t.Labels, proposer.LabelWaitingFor) {
-				continue
-			}
-			g.Options = append(g.Options, pickOption{ID: t.ID, Label: truncate(oneLine(t.Content), 100)})
+		eligible := slices.DeleteFunc(slices.Clone(open), func(t todoist.Task) bool {
+			return slices.Contains(t.Labels, proposer.LabelWaitingFor)
+		})
+		if len(eligible) == 0 {
+			continue
 		}
-		if len(g.Options) > 0 {
-			out = append(out, g)
-		}
+		ordered := treeOrder(eligible)
+		ordered = ordered[:min(len(ordered), maxSelectOptions)]
+		out = append(out, coverageGap{Project: p.Name, ID: p.ID, Options: treeOptions(ordered, forest, pickLabel)})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Project) < strings.ToLower(out[j].Project) })
 	return out
 }
+
+// pickLabel is the label of a task in a next-action select menu.
+func pickLabel(t todoist.Task) string { return truncate(oneLine(t.Content), 100) }
 
 // ---- phase 2 flow ----
 
@@ -210,7 +213,7 @@ func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx cont
 	}
 	return func(ctx context.Context) error {
 		reviewID := rev.ID
-		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects))
+		closed, err := b.postOverdue(ctx, rev, overdueOrder(overdue, projects), projectNames(projects), todoist.NewForest(tasks))
 		if err != nil || closed {
 			return err
 		}
@@ -232,8 +235,9 @@ func phase2Prepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx cont
 	}, nil
 }
 
-// postOverdue posts the overdue heading and one item per task. closed is true when the review ended meanwhile.
-func (b *Bot) postOverdue(ctx context.Context, rev store.Review, ordered []todoist.Task, names map[string]string) (closed bool, err error) {
+// postOverdue posts the overdue heading and one item per task, each inside its tree in forest. closed is true when the
+// review ended meanwhile.
+func (b *Bot) postOverdue(ctx context.Context, rev store.Review, ordered []todoist.Task, names map[string]string, forest todoist.Forest) (closed bool, err error) {
 	head := "**Phase 2 · Overdue** — nothing is overdue."
 	if len(ordered) > 0 {
 		head = fmt.Sprintf("**Phase 2 · Overdue** — %s, oldest due first.", plural(len(ordered), "task"))
@@ -242,7 +246,7 @@ func (b *Bot) postOverdue(ctx context.Context, rev store.Review, ordered []todoi
 		return true, nil
 	}
 	for _, t := range ordered {
-		if closed, err := b.postTaskRow(ctx, rev, store.ProposalOverdue, t, overdueInfoFor(t, names)); err != nil || closed {
+		if closed, err := b.postTaskRow(ctx, rev, store.ProposalOverdue, t, forest.Lineage(t), overdueInfoFor(t, names)); err != nil || closed {
 			return closed, err
 		}
 	}
@@ -346,12 +350,8 @@ func coverageButtons(p store.Proposal) []discordgo.MessageComponent {
 	if !ok || len(c.Options) == 0 {
 		return nil
 	}
-	opts := make([]discordgo.SelectMenuOption, 0, len(c.Options))
-	for _, o := range c.Options {
-		opts = append(opts, discordgo.SelectMenuOption{Label: o.Label, Value: o.ID})
-	}
 	return []discordgo.MessageComponent{row(discordgo.SelectMenu{
-		CustomID: customID(verbNextPick, p.ID), Placeholder: "Pick the next action", Options: opts,
+		CustomID: customID(verbNextPick, p.ID), Placeholder: "Pick the next action", Options: menuOptions(c.Options),
 	})}
 }
 
@@ -375,7 +375,12 @@ func (b *Bot) overdueText(p store.Proposal) string {
 }
 
 func coverageText(p store.Proposal) string {
-	return fmt.Sprintf("**%s**\nPick the task to do next.", truncate(oneLine(p.RawContent), maxCapture))
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "**%s**\nPick the task to do next.", truncate(oneLine(p.RawContent), maxCapture))
+	if c, ok := parseCoverage(p); ok {
+		writeOptionLines(&sb, c.Options)
+	}
+	return truncate(sb.String(), maxItemText)
 }
 
 // ---- modal and select ----
@@ -498,7 +503,11 @@ func (b *Bot) restaleInfo(ctx context.Context, rev store.Review, old store.Propo
 	if err != nil {
 		return err
 	}
-	np, err := b.st.MarkStale(ctx, old.ID, todoist.Fingerprint(*res.Task), res.Task.Content, raw, "")
+	lineage, err := b.readLineage(ctx, *res.Task)
+	if err != nil {
+		return err
+	}
+	np, err := b.st.MarkStale(ctx, old.ID, todoist.Fingerprint(*res.Task), res.Task.Content, treeJSON(lineage), raw, "")
 	if err != nil {
 		return fmt.Errorf("mark stale: %w", err)
 	}

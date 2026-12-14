@@ -13,6 +13,7 @@ import (
 	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/review"
 	"github.com/mononendev/gtd-review/internal/store"
+	"github.com/mononendev/gtd-review/internal/todoist"
 )
 
 const maxThreadName = 100
@@ -202,6 +203,11 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 		return rev, nil
 	}
 	state := rc.NewRuleState()
+	inbox := make([]todoist.Task, len(items))
+	for n, it := range items {
+		inbox[n] = it.Task
+	}
+	forest := todoist.NewForest(inbox)
 	for _, it := range items {
 		if err = ctx.Err(); err != nil {
 			return rev, err
@@ -211,7 +217,7 @@ func (b *Bot) startReview(ctx context.Context, kind string, onThread func(store.
 			return rev, perr
 		}
 		var closed bool
-		if closed, err = b.postItem(ctx, rev.ID, channelID, it, raw, problem); err != nil {
+		if closed, err = b.postItem(ctx, rev.ID, channelID, it, forest.Lineage(it.Task), raw, problem); err != nil {
 			return rev, err
 		}
 		if closed {
@@ -264,12 +270,14 @@ func (b *Bot) refreshHeaderLocked(ctx context.Context, rev store.Review) {
 	b.refreshHeader(ctx, rev)
 }
 
-// postItem stores one Inbox proposal and posts its message. closed is true when the review ended meanwhile.
-func (b *Bot) postItem(ctx context.Context, reviewID int64, threadID string, it review.Item, raw json.RawMessage, problem string) (closed bool, err error) {
+// postItem stores one Inbox proposal with the tree around its task and posts its message. closed is true when the
+// review ended meanwhile.
+func (b *Bot) postItem(ctx context.Context, reviewID int64, threadID string, it review.Item, lineage todoist.Lineage, raw json.RawMessage, problem string) (closed bool, err error) {
 	added := it.Task.AddedAt
 	row := store.Proposal{
 		ReviewID: reviewID, Kind: store.ProposalInbox, TodoistTaskID: it.Task.ID, TodoistProjectID: it.Task.ProjectID,
-		RawContent: it.Capture, TaskContent: it.Task.Content, Fingerprint: it.Fingerprint, Proposal: raw, Problem: problem,
+		RawContent: it.Capture, TaskContent: it.Task.Content, TaskTree: treeJSON(lineage), Fingerprint: it.Fingerprint,
+		Proposal: raw, Problem: problem,
 	}
 	if !added.IsZero() {
 		row.TaskAddedAt = &added

@@ -181,12 +181,7 @@ func (r *Runner) Inbox(ctx context.Context) ([]Item, error) {
 		return nil, fmt.Errorf("review: inbox tasks: %w", err)
 	}
 	tasks = slices.DeleteFunc(tasks, func(t todoist.Task) bool { return t.Checked || t.IsDeleted })
-	sort.SliceStable(tasks, func(a, b int) bool {
-		if !tasks[a].AddedAt.Equal(tasks[b].AddedAt) {
-			return tasks[a].AddedAt.Before(tasks[b].AddedAt)
-		}
-		return tasks[a].ID < tasks[b].ID
-	})
+	slices.SortStableFunc(tasks, todoist.ByAddedThenID)
 	g, err := r.v.Graph()
 	if err != nil {
 		return nil, fmt.Errorf("review: vault links: %w", err)

@@ -198,7 +198,7 @@ func waitingPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx con
 		return nil, err
 	}
 	waiting := waitingTasks(tasks, projects)
-	slices.SortStableFunc(waiting, byAddedThenID)
+	slices.SortStableFunc(waiting, todoist.ByAddedThenID)
 	return func(ctx context.Context) error {
 		head := "**Phase 4 · Waiting-for** — nothing is waiting."
 		if len(waiting) > 0 {
@@ -208,8 +208,9 @@ func waitingPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx con
 			return nil
 		}
 		names := projectNames(projects)
+		forest := todoist.NewForest(tasks)
 		for _, t := range waiting {
-			if closed, err := b.postTaskRow(ctx, rev, store.ProposalWaitingFor, t, waitingInfoFor(t, names)); err != nil || closed {
+			if closed, err := b.postTaskRow(ctx, rev, store.ProposalWaitingFor, t, forest.Lineage(t), waitingInfoFor(t, names)); err != nil || closed {
 				return err
 			}
 		}
