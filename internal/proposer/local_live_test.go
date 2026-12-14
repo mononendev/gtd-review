@@ -81,3 +81,40 @@ func TestLocalSchemaOnRealServer(t *testing.T) {
 		})
 	}
 }
+
+// TestLocalChatLive asks a real llama-server to push an overdue task out a week and checks the date math.
+func TestLocalChatLive(t *testing.T) {
+	url := os.Getenv("GTD_REVIEW_TEST_LOCAL_URL")
+	if url == "" {
+		t.Skip("GTD_REVIEW_TEST_LOCAL_URL not set")
+	}
+	model := os.Getenv("GTD_REVIEW_TEST_LOCAL_MODEL")
+	if model == "" {
+		model = "qwen3.6-35b-a3b"
+	}
+	pc := PromptContext{
+		Projects: []ProjectInfo{{Name: InboxProject}, {Name: "Cars"}, {Name: SomedayProject}},
+		Labels:   []string{"calls", "home", LabelNext},
+	}
+	in := ChatInput{
+		Kind: "overdue", LogID: "live-chat", Item: "Call the garage",
+		About: "An overdue task. Alex decides: do it today, give it a new date, move it to Someday/Maybe, or delete it.",
+		Tasks: []ChatTask{{ID: "t1", Content: "Call the garage", Project: "Cars", Priority: "p4", Due: "2026-12-10",
+			AddedAt: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)}},
+		Ops:   append(append([]string{}, ChatTaskOps...), ChatOpCloseItem),
+		Today: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}
+	l := NewLocal(LocalConfig{BaseURL: url, Model: model, Timeout: 10 * time.Minute})
+	a, err := l.Chat(WithPromptContext(context.Background(), &pc), in, nil, "push it out a week")
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	b, _ := json.Marshal(a)
+	t.Logf("answer: %s", b)
+	if len(a.Actions) != 1 || a.Actions[0].Type != ChatOpSetDue || a.Actions[0].Date == nil || *a.Actions[0].Date != "2026-12-17" {
+		t.Errorf("want exactly one set_due 2026-12-17, got %s", b)
+	}
+	if err := ValidateChat(a, in, pc); err != nil {
+		t.Errorf("ValidateChat: %v", err)
+	}
+}

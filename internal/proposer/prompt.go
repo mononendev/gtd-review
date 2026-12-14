@@ -32,7 +32,7 @@ var instructionsVaultNotesLocal string
 
 // Instructions is the "proposal mode" text for Claude (with the web_fetch rule and the full note index rule); callers
 // put it in PromptContext.Instructions.
-var Instructions = renderInstructions(map[string]string{
+var Instructions = renderTemplate(instructionsTemplate, map[string]string{
 	"web_fetch_rule":   instructionsWebFetch,
 	"reply_rule":       instructionsReply,
 	"vault_notes_rule": instructionsVaultNotes,
@@ -41,7 +41,7 @@ var Instructions = renderInstructions(map[string]string{
 // LocalInstructions is the "proposal mode" text for the local proposer: the same rules, but it cannot fetch links,
 // sees only the recent notes, and the reply rule says outright that a question gets its answer in reply (the local
 // model put it in reason).
-var LocalInstructions = renderInstructions(map[string]string{
+var LocalInstructions = renderTemplate(instructionsTemplate, map[string]string{
 	"web_fetch_rule":   instructionsWebFetchLocal,
 	"reply_rule":       instructionsReplyLocal,
 	"vault_notes_rule": instructionsVaultNotesLocal,
@@ -50,10 +50,10 @@ var LocalInstructions = renderInstructions(map[string]string{
 // LocalRecentNotes is how many of the most recently modified notes the local prompt lists.
 const LocalRecentNotes = 200
 
-// renderInstructions replaces each {{name}} placeholder of the template with its rule text (trailing newline
+// renderTemplate replaces each {{name}} placeholder of the template with its rule text (trailing newline
 // trimmed). It panics when a placeholder is missing or a {{ remains: the files are embedded, so that is a build bug.
-func renderInstructions(rules map[string]string) string {
-	out := instructionsTemplate
+func renderTemplate(tmpl string, rules map[string]string) string {
+	out := tmpl
 	for name, text := range rules {
 		ph := "{{" + name + "}}"
 		if !strings.Contains(out, ph) {
@@ -145,6 +145,23 @@ func buildSystemPrompt(pc PromptContext, instructions string, local bool) string
 	section(&b, "label_rules", pc.LabelRules)
 	section(&b, "project_map", pc.ProjectMap)
 
+	if local {
+		section(&b, "vault_folders", strings.Join(noteFolders(pc.NoteIndex), "\n"))
+		section(&b, "vault_notes", strings.Join(pc.RecentNotes, "\n"))
+	} else {
+		section(&b, "vault_notes", strings.Join(pc.NoteIndex, "\n"))
+	}
+	section(&b, "projects", projectsSection(pc))
+	section(&b, "labels", strings.Join(ProposalLabels(pc.Labels), ", "))
+	if len(pc.PlanDirs) > 0 {
+		section(&b, "plan_dirs", strings.Join(pc.PlanDirs, "\n"))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// projectsSection renders the body of the <projects> section: every project except Inbox with its sections, next
+// holders and example tasks.
+func projectsSection(pc PromptContext) string {
 	var proj strings.Builder
 	for _, p := range pc.Projects {
 		if p.Name == InboxProject {
@@ -168,18 +185,7 @@ func buildSystemPrompt(pc PromptContext, instructions string, local bool) string
 			fmt.Fprintf(&proj, "  open task: %s\n", esc(t))
 		}
 	}
-	if local {
-		section(&b, "vault_folders", strings.Join(noteFolders(pc.NoteIndex), "\n"))
-		section(&b, "vault_notes", strings.Join(pc.RecentNotes, "\n"))
-	} else {
-		section(&b, "vault_notes", strings.Join(pc.NoteIndex, "\n"))
-	}
-	section(&b, "projects", proj.String())
-	section(&b, "labels", strings.Join(ProposalLabels(pc.Labels), ", "))
-	if len(pc.PlanDirs) > 0 {
-		section(&b, "plan_dirs", strings.Join(pc.PlanDirs, "\n"))
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return proj.String()
 }
 
 // noteFolders returns the sorted unique parent directories of the note paths, each with a trailing slash.

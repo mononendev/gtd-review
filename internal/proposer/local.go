@@ -49,6 +49,7 @@ type Local struct {
 
 var (
 	_ Proposer      = (*Local)(nil)
+	_ Chatter       = (*Local)(nil)
 	_ Warmer        = (*Local)(nil)
 	_ UsageReporter = (*Local)(nil)
 )
@@ -167,6 +168,24 @@ func (l *Local) call(ctx context.Context, in ProposalInput, history []Turn, corr
 		return Proposal{}, err
 	}
 	return parseAnswer(text, "local", in.TaskID)
+}
+
+// Chat implements Chatter.
+func (l *Local) Chat(ctx context.Context, in ChatInput, history []ChatTurn, userMessage string) (ChatAnswer, error) {
+	pc, ok := PromptContextFrom(ctx)
+	if !ok {
+		return ChatAnswer{}, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
+	}
+	req := l.request(BuildChatSystemPrompt(*pc, true), BuildChatUserMessage(in, history, userMessage), jsonSchemaFormat("chat", BuildChatSchema(*pc, in)))
+	text, err := l.answer(ctx, req, in.LogID, in.LogID)
+	if err != nil {
+		return ChatAnswer{}, err
+	}
+	a, err := ParseChatAnswer([]byte(text))
+	if err != nil {
+		return ChatAnswer{}, fmt.Errorf("local chat answer for %s: %w", in.LogID, err)
+	}
+	return a, nil
 }
 
 // Warm implements Warmer: one request with the local system prompt, a one-token answer and no response format. The

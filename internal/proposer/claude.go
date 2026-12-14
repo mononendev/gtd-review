@@ -3,6 +3,7 @@ package proposer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -90,6 +91,7 @@ type Claude struct {
 
 var (
 	_ Proposer      = (*Claude)(nil)
+	_ Chatter       = (*Claude)(nil)
 	_ UsageReporter = (*Claude)(nil)
 )
 
@@ -150,6 +152,38 @@ func (c *Claude) call(ctx context.Context, in ProposalInput, history []Turn, cor
 		return Proposal{}, err
 	}
 	return parseAnswer(text, "claude", in.TaskID)
+}
+
+// Chat implements Chatter. It uses the same effort and web fetch tool as Propose, with the chat system prompt and
+// schema.
+func (c *Claude) Chat(ctx context.Context, in ChatInput, history []ChatTurn, userMessage string) (ChatAnswer, error) {
+	pc, ok := PromptContextFrom(ctx)
+	if !ok {
+		return ChatAnswer{}, errors.New("proposer: no prompt context in ctx (use WithPromptContext)")
+	}
+	params := anthropic.MessageNewParams{
+		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(BuildChatUserMessage(in, history, userMessage)))},
+		Model:     anthropic.Model(c.model),
+		MaxTokens: maxTokens,
+		System: []anthropic.TextBlockParam{{
+			Text:         BuildChatSystemPrompt(*pc, false),
+			CacheControl: anthropic.NewCacheControlEphemeralParam(),
+		}},
+		Tools: []anthropic.ToolUnionParam{{OfWebFetchTool20260318: &webFetchTool}},
+		OutputConfig: anthropic.OutputConfigParam{
+			Effort: anthropic.OutputConfigEffortMedium,
+			Format: anthropic.JSONOutputFormatParam{Schema: BuildChatSchema(*pc, in)},
+		},
+	}
+	text, err := c.send(ctx, params, in.LogID)
+	if err != nil {
+		return ChatAnswer{}, err
+	}
+	a, err := ParseChatAnswer([]byte(text))
+	if err != nil {
+		return ChatAnswer{}, fmt.Errorf("claude chat answer for %s: %w", in.LogID, err)
+	}
+	return a, nil
 }
 
 // conversationTexts returns the text blocks of the single user message: the item, then the history, then the correction.

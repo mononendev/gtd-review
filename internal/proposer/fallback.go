@@ -18,6 +18,7 @@ type Fallback struct {
 
 var (
 	_ Proposer      = (*Fallback)(nil)
+	_ Chatter       = (*Fallback)(nil)
 	_ NoteScanner   = (*Fallback)(nil)
 	_ Warmer        = (*Fallback)(nil)
 	_ UsageReporter = (*Fallback)(nil)
@@ -52,6 +53,20 @@ func (f *Fallback) Revise(ctx context.Context, in ProposalInput, history []Turn,
 	}
 	f.warn(in.TaskID, err)
 	return f.mark(f.secondary.Revise(ctx, in, history, userMessage))
+}
+
+// Chat implements Chatter.
+func (f *Fallback) Chat(ctx context.Context, in ChatInput, history []ChatTurn, userMessage string) (ChatAnswer, error) {
+	a, err := f.primary.Chat(ctx, in, history, userMessage)
+	if !errors.Is(err, ErrLocalUnavailable) {
+		return a, err
+	}
+	f.warn(in.LogID, err)
+	a, err = f.secondary.Chat(ctx, in, history, userMessage)
+	if err == nil {
+		a.AnsweredBy = AnsweredByClaude
+	}
+	return a, err
 }
 
 // ScanNotes implements NoteScanner. Scan output has no proposal, so nothing is marked.
