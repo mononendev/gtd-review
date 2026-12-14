@@ -314,6 +314,8 @@ func stepsLine(steps []apply.StepResult) string {
 
 func kindLabel(k apply.Kind) string {
 	switch k {
+	case apply.KindActions:
+		return "💬 chat actions"
 	case apply.KindSomeday:
 		return "💤 Someday"
 	case apply.KindTrash:
@@ -365,13 +367,21 @@ func resultLines(res apply.Result, kind apply.Kind) string {
 			lines = append(lines, "✅ applied")
 		}
 	case apply.StatusFailed:
-		lines = append(lines, "❌ failed — tap Retry")
+		lines = append(lines, failedLine(kind))
 	case apply.StatusRefused:
 		lines = append(lines, "❓ "+truncate(res.Problem, maxReason))
 	case apply.StatusGone:
 		lines = append(lines, "🫥 gone — completed or deleted in Todoist")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// failedLine is the status line of a failed apply. A chat plan's Retry is on the plan message, not on the item.
+func failedLine(kind apply.Kind) string {
+	if kind == apply.KindActions {
+		return "❌ failed — tap 🔁 Retry on the plan message"
+	}
+	return "❌ failed — tap Retry"
 }
 
 // compose joins text blocks and cuts the result to Discord's message limit.

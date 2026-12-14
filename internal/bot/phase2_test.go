@@ -11,6 +11,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/todoist"
 )
@@ -631,23 +632,27 @@ func (e *env) p2reqs() []apply.Request {
 	return out
 }
 
-func TestRepliesAndDiscussOnPhase2ItemsAreRefused(t *testing.T) {
+func TestRepliesAndDiscussOnPhase2ItemsTakeChat(t *testing.T) {
 	e := newEnv(t)
 	e.setupPhase2Data()
 	r := e.startThenFinishInbox()
+	e.todo.tasks["o-a"] = e.todo.overdueTasks[2]
+	e.todo.tasks["s1"] = e.todo.open[0]
+	e.todo.tasks["s2"] = e.todo.open[1]
 	for _, p := range []store.Proposal{e.phase2Item(r.ID, "o-a"), e.phase2Item(r.ID, "sw")} {
+		e.rv.chatAnswers = append(e.rv.chatAnswers, proposer.ChatAnswer{Reply: "answer for " + p.Kind, Actions: []proposer.ChatAction{}})
 		before := len(e.dc.sentOrder)
-		e.say(testUser, r.DiscordThreadID, "make it friday", p.DiscordMessageID)
+		e.say(testUser, r.DiscordThreadID, "make it friday "+p.Kind, p.DiscordMessageID)
 		e.bot.Wait()
 		if len(e.dc.sentOrder) != before+1 {
-			t.Fatalf("kind %s: no refusal posted", p.Kind)
+			t.Fatalf("kind %s: no answer posted", p.Kind)
 		}
-		contains(t, e.dc.msg(e.dc.sentOrder[before]).Content, "Only Inbox items take corrections")
+		contains(t, e.dc.msg(e.dc.sentOrder[before]).Content, "answer for "+p.Kind)
 		e.click(testUser, customID(verbDiscuss, p.ID))
 		e.bot.Wait()
-		contains(t, e.dc.lastFollowup(), "Only Inbox items take corrections")
-		if rev, _ := e.st.GetReview(context.Background(), r.ID); rev.DiscussProposalID != nil {
-			t.Fatal("discuss armed on a phase 2 item")
+		contains(t, e.dc.lastFollowup(), discussPrompt)
+		if rev, _ := e.st.GetReview(context.Background(), r.ID); rev.DiscussProposalID == nil || *rev.DiscussProposalID != p.ID {
+			t.Fatalf("discuss not armed on a %s item", p.Kind)
 		}
 	}
 	if len(e.rv.reviseCalls) != 0 {

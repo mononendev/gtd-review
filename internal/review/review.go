@@ -4,6 +4,7 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -600,6 +601,41 @@ func (r *Runner) retry(ctx context.Context, c *Context, it Item, turns []propose
 	}
 	r.opts.Logger.Info("validation retry", "task_id", it.Task.ID, "rejected", validationErr)
 	return r.check(c, it, again, state)
+}
+
+// ChatItem answers a reply on a review item. An answer that fails proposer.ValidateChat is sent back once with the
+// error; a second invalid answer is an error.
+func (r *Runner) ChatItem(ctx context.Context, c *Context, in proposer.ChatInput, history []proposer.ChatTurn, userMessage string) (proposer.ChatAnswer, error) {
+	ctx = proposer.WithPromptContext(ctx, &c.Prompt)
+	in.Today = r.today()
+	ch, ok := r.routes.For(in.Kind).(proposer.Chatter)
+	if !ok {
+		return proposer.ChatAnswer{}, fmt.Errorf("the proposer for %s items cannot chat", in.Kind)
+	}
+	ans, err := ch.Chat(ctx, in, history, userMessage)
+	if err != nil {
+		return proposer.ChatAnswer{}, err
+	}
+	verr := proposer.ValidateChat(ans, in, c.Prompt)
+	if verr == nil {
+		return ans, nil
+	}
+	rejected := ans
+	rejected.AnsweredBy = ""
+	raw, err := json.Marshal(rejected)
+	if err != nil {
+		return proposer.ChatAnswer{}, err
+	}
+	in.Rejected = &proposer.ChatRejection{Answer: string(raw), Problem: verr.Error()}
+	r.retries.Add(1)
+	ans, err = ch.Chat(ctx, in, history, userMessage)
+	if err != nil {
+		return proposer.ChatAnswer{}, err
+	}
+	if verr := proposer.ValidateChat(ans, in, c.Prompt); verr != nil {
+		return proposer.ChatAnswer{}, fmt.Errorf("the model's answer is invalid: %w", verr)
+	}
+	return ans, nil
 }
 
 // sourceKind maps an item source to the review kind whose route answers it.

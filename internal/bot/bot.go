@@ -35,6 +35,8 @@ type Reviewer interface {
 	Capture(ctx context.Context, text string) (review.Item, error)
 	ProposeItem(ctx context.Context, c *review.Context, it review.Item, state *proposer.RuleState) (proposer.Proposal, string, error)
 	ReviseItem(ctx context.Context, c *review.Context, it review.Item, history []proposer.Turn, userMessage string, state *proposer.RuleState) (proposer.Proposal, string, error)
+	// ChatItem answers a reply on a review item with a reply text and proposed actions.
+	ChatItem(ctx context.Context, c *review.Context, in proposer.ChatInput, history []proposer.ChatTurn, userMessage string) (proposer.ChatAnswer, error)
 	ActivationItem(ctx context.Context, t todoist.Task) (review.Item, error)
 	ScanDailyNotes(ctx context.Context) ([]proposer.ScannedAction, []string, error)
 	NoteIndex() ([]string, error)
@@ -54,6 +56,7 @@ type Todo interface {
 	ListTasksByFilter(ctx context.Context, query string) ([]todoist.Task, error)
 	ListProjects(ctx context.Context) ([]todoist.Project, error)
 	ListComments(ctx context.Context, taskID string) ([]todoist.Comment, error)
+	ListSections(ctx context.Context, projectID string) ([]todoist.Section, error)
 }
 
 var _ Todo = todoist.API(nil)

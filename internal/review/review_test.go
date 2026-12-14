@@ -670,3 +670,53 @@ func TestUsageCountsSharedProposerOnce(t *testing.T) {
 		t.Errorf("usage calls = %d, want 5", u.Calls)
 	}
 }
+
+// chatProposer answers chats from a script and records the inputs it got.
+type chatProposer struct {
+	fakeProposer
+	answers []proposer.ChatAnswer
+	inputs  []proposer.ChatInput
+}
+
+func (c *chatProposer) Chat(_ context.Context, in proposer.ChatInput, _ []proposer.ChatTurn, _ string) (proposer.ChatAnswer, error) {
+	c.inputs = append(c.inputs, in)
+	a := c.answers[0]
+	c.answers = c.answers[1:]
+	return a, nil
+}
+
+func TestChatItemRetriesAnInvalidAnswerOnce(t *testing.T) {
+	v, _ := vault.Open(t.TempDir())
+	id := "t1"
+	date := func(d string) proposer.ChatAction {
+		return proposer.ChatAction{Type: proposer.ChatOpSetDue, TaskID: &id, Date: &d, Labels: []string{}}
+	}
+	in := proposer.ChatInput{Kind: "overdue", Tasks: []proposer.ChatTask{{ID: id, Content: "call"}}, Ops: []string{proposer.ChatOpSetDue}}
+
+	cp := &chatProposer{answers: []proposer.ChatAnswer{
+		{Reply: "ok", Actions: []proposer.ChatAction{date("next week")}},
+		{Reply: "ok", Actions: []proposer.ChatAction{date("2026-12-17")}},
+	}}
+	r := New(fakeTodo{}, v, proposer.Routes{Default: fakeProposer{}, ByKind: map[string]proposer.Proposer{"overdue": cp}}, Options{})
+	ans, err := r.ChatItem(context.Background(), &Context{}, in, nil, "push it")
+	if err != nil {
+		t.Fatalf("ChatItem: %v", err)
+	}
+	if got := *ans.Actions[0].Date; got != "2026-12-17" {
+		t.Fatalf("date = %s", got)
+	}
+	if len(cp.inputs) != 2 || cp.inputs[0].Rejected != nil || cp.inputs[1].Rejected == nil ||
+		!strings.Contains(cp.inputs[1].Rejected.Answer, "next week") {
+		t.Fatalf("inputs = %+v", cp.inputs)
+	}
+
+	cp = &chatProposer{answers: []proposer.ChatAnswer{
+		{Reply: "ok", Actions: []proposer.ChatAction{date("soon")}},
+		{Reply: "ok", Actions: []proposer.ChatAction{date("later")}},
+	}}
+	r = New(fakeTodo{}, v, proposer.Routes{Default: fakeProposer{}, ByKind: map[string]proposer.Proposer{"overdue": cp}}, Options{})
+	if _, err := r.ChatItem(context.Background(), &Context{}, in, nil, "push it"); err == nil ||
+		!strings.Contains(err.Error(), "the model's answer is invalid") {
+		t.Fatalf("err = %v", err)
+	}
+}

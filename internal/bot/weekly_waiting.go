@@ -227,6 +227,7 @@ func init() {
 		},
 		left:       leftAsItIs,
 		taskLaunch: true,
+		chat:       ownTaskChat("A waiting-for task. Alex says the thing came (complete it) or adds a follow-up."),
 		retryRequest: func(p store.Proposal, req *apply.Request) {
 			if w, ok := parseWaiting(p); ok && w.FollowUp != nil && req.Kind == apply.KindFollowUp {
 				req.Text, req.Labels = w.FollowUp.Text, w.FollowUp.Labels

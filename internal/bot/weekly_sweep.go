@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -110,6 +111,8 @@ func init() {
 		},
 		left:       leftAsItIs,
 		taskLaunch: true,
+		chat: ownTaskChat("An open task with no labels, no date and no activity for a long time. Alex keeps, " +
+			"reschedules, moves to Someday/Maybe or deletes it."),
 	})
 	registerKind(store.ProposalNextMultiple, kindView{
 		text: func(_ *Bot, p store.Proposal) string { return nextMultipleText(p) },
@@ -117,6 +120,22 @@ func init() {
 			return nextMultipleButtons(p)
 		},
 		left: leftAsItIs,
+		chat: func(_ *Bot, p store.Proposal) (chatScope, error) {
+			c, ok := parseNextMultiple(p)
+			if !ok {
+				return chatScope{}, errors.New("the stored item cannot be read")
+			}
+			ids := optionIDs(c.Options)
+			for _, h := range c.Holders {
+				if !slices.Contains(ids, h) {
+					ids = append(ids, h)
+				}
+			}
+			return chatScope{
+				about:   "A project with more than one next action. Alex keeps next on one task.",
+				taskIDs: ids, ops: chatTaskOps,
+			}, nil
+		},
 	})
 	registerComponent(verbKeepNext, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onKeepNext(ctx, i, id)

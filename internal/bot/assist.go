@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -362,7 +363,7 @@ func assistResultLines(res apply.Result, kind apply.Kind) string {
 			lines = append(lines, "✅ applied")
 		}
 	case apply.StatusFailed:
-		lines = append(lines, "❌ failed — tap Retry")
+		lines = append(lines, failedLine(kind))
 	case apply.StatusRefused:
 		lines = append(lines, "❓ "+truncate(res.Problem, maxReason))
 	}
@@ -373,5 +374,14 @@ func init() {
 	registerComponent(verbAssist, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onAssist(ctx, i, id)
 	}})
-	registerKind(store.ProposalAssistResult, kindView{text: assistText, buttons: assistButtons, left: leftAsItIs})
+	registerKind(store.ProposalAssistResult, kindView{
+		text: assistText, buttons: assistButtons, left: leftAsItIs,
+		// The row has no review, so close_item makes no sense.
+		chat: func(_ *Bot, p store.Proposal) (chatScope, error) {
+			return chatScope{
+				about:   "The result of an assist session for a task. Alex applies or discards it.",
+				taskIDs: []string{p.TodoistTaskID}, ops: slices.Clone(proposer.ChatTaskOps),
+			}, nil
+		},
+	})
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
@@ -157,5 +158,7 @@ func init() {
 			return []discordgo.MessageComponent{row(cs...)}
 		},
 		left: "_not added_",
+		chat: noTaskChat("A brain dump line that did not become an Inbox task. Alex adds it as a task or skips it.",
+			[]string{proposer.ChatOpCreateTask, proposer.ChatOpCloseItem}),
 	})
 }

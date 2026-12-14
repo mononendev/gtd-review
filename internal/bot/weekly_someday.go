@@ -107,6 +107,16 @@ func init() {
 			return somedayListButtons(p)
 		},
 		left: leftAsItIs,
+		chat: func(_ *Bot, p store.Proposal) (chatScope, error) {
+			l, ok := parseSomedayList(p)
+			if !ok {
+				return chatScope{}, errors.New("the stored item cannot be read")
+			}
+			return chatScope{
+				about:   "A part of the Someday/Maybe list. Alex picks tasks to activate.",
+				taskIDs: optionIDs(l.Options), ops: chatTaskOps,
+			}, nil
+		},
 	})
 	registerKind(store.ProposalSomedayActivate, kindView{
 		text: func(b *Bot, p store.Proposal) string { return b.inboxText(p) },
@@ -130,6 +140,7 @@ func init() {
 		},
 		left:       leftAsItIs,
 		taskLaunch: true,
+		chat:       ownTaskChat("A Someday/Maybe task that has waited a long time. Alex keeps or deletes it."),
 	})
 	registerComponent(verbActivate, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onActivate(ctx, i, id)

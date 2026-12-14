@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -281,8 +282,19 @@ type reviseCall struct {
 	Message string
 }
 
+// chatCall is one ChatItem call.
+type chatCall struct {
+	Input   proposer.ChatInput
+	History []proposer.ChatTurn
+	Message string
+}
+
 type fakeReviewer struct {
-	mu          sync.Mutex
+	mu sync.Mutex
+	// chatAnswers are the scripted ChatItem answers, one per call; chatErr fails every call; chatCalls records them.
+	chatAnswers []proposer.ChatAnswer
+	chatErr     error
+	chatCalls   []chatCall
 	items       []review.Item
 	props       map[string]proposer.Proposal // by task ID
 	problems    map[string]string
@@ -391,6 +403,27 @@ func (r *fakeReviewer) ReviseItem(_ context.Context, _ *review.Context, it revie
 	return rev, problem, nil
 }
 
+func (r *fakeReviewer) ChatItem(_ context.Context, _ *review.Context, in proposer.ChatInput, history []proposer.ChatTurn, msg string) (proposer.ChatAnswer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.chatCalls = append(r.chatCalls, chatCall{Input: in, History: history, Message: msg})
+	if r.chatErr != nil {
+		return proposer.ChatAnswer{}, r.chatErr
+	}
+	if len(r.chatAnswers) == 0 {
+		return proposer.ChatAnswer{}, errors.New("no scripted chat answer")
+	}
+	a := r.chatAnswers[0]
+	r.chatAnswers = r.chatAnswers[1:]
+	return a, nil
+}
+
+func (r *fakeReviewer) chats() []chatCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]chatCall(nil), r.chatCalls...)
+}
+
 // ---- fake Todoist ----
 
 type fakeTodo struct {
@@ -401,8 +434,9 @@ type fakeTodo struct {
 	projects     []todoist.Project
 	open         []todoist.Task
 	comments     map[string][]todoist.Comment
-	taskErr      error    // GetTask fails with it for every task
-	searches     []string // the typed text of every "search:" filter
+	sections     map[string][]todoist.Section // by project ID
+	taskErr      error                        // GetTask fails with it for every task
+	searches     []string                     // the typed text of every "search:" filter
 }
 
 func (f *fakeTodo) GetTask(_ context.Context, id string) (todoist.Task, error) {
@@ -438,7 +472,20 @@ func (f *fakeTodo) ListTasksByFilter(_ context.Context, q string) ([]todoist.Tas
 
 func (f *fakeTodo) ListProjects(context.Context) ([]todoist.Project, error) { return f.projects, nil }
 
+func (f *fakeTodo) ListSections(_ context.Context, projectID string) ([]todoist.Section, error) {
+	return f.sections[projectID], nil
+}
+
 func (f *fakeTodo) ListTasks(_ context.Context, q todoist.TaskQuery) ([]todoist.Task, error) {
+	if q.ParentID != "" && q == (todoist.TaskQuery{ParentID: q.ParentID}) { // the subtasks of a task
+		var out []todoist.Task
+		for _, t := range f.open {
+			if t.ParentID == q.ParentID {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	}
 	if q != (todoist.TaskQuery{}) {
 		return nil, fmt.Errorf("unexpected task query %+v", q)
 	}
@@ -611,6 +658,16 @@ func (a *fakeApplier) Apply(ctx context.Context, req apply.Request) (apply.Resul
 	if !ok {
 		res = apply.Result{Status: apply.StatusApplied, Outcome: "filed", DryRun: a.dry,
 			Steps: []apply.StepResult{{Step: "move", Status: "ok"}, {Step: "update", Status: "ok"}}}
+		if req.Kind == apply.KindActions {
+			res.Outcome = store.OutcomeActioned
+			res.Steps = []apply.StepResult{{Step: "update", Status: store.StepOK}}
+			if a.dry {
+				res.Steps[0].Status = store.StepDryRun
+			}
+			if err := a.recordChatSteps(ctx, req); err != nil {
+				return apply.Result{}, err
+			}
+		}
 		if a.failKind != "" && a.failKind == req.Kind {
 			res = apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "write_note", Status: store.StepFailed, Error: "note changed since the review read it"}}}
 		}
@@ -634,6 +691,30 @@ func (a *fakeApplier) Apply(ctx context.Context, req apply.Request) (apply.Resul
 		a.afterApply()
 	}
 	return res, err
+}
+
+// recordChatSteps records one step per action of the chat plan, like internal/apply does.
+func (a *fakeApplier) recordChatSteps(ctx context.Context, req apply.Request) error {
+	plan, err := a.st.GetChatPlan(ctx, req.ChatPlanID)
+	if err != nil {
+		return err
+	}
+	var actions []proposer.ChatAction
+	if err := json.Unmarshal(plan.Actions, &actions); err != nil {
+		return err
+	}
+	status := store.StepOK
+	if a.dry {
+		status = store.StepDryRun
+	}
+	for n := range actions {
+		_, err := a.st.RecordApplyStep(ctx, store.ApplyStep{ProposalID: req.ProposalID, Step: "update", Status: status,
+			Detail: fmt.Sprintf("chat %d action %d", plan.ID, n+1)})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *fakeApplier) requests() []apply.Request {

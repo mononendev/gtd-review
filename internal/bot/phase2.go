@@ -307,7 +307,7 @@ var outcomeLabels = []struct{ key, label string }{
 	{"noted", "noted"}, {"filed", "filed"}, {"someday", "someday"}, {"deleted", "deleted"},
 	{"done_now", "done now"}, {"kept", "kept"}, {"rescheduled", "rescheduled"}, {"next_set", "next set"},
 	{"activated", "activated"}, {"resolved", "resolved"}, {"followed_up", "followed up"}, {"captured", "to Inbox"},
-	{"skipped", "skipped"}, {"linked", "linked"}, {"unlinked", "unlinked"},
+	{"skipped", "skipped"}, {"linked", "linked"}, {"unlinked", "unlinked"}, {"actioned", "changed by chat"},
 }
 
 func wrapUpText(counts map[string]int, left int, closed bool) string {
@@ -516,11 +516,23 @@ func init() {
 		},
 		left:       leftAsItIs,
 		taskLaunch: true,
+		chat: ownTaskChat("An overdue task. Alex decides: do it today, give it a new date, move it to Someday/Maybe, " +
+			"or delete it."),
 	})
 	registerKind(store.ProposalNextCoverage, kindView{
 		text:    func(_ *Bot, p store.Proposal) string { return coverageText(p) },
 		buttons: func(_ *Bot, p store.Proposal, _ buttonOpts) []discordgo.MessageComponent { return coverageButtons(p) },
 		left:    leftAsItIs,
+		chat: func(_ *Bot, p store.Proposal) (chatScope, error) {
+			c, ok := parseCoverage(p)
+			if !ok {
+				return chatScope{}, errors.New("the stored item cannot be read")
+			}
+			return chatScope{
+				about:   "A project with no next action. Alex picks the task that gets the next label.",
+				taskIDs: optionIDs(c.Options), ops: chatTaskOps,
+			}, nil
+		},
 	})
 	registerComponent(verbKeep, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onApply(ctx, i, id, apply.KindKeepToday)

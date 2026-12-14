@@ -13,8 +13,6 @@ import (
 
 const discussPrompt = "Send your correction as your next message in this thread."
 
-const onlyInboxText = "Only Inbox items take corrections; use the buttons."
-
 func interactionUser(i *discordgo.Interaction) string {
 	switch {
 	case i.Member != nil && i.Member.User != nil:
@@ -234,6 +232,12 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 			return
 		}
 		p, err = b.st.ProposalByMessage(ctx, m.MessageReference.MessageID)
+		if errors.Is(err, store.ErrNotFound) { // a reply to a chat plan message goes to the plan's item
+			var plan store.ChatPlan
+			if plan, err = b.st.ChatPlanByMessage(ctx, m.MessageReference.MessageID); err == nil {
+				p, err = b.st.GetProposal(ctx, plan.ProposalID)
+			}
+		}
 		switch {
 		case err == nil:
 			routed = true
@@ -302,7 +306,7 @@ func (b *Bot) onMessage(ctx context.Context, m *discordgo.Message) {
 		return
 	}
 	if viewOf(p.Kind).item == nil {
-		b.reply(m, onlyInboxText)
+		b.chat(ctx, m, p, viaDiscuss)
 		return
 	}
 	defer b.lockProposal(p.ID)()

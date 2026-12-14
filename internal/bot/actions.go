@@ -120,6 +120,10 @@ func (b *Bot) showResult(channelID string, p store.Proposal, req apply.Request, 
 // resultButtons is the button row an apply result leaves on an item: Applied and Gone take the buttons away, Failed
 // leads with Retry (repeating req), Refused drops the apply button.
 func (b *Bot) resultButtons(p store.Proposal, req apply.Request, res apply.Result) []discordgo.MessageComponent {
+	// The plan message owns Retry, and the item keeps its normal buttons.
+	if req.Kind == apply.KindActions && (res.Status == apply.StatusFailed || res.Status == apply.StatusRefused) {
+		return b.buttons(p, buttonOpts{})
+	}
 	switch res.Status {
 	case apply.StatusFailed:
 		return b.buttons(p, buttonOpts{Retry: true, RetryKind: req.Kind, RetryDate: req.DueDate})
@@ -222,10 +226,6 @@ func (b *Bot) onDiscuss(ctx context.Context, i *discordgo.Interaction, proposalI
 	p, err = b.st.GetProposal(ctx, proposalID)
 	if err != nil {
 		b.lookupFailed(i, "item", err)
-		return
-	}
-	if viewOf(p.Kind).item == nil {
-		b.followup(i, onlyInboxText)
 		return
 	}
 	if !open(p.Status) {
@@ -355,7 +355,7 @@ func (b *Bot) revise(ctx context.Context, proposalID int64, text string) (reply 
 	}
 	item := viewOf(p.Kind).item
 	if item == nil {
-		return "", errors.New(onlyInboxText)
+		return "", errors.New("this item takes no corrections")
 	}
 	if !open(p.Status) {
 		return "", fmt.Errorf("the item is already %s", p.Status)

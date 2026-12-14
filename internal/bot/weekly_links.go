@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/store"
 	"github.com/mononendev/gtd-review/internal/vault"
 )
@@ -327,10 +329,40 @@ func (b *Bot) autoLinks(ctx context.Context, rev store.Review, rep vault.LinkRep
 
 func init() {
 	registerPhase(store.KindWeekly, 6, phase{name: "Vault links", prepare: linksPrepare})
-	registerKind(store.ProposalLinkEdit, kindView{text: linkEditText, buttons: linkEditButtons, left: "_not linked_"})
-	registerKind(store.ProposalDeadLink, kindView{text: deadLinkText, buttons: deadLinkButtons, left: "_not linked_"})
+	registerKind(store.ProposalLinkEdit, kindView{
+		text: linkEditText, buttons: linkEditButtons, left: "_not linked_",
+		chat: noTaskChat("Link fixes in a vault note that need no choice. Alex applies them or skips.",
+			[]string{proposer.ChatOpApplyLinkEdit, proposer.ChatOpCloseItem}),
+	})
+	registerKind(store.ProposalDeadLink, kindView{
+		text: deadLinkText, buttons: deadLinkButtons, left: "_not linked_",
+		chat: func(_ *Bot, p store.Proposal) (chatScope, error) {
+			d, ok := parseDeadLink(p)
+			if !ok {
+				return chatScope{}, errors.New("the stored item cannot be read")
+			}
+			sc := noTaskScope("A wikilink to a note that does not exist. Alex points it at one of the options, unlinks it, "+
+				"or skips.", []string{proposer.ChatOpRelink, proposer.ChatOpUnlink, proposer.ChatOpCloseItem})
+			for _, o := range d.Options {
+				sc.noteOptions = append(sc.noteOptions, o.Path)
+			}
+			return sc, nil
+		},
+	})
 	registerKind(store.ProposalOrphanNote, kindView{
 		text: orphanText, buttons: orphanButtons, left: "_not linked_",
+		chat: func(_ *Bot, p store.Proposal) (chatScope, error) {
+			o, ok := parseOrphan(p)
+			if !ok {
+				return chatScope{}, errors.New("the stored item cannot be read")
+			}
+			sc := noTaskScope("A vault note with no inbound link. Alex links it from one of the hub notes or skips.",
+				[]string{proposer.ChatOpLinkFrom, proposer.ChatOpCloseItem})
+			for _, h := range o.Hubs {
+				sc.noteOptions = append(sc.noteOptions, h.Path)
+			}
+			return sc, nil
+		},
 		retryRequest: func(p store.Proposal, req *apply.Request) {
 			if o, ok := parseOrphan(p); ok && o.Auto && len(o.Hubs) > 0 {
 				req.NotePath = o.Hubs[0].Path

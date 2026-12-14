@@ -8,6 +8,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"github.com/mononendev/gtd-review/internal/apply"
+	"github.com/mononendev/gtd-review/internal/proposer"
 	"github.com/mononendev/gtd-review/internal/store"
 )
 
@@ -74,7 +75,11 @@ func notesPrepare(b *Bot, ctx context.Context, rev store.Review) (func(ctx conte
 
 func init() {
 	registerPhase(store.KindWeekly, 5, phase{name: "Daily notes", prepare: notesPrepare})
-	registerKind(store.ProposalNotesCandidate, kindView{text: notesText, buttons: notesButtons, left: "_not added_"})
+	registerKind(store.ProposalNotesCandidate, kindView{
+		text: notesText, buttons: notesButtons, left: "_not added_",
+		chat: noTaskChat("A line from a recent daily note that may be an untracked action. Alex adds it as a task or skips it.",
+			[]string{proposer.ChatOpCreateTask, proposer.ChatOpCloseItem}),
+	})
 	registerComponent(verbToInbox, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onApply(ctx, i, id, apply.KindToInbox)
 	}})
