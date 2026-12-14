@@ -91,6 +91,18 @@ func (b *Bot) buttons(p store.Proposal, o buttonOpts) []discordgo.MessageCompone
 	return b.itemButtons(p, o)
 }
 
+// taskLaunchRow is the extra row of a taskLaunch item: Plan and Assist on its task, when plan sessions work. The
+// first row of these items can hold five buttons, so the launches get their own row.
+func taskLaunchRow(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
+	if !o.Plan {
+		return nil
+	}
+	return []discordgo.MessageComponent{row(
+		btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton),
+		btn("🤖 Assist", customID(verbAssist, p.ID), discordgo.PrimaryButton),
+	)}
+}
+
 // planPicker is the follow-up message of a Plan tap: the directory select (the launch's dir first and selected) and
 // the Launch button.
 func planPicker(l store.Launch, dirs []string) (string, []discordgo.MessageComponent) {
@@ -118,6 +130,7 @@ func planPicker(l store.Launch, dirs []string) (string, []discordgo.MessageCompo
 }
 
 // onPlan handles [🧭 Plan in omp]: it stores a pending launch and posts the directory picker in the review thread.
+// Inbox task and project items launch on their proposal; taskLaunch items launch on their task's title.
 func (b *Bot) onPlan(ctx context.Context, i *discordgo.Interaction, proposalID int64) {
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
@@ -125,7 +138,9 @@ func (b *Bot) onPlan(ctx context.Context, i *discordgo.Interaction, proposalID i
 		return
 	}
 	prop := parseProposal(p)
-	if p.Kind != store.ProposalInbox || prop == nil || (prop.Action != proposer.ActionTask && prop.Action != proposer.ActionProject) {
+	inboxLaunch := p.Kind == store.ProposalInbox && prop != nil &&
+		(prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject)
+	if !inboxLaunch && !viewOf(p.Kind).taskLaunch {
 		b.followup(i, "Plan sessions are for task and project items.")
 		return
 	}
@@ -139,12 +154,14 @@ func (b *Bot) onPlan(ctx context.Context, i *discordgo.Interaction, proposalID i
 		return
 	}
 	dir := dirs[0]
-	if prop.PlanDir != nil && slices.Contains(dirs, *prop.PlanDir) {
-		dir = *prop.PlanDir
-	}
 	request := p.RawContent
-	if prop.Title != nil && *prop.Title != "" {
-		request = *prop.Title
+	if inboxLaunch {
+		if prop.PlanDir != nil && slices.Contains(dirs, *prop.PlanDir) {
+			dir = *prop.PlanDir
+		}
+		if prop.Title != nil && *prop.Title != "" {
+			request = *prop.Title
+		}
 	}
 	rev, err := b.st.GetReview(ctx, p.ReviewID)
 	if err != nil {

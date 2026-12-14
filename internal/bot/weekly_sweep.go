@@ -54,7 +54,7 @@ func zombieButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent 
 		somedayBtn(p.ID),
 		deleteBtn(p.ID, "🗑 Delete"),
 	)
-	return []discordgo.MessageComponent{row(cs...)}
+	return append([]discordgo.MessageComponent{row(cs...)}, taskLaunchRow(p, o)...)
 }
 
 func parseNextMultiple(p store.Proposal) (coverageInfo, bool) {
@@ -108,7 +108,8 @@ func init() {
 				return zombieInfo{Project: n[t.ProjectID], Days: zombieDays(b.cfg.Now(), t)}
 			})
 		},
-		left: leftAsItIs,
+		left:       leftAsItIs,
+		taskLaunch: true,
 	})
 	registerKind(store.ProposalNextMultiple, kindView{
 		text: func(_ *Bot, p store.Proposal) string { return nextMultipleText(p) },

@@ -80,11 +80,11 @@ func staleText(b *Bot, p store.Proposal) string {
 	return truncate(text, maxItemText)
 }
 
-func staleButtons(p store.Proposal) []discordgo.MessageComponent {
-	return []discordgo.MessageComponent{row(
+func staleButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
+	return append([]discordgo.MessageComponent{row(
 		keepBtn(closeID(p.ID, store.OutcomeKept), "Keep"),
 		deleteBtn(p.ID, "🗑 Delete"),
-	)}
+	)}, taskLaunchRow(p, o)...)
 }
 
 // activateButtons is the button set of a Someday activation proposal: no Someday button, Retry first on failure.
@@ -122,13 +122,14 @@ func init() {
 	})
 	registerKind(store.ProposalSomedayStale, kindView{
 		text:    func(b *Bot, p store.Proposal) string { return staleText(b, p) },
-		buttons: func(_ *Bot, p store.Proposal, _ buttonOpts) []discordgo.MessageComponent { return staleButtons(p) },
+		buttons: func(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent { return staleButtons(p, o) },
 		restale: func(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 			return b.restaleInfo(ctx, rev, old, res, func(t todoist.Task, _ map[string]string) any {
 				return staleInfoFor(b.cfg.Now(), t)
 			})
 		},
-		left: leftAsItIs,
+		left:       leftAsItIs,
+		taskLaunch: true,
 	})
 	registerComponent(verbActivate, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 		b.onActivate(ctx, i, id)

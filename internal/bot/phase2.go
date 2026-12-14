@@ -338,7 +338,7 @@ func overdueButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent
 		somedayBtn(p.ID),
 		deleteBtn(p.ID, "🗑 Delete"),
 	)
-	return []discordgo.MessageComponent{row(cs...)}
+	return append([]discordgo.MessageComponent{row(cs...)}, taskLaunchRow(p, o)...)
 }
 
 func coverageButtons(p store.Proposal) []discordgo.MessageComponent {
@@ -514,7 +514,8 @@ func init() {
 		restale: func(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 			return b.restaleInfo(ctx, rev, old, res, func(t todoist.Task, n map[string]string) any { return overdueInfoFor(t, n) })
 		},
-		left: leftAsItIs,
+		left:       leftAsItIs,
+		taskLaunch: true,
 	})
 	registerKind(store.ProposalNextCoverage, kindView{
 		text:    func(_ *Bot, p store.Proposal) string { return coverageText(p) },

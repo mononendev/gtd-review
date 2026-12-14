@@ -23,6 +23,8 @@ type kindView struct {
 	item func(b *Bot, ctx context.Context, t todoist.Task) (review.Item, error)
 	// proposal marks rows whose JSON is a proposer.Proposal (parseProposal decodes it).
 	proposal bool
+	// taskLaunch marks review items about one Todoist task that offer Plan and Assist on it (taskLaunchRow).
+	taskLaunch bool
 	// left is the line under an open item when the review ends by Done.
 	left string
 	// retryRequest, when non-nil, fills a Retry request from the row (verbRetry's handler calls it after it parses

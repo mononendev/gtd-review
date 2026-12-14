@@ -216,6 +216,10 @@ with `gtd-review relay result`; the bot posts it with `✅ Apply` / `🗑 Discar
 it in the task description), appends profile facts to `10-Resources/Personal/Profile.md`, creates subtasks and adds a
 comment, through the normal stale guard and dry-run. Discard writes nothing. One assist session per task runs at a time.
 
+Review items about one task (overdue, zombie, stale Someday/Maybe and waiting-for) show `🧭 Plan in omp` and
+`🤖 Assist` on a second row while plan directories are available. Both launch on the task's title and leave the item
+open: tap Keep, Reschedule or another button to close it.
+
 Every assist and plan launch gets a relay: the session runs `gtd-review relay post|ask|result|done --launch <id>` on
 the VM. While any relay is open, the bot polls the VM every 10 s over the same SSH forced command and posts the
 messages in the launch's channel. A Discord reply to a `❓ … asks:` message goes back to the waiting `relay ask`. A

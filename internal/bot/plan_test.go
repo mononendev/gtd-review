@@ -282,6 +282,40 @@ func TestPlanLaunchFilesLaunchesAndComments(t *testing.T) {
 	}
 }
 
+func TestReviewTaskItemOffersPlanAndAssistAndStaysOpen(t *testing.T) {
+	e := newPlanEnv(t)
+	e.setupPhase2Data()
+	r := e.startThenFinishInbox()
+	p := e.phase2Item(r.ID, "o-a")
+	m := e.dc.msg(p.DiscordMessageID)
+	if len(m.Comps) != 2 || !slices.Equal(labels(m.Comps[1:]), []string{"🧭 Plan in omp", "🤖 Assist"}) {
+		t.Fatalf("rows = %v", buttonLabels(m.Comps))
+	}
+
+	msgID, id := e.tapPlan(p)
+	e.launchTap(msgID, customID(verbPlanLaunch, id))
+	e.click(testUser, customID(verbAssist, p.ID))
+	e.bot.Wait()
+
+	got := e.pl.launched()
+	if len(got) != 2 || got[0].Kind != store.LaunchKindPlan || got[0].Dir != "/home/u/homelab" || got[0].Title != "renew license" ||
+		got[1].Kind != store.LaunchKindAssist || got[1].Title != "assist: renew license" {
+		t.Fatalf("launches = %+v", got)
+	}
+	contains(t, got[1].Prompt, "https://app.todoist.com/app/task/o-a")
+	for _, req := range e.ap.requests() {
+		if req.ProposalID == p.ID {
+			t.Fatalf("a launch applied the item: %+v", req)
+		}
+	}
+	if c := e.ap.comments(); len(c) != 2 {
+		t.Fatalf("comments = %q", c)
+	}
+	if q, err := e.st.GetProposal(context.Background(), p.ID); err != nil || !open(q.Status) {
+		t.Fatalf("item = %+v, %v", q, err)
+	}
+}
+
 func TestPlanLaunchOfProjectDoesNotFile(t *testing.T) {
 	e := newPlanEnv(t)
 	e.addItem("t1", "big thing", projectProp("Big thing"), "")

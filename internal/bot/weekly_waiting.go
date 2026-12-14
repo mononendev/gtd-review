@@ -86,7 +86,7 @@ func waitingButtons(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageC
 		btn("✅ Resolved", customID(verbResolve, p.ID), discordgo.SuccessButton),
 		btn("➡ Next step…", customID(verbFollowUp, p.ID), discordgo.SecondaryButton),
 	)
-	return []discordgo.MessageComponent{row(cs...)}
+	return append([]discordgo.MessageComponent{row(cs...)}, taskLaunchRow(p, o)...)
 }
 
 // parseLabelInput splits the modal's labels on spaces and commas, drops a leading @ and lower-cases.
@@ -225,7 +225,8 @@ func init() {
 		restale: func(b *Bot, ctx context.Context, rev store.Review, old store.Proposal, res apply.Result) error {
 			return b.restaleInfo(ctx, rev, old, res, func(t todoist.Task, n map[string]string) any { return waitingInfoFor(t, n) })
 		},
-		left: leftAsItIs,
+		left:       leftAsItIs,
+		taskLaunch: true,
 		retryRequest: func(p store.Proposal, req *apply.Request) {
 			if w, ok := parseWaiting(p); ok && w.FollowUp != nil && req.Kind == apply.KindFollowUp {
 				req.Text, req.Labels = w.FollowUp.Text, w.FollowUp.Labels

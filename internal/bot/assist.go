@@ -26,16 +26,23 @@ const (
 )
 
 // onAssist handles [🤖 Assist]: it stores and claims an assist launch for the item and launches it at once, showing
-// the progress on a message in the review thread.
+// the progress on a message in the review thread. Inbox items launch on their assist offer; taskLaunch items launch
+// on their task's title, as /assist does without a request.
 func (b *Bot) onAssist(ctx context.Context, i *discordgo.Interaction, proposalID int64) {
 	p, err := b.st.GetProposal(ctx, proposalID)
 	if err != nil {
 		b.lookupFailed(i, "item", err)
 		return
 	}
+	var request string
 	prop := parseProposal(p)
-	if p.Kind != store.ProposalInbox || prop == nil || prop.Assist == nil ||
-		(prop.Action != proposer.ActionTask && prop.Action != proposer.ActionProject) {
+	switch {
+	case p.Kind == store.ProposalInbox && prop != nil && prop.Assist != nil &&
+		(prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject):
+		request = *prop.Assist
+	case viewOf(p.Kind).taskLaunch:
+		request = p.RawContent
+	default:
 		b.followup(i, "Assist is for task and project items with an assist suggestion.")
 		return
 	}
@@ -49,7 +56,7 @@ func (b *Bot) onAssist(ctx context.Context, i *discordgo.Interaction, proposalID
 		return
 	}
 	ins, err := b.st.InsertLaunch(ctx, store.Launch{
-		Kind: store.LaunchKindAssist, ProposalID: &p.ID, ReviewID: &p.ReviewID, Request: *prop.Assist,
+		Kind: store.LaunchKindAssist, ProposalID: &p.ID, ReviewID: &p.ReviewID, Request: request,
 		TodoistTaskID: p.TodoistTaskID, DiscordChannelID: rev.DiscordThreadID,
 	})
 	if errors.Is(err, store.ErrAssistRunning) {
