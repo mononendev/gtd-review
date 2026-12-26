@@ -11,19 +11,29 @@ concurrency:
 jobs:
   test-go:
     runs-on: [homelab]
+    strategy:
+      fail-fast: false   # a failure on one version shouldn't hide the result of the other
+      matrix:
+        postgres: [16, 18]   # production runs 16 and moves to 18; drop 16 when the move is final
     env:
       # A throwaway Postgres inside the job; each test gets its own schema. CI never touches the production database.
       GTD_REVIEW_TEST_PG: postgres://postgres:postgres@localhost:5432/gtd_review?sslmode=disable
       GTD_REVIEW_REQUIRE_PG: "1"
     steps:
       - uses: actions/checkout@v7
-      # The homelab runners are pods without a Docker daemon for `services:`, so Postgres comes from apt.
-      - name: Start Postgres
+      # The homelab runners are pods without a Docker daemon for `services:`, so Postgres comes from apt: the
+      # PostgreSQL project's repository, because the distribution has only one major version.
+      - name: Start Postgres ${{ matrix.postgres }}
+        env:
+          PG_MAJOR: ${{ matrix.postgres }}
         run: |
           sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-16 gcc >/dev/null
-          sudo pg_ctlcluster 16 main status >/dev/null || sudo pg_ctlcluster 16 main start
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-common ca-certificates >/dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "postgresql-$PG_MAJOR" gcc >/dev/null
+          sudo pg_ctlcluster "$PG_MAJOR" main status >/dev/null || sudo pg_ctlcluster "$PG_MAJOR" main start
           sudo -u postgres psql -q -c "ALTER USER postgres PASSWORD 'postgres'" -c "CREATE DATABASE gtd_review"
+          sudo -u postgres psql -At -c "SELECT version()"
       - name: Vet
         run: go vet ./...
       - name: Test
