@@ -55,8 +55,8 @@ All come from your cluster's secret store, not from this repo.
   sessions `agents-ssh-key`, `agents-known-hosts`.
 - `gtd-review-registry-pull`: pull secret for your image registry.
 
-CI needs no other secrets beyond what the `homelab` runners carry. The `test-go` job installs `postgresql-16`
-from apt and runs the tests against that throwaway server.
+CI needs no other secrets beyond what the `homelab` runners carry. The `test-go` job runs the tests once per
+PostgreSQL version, 16 and 18, against a throwaway server from the PostgreSQL apt repository.
 
 ## Discord mode
 
