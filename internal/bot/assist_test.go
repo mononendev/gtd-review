@@ -35,7 +35,7 @@ func strOpt(name, v string) *discordgo.ApplicationCommandInteractionDataOption {
 	return &discordgo.ApplicationCommandInteractionDataOption{Name: name, Type: discordgo.ApplicationCommandOptionString, Value: v}
 }
 
-func TestAssistButtonIsASecondRowOnlyWithAnAssistOffer(t *testing.T) {
+func TestAssistButtonShowsOnlyWithAnAssistOffer(t *testing.T) {
 	e := newPlanEnv(t)
 	e.addItem("t1", "find cardiologist", assistTask("Find cardiologist", "Find 3 cardiologists near you"), "")
 	e.addItem("t2", "plan garden", taskProp("Plan garden"), "")
@@ -45,7 +45,7 @@ func TestAssistButtonIsASecondRowOnlyWithAnAssistOffer(t *testing.T) {
 
 	m := e.dc.msg(ps[0].DiscordMessageID)
 	contains(t, m.Content, "🤖 Find 3 cardiologists near you")
-	if len(m.Comps) != 2 || !slices.Equal(labels(m.Comps[1:]), []string{"🤖 Assist"}) {
+	if len(m.Comps) != 2 || !slices.Equal(labels(m.Comps[1:]), []string{"🧭 Plan in omp", "🤖 Assist"}) {
 		t.Fatalf("rows = %v", buttonLabels(m.Comps))
 	}
 	if got := len(m.Comps[0].(discordgo.ActionsRow).Components); got != 5 {
@@ -55,7 +55,7 @@ func TestAssistButtonIsASecondRowOnlyWithAnAssistOffer(t *testing.T) {
 		t.Errorf("assist custom id = %q", got)
 	}
 	for _, p := range ps[1:] {
-		if m := e.dc.msg(p.DiscordMessageID); len(m.Comps) != 1 || strings.Contains(m.Content, "🤖") {
+		if m := e.dc.msg(p.DiscordMessageID); findButton(m.Comps, verbAssist+":") != "" || strings.Contains(m.Content, "🤖") {
 			t.Errorf("%s: rows = %v", p.RawContent, buttonLabels(m.Comps))
 		}
 	}

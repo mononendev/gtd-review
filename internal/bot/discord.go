@@ -37,6 +37,7 @@ const (
 	verbDiscuss      = "discuss"
 	verbSomeday      = "someday"
 	verbTrash        = "trash"
+	verbComplete     = "complete"
 	verbRetry        = "retry"
 	verbApplyAll     = "applyall"
 	verbNextPhase    = "nextphase"

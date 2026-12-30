@@ -91,6 +91,17 @@ func (b *Bot) buttons(p store.Proposal, o buttonOpts) []discordgo.MessageCompone
 	return b.itemButtons(p, o)
 }
 
+// taskRows is the button set of a taskLaunch item: its decision buttons, then taskLaunchRow. After a failed apply a
+// Retry row leads; it is a row of its own because the decisions can fill Discord's limit of five buttons.
+func taskRows(p store.Proposal, o buttonOpts, decisions ...discordgo.MessageComponent) []discordgo.MessageComponent {
+	var rows []discordgo.MessageComponent
+	if o.Retry {
+		rows = append(rows, row(retryBtn(p, o)))
+	}
+	rows = append(rows, row(decisions...))
+	return append(rows, taskLaunchRow(p, o)...)
+}
+
 // taskLaunchRow is the extra row of a taskLaunch item: Plan and Assist on its task when plan sessions work, then a
 // link to the task in Todoist. The first row of these items can hold five buttons, so these get their own row.
 func taskLaunchRow(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {

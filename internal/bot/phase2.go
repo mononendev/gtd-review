@@ -332,17 +332,13 @@ func wrapUpText(counts map[string]int, left int, closed bool) string {
 // ---- phase 2 buttons ----
 
 func overdueButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
-	var cs []discordgo.MessageComponent
-	if o.Retry {
-		cs = append(cs, retryBtn(p, o))
-	}
-	cs = append(cs,
+	return taskRows(p, o,
 		keepBtn(customID(verbKeep, p.ID), "Keep today"),
+		completeBtn(p.ID),
 		btn("Reschedule…", customID(verbResched, p.ID), discordgo.SecondaryButton),
 		somedayBtn(p.ID),
 		deleteBtn(p.ID, "🗑 Delete"),
 	)
-	return append([]discordgo.MessageComponent{row(cs...)}, taskLaunchRow(p, o)...)
 }
 
 func coverageButtons(p store.Proposal) []discordgo.MessageComponent {

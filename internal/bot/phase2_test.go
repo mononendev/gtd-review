@@ -245,10 +245,10 @@ func TestPhase2AutoStartsWhenInboxHasNoOpenItems(t *testing.T) {
 	if a.Kind != "overdue" || a.DiscordMessageID != e.dc.sentOrder[3] || b.DiscordMessageID != e.dc.sentOrder[4] {
 		t.Fatalf("rows = %+v %+v", a, b)
 	}
-	if got := labels(msgs[1].Comps); !slices.Equal(got, []string{"Keep today", "Reschedule…", "💤 Someday", "🗑 Delete", "Open in Todoist"}) {
+	if got := labels(msgs[1].Comps); !slices.Equal(got, []string{"Keep today", "✔ Complete", "Reschedule…", "💤 Someday", "🗑 Delete", "Open in Todoist"}) {
 		t.Fatalf("overdue buttons = %v", got)
 	}
-	want := []string{customID("keep", a.ID), customID("resched", a.ID), customID("someday", a.ID), customID("trash", a.ID)}
+	want := []string{customID("keep", a.ID), customID("complete", a.ID), customID("resched", a.ID), customID("someday", a.ID), customID("trash", a.ID)}
 	if got := customIDs(msgs[1].Comps[:1]); !slices.Equal(got, want) {
 		t.Fatalf("overdue ids = %v", got)
 	}
@@ -387,7 +387,7 @@ func TestRecurringRescheduleRefusalIsShown(t *testing.T) {
 	e.bot.Wait()
 	m := e.dc.msg(p.DiscordMessageID)
 	contains(t, m.Content, "❓ recurring task: change the date in Todoist")
-	if got := labels(m.Comps[:1]); !slices.Equal(got, []string{"Keep today", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
+	if got := labels(m.Comps[:1]); !slices.Equal(got, []string{"Keep today", "✔ Complete", "Reschedule…", "💤 Someday", "🗑 Delete"}) {
 		t.Fatalf("buttons = %v", got)
 	}
 }
@@ -401,8 +401,13 @@ func TestFailedRescheduleRetriesWithItsDate(t *testing.T) {
 	e.modal(testUser, customID(verbReschedModal, p.ID), "due_string", "2026-12-07")
 	e.bot.Wait()
 	m := e.dc.msg(p.DiscordMessageID)
-	if got := labels(m.Comps[:1]); got[0] != "🔁 Retry" || len(got) != 5 {
+	if got := labels(m.Comps); got[0] != "🔁 Retry" || len(got) != 7 {
 		t.Fatalf("buttons = %v", got)
+	}
+	for i, c := range m.Comps {
+		if n := len(c.(discordgo.ActionsRow).Components); n > 5 {
+			t.Errorf("row %d holds %d buttons, Discord allows 5", i, n)
+		}
 	}
 	retry := customIDs(m.Comps)[0]
 	if retry != customID(verbRetry, p.ID, "reschedule:2026-12-07") {
@@ -417,7 +422,15 @@ func TestFailedRescheduleRetriesWithItsDate(t *testing.T) {
 	}
 }
 
-func TestKeepTodaySomedayAndDeleteUseTheSharedKinds(t *testing.T) {
+func TestKeepTodayCompleteAndSomedayUseTheSharedKinds(t *testing.T) {
+	complete := newEnv(t)
+	complete.setupPhase2Data()
+	done := complete.phase2Item(complete.startThenFinishInbox().ID, "o-a")
+	complete.click(testUser, customID(verbComplete, done.ID))
+	complete.bot.Wait()
+	if reqs := complete.p2reqs(); len(reqs) != 1 || reqs[0].Kind != apply.KindComplete || reqs[0].ProposalID != done.ID {
+		t.Fatalf("complete requests = %+v", reqs)
+	}
 	e := newEnv(t)
 	e.setupPhase2Data()
 	r := e.startThenFinishInbox()
@@ -607,7 +620,7 @@ func TestStaleOverdueItemIsShownAgainWithFreshDue(t *testing.T) {
 
 	m := e.dc.msg(p.DiscordMessageID)
 	contains(t, m.Content, "changed in Todoist, re-proposed", "due 2026-11-25", "**renew license early**", "captured as “renew license”")
-	if got := labels(m.Comps[:1]); len(got) != 4 {
+	if got := labels(m.Comps[:1]); len(got) != 5 {
 		t.Fatalf("buttons = %v", got)
 	}
 	var stale, fresh2 int

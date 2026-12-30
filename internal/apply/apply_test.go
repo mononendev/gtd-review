@@ -894,10 +894,11 @@ func TestDryRunWritesNothing(t *testing.T) {
 			prop("note", func(p *proposer.Proposal) {
 				p.Note = &proposer.NoteProposal{Path: "10-Resources/a.md", Mode: "create", Title: "t", Body: "b"}
 			}), apply.Request{Kind: apply.KindApply}, "write_note:dry_run,delete:dry_run"},
-		"trash":   {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindTrash}, "delete:dry_run"},
-		"do_now":  {func() todoist.Task { return inbox("t1") }, prop("do_now", nil), apply.Request{Kind: apply.KindApply}, "close:dry_run"},
-		"keep":    {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindKeepToday}, "update_due:dry_run"},
-		"resched": {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindReschedule, DueDate: "2026-12-24"}, "update_due:dry_run"},
+		"trash":    {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindTrash}, "delete:dry_run"},
+		"do_now":   {func() todoist.Task { return inbox("t1") }, prop("do_now", nil), apply.Request{Kind: apply.KindApply}, "close:dry_run"},
+		"complete": {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindComplete}, "close:dry_run"},
+		"keep":     {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindKeepToday}, "update_due:dry_run"},
+		"resched":  {func() todoist.Task { return inbox("t1") }, nil, apply.Request{Kind: apply.KindReschedule, DueDate: "2026-12-24"}, "update_due:dry_run"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1331,6 +1332,46 @@ func TestResolve(t *testing.T) {
 	eq(t, "status", res.Status, apply.StatusApplied)
 	eq(t, "outcome", res.Outcome, "resolved")
 	eq(t, "writes", e.td.writes, []string{"close w"})
+}
+
+func TestCompleteClosesTheTaskWhateverTheProposalSays(t *testing.T) {
+	recurring := inbox("t1")
+	recurring.Due = &todoist.Due{String: "every week", Date: "2026-11-23", IsRecurring: true}
+	for name, c := range map[string]struct {
+		kind string
+		task todoist.Task
+		prop any
+	}{
+		"inbox trash proposal": {store.ProposalInbox, inbox("t1"), prop("trash", nil)},
+		"recurring overdue":    {store.ProposalOverdue, recurring, nil},
+		"zombie":               {store.ProposalZombie, inbox("t1"), nil},
+		"stale someday":        {store.ProposalSomedayStale, inbox("t1"), nil},
+		"someday activation":   {store.ProposalSomedayActivate, inbox("t1"), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			p := e.addRow(c.kind, &c.task, "", "x", c.prop)
+			res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindComplete})
+			eq(t, "status", res.Status, apply.StatusApplied)
+			eq(t, "outcome", res.Outcome, "done_now")
+			eq(t, "writes", e.td.writes, []string{"close t1"})
+			eq(t, "second tap", e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindComplete}).Status, apply.StatusDuplicate)
+			eq(t, "writes after second tap", len(e.td.writes), 1)
+		})
+	}
+}
+
+// A recurring task that was completed in Todoist has a new due date: a tap on the old message must not skip an occurrence.
+func TestCompleteOfAnAlreadyAdvancedRecurringTaskIsStale(t *testing.T) {
+	e := newEnv(t)
+	task := inbox("t1")
+	task.Due = &todoist.Due{String: "every week", Date: "2026-11-23", IsRecurring: true}
+	p := e.addRow(store.ProposalOverdue, &task, "", "x", nil)
+	task.Due = &todoist.Due{String: "every week", Date: "2026-12-07", IsRecurring: true}
+	e.td.tasks["t1"] = task
+	res := e.apply(config.WriteLive, apply.Request{ProposalID: p.ID, Kind: apply.KindComplete})
+	eq(t, "status", res.Status, apply.StatusStale)
+	eq(t, "writes", len(e.td.writes), 0)
 }
 
 func TestFollowUp(t *testing.T) {

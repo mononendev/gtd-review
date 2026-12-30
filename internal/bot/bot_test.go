@@ -112,13 +112,13 @@ func TestStartReviewLayout(t *testing.T) {
 		}
 	}
 	want := [][]string{
-		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 		{"✅ Done it", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 	}
 	for i, p := range ps {
 		if got := labels(e.dc.msg(p.DiscordMessageID).Comps); !slices.Equal(got, want[i]) {
@@ -153,7 +153,7 @@ func TestProposerFailureBecomesQuestionItem(t *testing.T) {
 	r := e.start()
 	p := e.proposals(r.ID)[0]
 	contains(t, e.dc.msg(p.DiscordMessageID).Content, "❓ proposer error")
-	if got := labels(e.dc.msg(p.DiscordMessageID).Comps); len(got) != 3 {
+	if got := labels(e.dc.msg(p.DiscordMessageID).Comps); len(got) != 4 {
 		t.Fatalf("buttons = %v", got)
 	}
 }
@@ -180,11 +180,18 @@ func TestApplyResultRendering(t *testing.T) {
 		{name: "failed", kind: apply.KindApply, status: store.StatusFailed, retryID: "retry:%d",
 			res:     apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "move", Status: "ok"}, {Step: "update", Status: "failed", Error: "HTTP 503"}}},
 			want:    []string{"move ✅, update ❌ (HTTP 503)", "tap Retry"},
-			buttons: []string{"🔁 Retry", "✏️ Discuss", "💤 Someday", "🗑 Trash"}},
+			buttons: []string{"🔁 Retry", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"}},
 		{name: "failed someday keeps its kind", kind: apply.KindSomeday, status: store.StatusFailed, retryID: "retry:%d:someday",
 			res:     apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "move", Status: "failed", Error: "boom"}}},
 			want:    []string{"move ❌ (boom)"},
-			buttons: []string{"🔁 Retry", "✏️ Discuss", "💤 Someday", "🗑 Trash"}},
+			buttons: []string{"🔁 Retry", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"}},
+		{name: "completed", kind: apply.KindComplete, status: store.StatusApplied,
+			res:  apply.Result{Status: apply.StatusApplied, Outcome: "done_now", Steps: []apply.StepResult{{Step: "close", Status: "ok"}}},
+			want: []string{"close ✅", "✅ applied · ✔ Complete"}},
+		{name: "failed complete keeps its kind", kind: apply.KindComplete, status: store.StatusFailed, retryID: "retry:%d:complete",
+			res:     apply.Result{Status: apply.StatusFailed, Steps: []apply.StepResult{{Step: "close", Status: "failed", Error: "boom"}}},
+			want:    []string{"close ❌ (boom)"},
+			buttons: []string{"🔁 Retry", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"}},
 		{name: "gone", kind: apply.KindApply, status: store.StatusGone,
 			res: apply.Result{Status: apply.StatusGone}, want: []string{"🫥 gone"}},
 	}
@@ -195,7 +202,7 @@ func TestApplyResultRendering(t *testing.T) {
 			r := e.start()
 			p := e.proposals(r.ID)[0]
 			e.ap.results[p.ID] = c.res
-			verb := map[apply.Kind]string{apply.KindApply: verbApply, apply.KindSomeday: verbSomeday, apply.KindTrash: verbTrash}[c.kind]
+			verb := map[apply.Kind]string{apply.KindApply: verbApply, apply.KindSomeday: verbSomeday, apply.KindTrash: verbTrash, apply.KindComplete: verbComplete}[c.kind]
 			e.click(testUser, customID(verb, p.ID))
 			e.bot.Wait()
 
@@ -260,7 +267,7 @@ func TestRefusedShowsProblemWithoutApply(t *testing.T) {
 
 	m := e.dc.msg(p.DiscordMessageID)
 	contains(t, m.Content, "❓ project Software already has next: X")
-	if got := labels(m.Comps); !slices.Equal(got, []string{"✏️ Discuss", "💤 Someday", "🗑 Trash"}) {
+	if got := labels(m.Comps); !slices.Equal(got, []string{"✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"}) {
 		t.Fatalf("buttons = %v", got)
 	}
 }

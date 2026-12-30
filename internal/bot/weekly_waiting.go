@@ -76,17 +76,12 @@ func waitingText(b *Bot, p store.Proposal) string {
 }
 
 func waitingButtons(_ *Bot, p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
-	var cs []discordgo.MessageComponent
-	if o.Retry {
-		cs = append(cs, retryBtn(p, o))
-	}
-	cs = append(cs,
+	return taskRows(p, o,
 		keepBtn(closeID(p.ID, store.OutcomeKept), "⏳ Still blocked"),
 		btn("📅 Follow up…", customID(verbResched, p.ID), discordgo.SecondaryButton),
 		btn("✅ Resolved", customID(verbResolve, p.ID), discordgo.SuccessButton),
 		btn("➡ Next step…", customID(verbFollowUp, p.ID), discordgo.SecondaryButton),
 	)
-	return append([]discordgo.MessageComponent{row(cs...)}, taskLaunchRow(p, o)...)
 }
 
 // parseLabelInput splits the modal's labels on spaces and commas, drops a leading @ and lower-cases.

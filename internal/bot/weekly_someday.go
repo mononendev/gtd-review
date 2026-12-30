@@ -76,10 +76,11 @@ func staleText(b *Bot, p store.Proposal) string {
 }
 
 func staleButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
-	return append([]discordgo.MessageComponent{row(
+	return taskRows(p, o,
 		keepBtn(closeID(p.ID, store.OutcomeKept), "Keep"),
+		completeBtn(p.ID),
 		deleteBtn(p.ID, "🗑 Delete"),
-	)}, taskLaunchRow(p, o)...)
+	)
 }
 
 // activateButtons is the button set of a Someday activation proposal: no Someday button, Retry first on failure.
@@ -91,7 +92,7 @@ func activateButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponen
 	case !o.NoApply && oneTap(p, parseProposal(p)):
 		cs = append(cs, btn("✅ Apply", customID(verbApply, p.ID), discordgo.SuccessButton))
 	}
-	cs = append(cs, discussBtn(p.ID), deleteBtn(p.ID, "🗑 Trash"))
+	cs = append(cs, completeBtn(p.ID), discussBtn(p.ID), deleteBtn(p.ID, "🗑 Trash"))
 	return []discordgo.MessageComponent{row(cs...)}
 }
 

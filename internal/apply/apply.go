@@ -33,6 +33,7 @@ const (
 	KindApply      Kind = "apply"      // the proposal's action: task | someday | note | trash | do_now (a capture: note)
 	KindSomeday    Kind = "someday"    // 💤 button, any item except a capture
 	KindTrash      Kind = "trash"      // 🗑 button, any item; on a capture it discards the capture and touches nothing
+	KindComplete   Kind = "complete"   // ✔ button, any item about one task: the task is already done, close it
 	KindKeepToday  Kind = "keep_today" // phase 2 overdue
 	KindReschedule Kind = "reschedule" // phase 2 overdue; Request.DueDate YYYY-MM-DD
 	KindSetNext    Kind = "set_next"   // phase 2 next coverage; Request.NextTaskID
@@ -264,7 +265,7 @@ func (s *service) run(ctx context.Context, p store.Proposal, req Request) (Resul
 				return s.refused(ctx, p, nil, fmt.Sprintf("due date %q is not YYYY-MM-DD", req.DueDate))
 			}
 		}
-	case KindResolve:
+	case KindResolve, KindComplete:
 	case KindFollowUp:
 		switch n := utf8.RuneCountInString(strings.TrimSpace(req.Text)); {
 		case n == 0:
@@ -573,6 +574,8 @@ func (s *service) plan(ctx context.Context, p store.Proposal, req Request, prop 
 		return s.planKeepNext(ctx, p, task)
 	case KindResolve:
 		return plan{outcome: store.OutcomeResolved, steps: []step{s.closeStep()}}, nil
+	case KindComplete:
+		return plan{outcome: "done_now", steps: []step{s.closeStep()}}, nil
 	case KindFollowUp:
 		return s.planFollowUp(ctx, req, task)
 	}

@@ -12,8 +12,8 @@ bot fetches the task again and refuses the write when the task changed after the
 
 ## Features
 
-- **Daily review** (`/review`, scheduled on weekdays): one message per Inbox item with *Apply*, *Discuss*, *Someday*
-  and *Trash* buttons. A second batch covers overdue tasks and projects without a `next` action. A midday nudge
+- **Daily review** (`/review`, scheduled on weekdays): one message per Inbox item with *Apply*, *Complete*, *Discuss*,
+  *Someday* and *Trash* buttons. A second batch covers overdue tasks and projects without a `next` action. A midday nudge
   reminds you of an open review; `/review-status` shows it.
 - **Weekly review** (`/weekly-review`, scheduled on Sundays): Inbox, next actions and projects, Someday/Maybe older
   than 90 days, waiting-for items, untracked actions in recent daily notes, vault link repair (mentions, dead links,

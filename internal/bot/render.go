@@ -249,6 +249,11 @@ func somedayBtn(id int64) discordgo.Button {
 	return btn("💤 Someday", customID(verbSomeday, id), discordgo.SecondaryButton)
 }
 
+// completeBtn closes the item's task in Todoist: it is already done.
+func completeBtn(id int64) discordgo.Button {
+	return btn("✔ Complete", customID(verbComplete, id), discordgo.SecondaryButton)
+}
+
 func deleteBtn(id int64, label string) discordgo.Button {
 	return btn(label, customID(verbTrash, id), discordgo.DangerButton)
 }
@@ -267,28 +272,39 @@ func (b *Bot) itemButtons(p store.Proposal, o buttonOpts) []discordgo.MessageCom
 func inboxButtons(p store.Proposal, o buttonOpts) []discordgo.MessageComponent {
 	var cs []discordgo.MessageComponent
 	prop := parseProposal(p)
+	doneIt := false // the apply button already completes the task
 	switch {
 	case o.Retry:
 		cs = append(cs, retryBtn(p, o))
 	case !o.NoApply && oneTap(p, prop):
 		label := "✅ Apply"
 		if prop.Action == proposer.ActionDoNow {
-			label = "✅ Done it"
+			label, doneIt = "✅ Done it", true
 		}
 		cs = append(cs, btn(label, customID(verbApply, p.ID), discordgo.SuccessButton))
 	}
-	cs = append(cs, discussBtn(p.ID))
-	if o.Plan && prop != nil && (prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject) {
-		cs = append(cs, btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton))
+	if !doneIt {
+		cs = append(cs, completeBtn(p.ID))
 	}
 	cs = append(cs,
+		discussBtn(p.ID),
 		somedayBtn(p.ID),
 		deleteBtn(p.ID, "🗑 Trash"),
 	)
 	rows := []discordgo.MessageComponent{row(cs...)}
-	if prop != nil && prop.Assist != nil && (prop.Action == proposer.ActionTask || prop.Action == proposer.ActionProject) {
-		// The first row holds Discord's limit of five buttons.
-		rows = append(rows, row(btn("🤖 Assist", customID(verbAssist, p.ID), discordgo.PrimaryButton)))
+	if prop == nil || (prop.Action != proposer.ActionTask && prop.Action != proposer.ActionProject) {
+		return rows
+	}
+	// The first row can hold Discord's limit of five buttons, so Plan and Assist get their own.
+	var launch []discordgo.MessageComponent
+	if o.Plan {
+		launch = append(launch, btn("🧭 Plan in omp", customID(verbPlan, p.ID), discordgo.SecondaryButton))
+	}
+	if prop.Assist != nil {
+		launch = append(launch, btn("🤖 Assist", customID(verbAssist, p.ID), discordgo.PrimaryButton))
+	}
+	if len(launch) > 0 {
+		rows = append(rows, row(launch...))
 	}
 	return rows
 }
@@ -321,6 +337,8 @@ func kindLabel(k apply.Kind) string {
 		return "💤 Someday"
 	case apply.KindTrash:
 		return "🗑 Trash"
+	case apply.KindComplete:
+		return "✔ Complete"
 	case apply.KindKeepToday:
 		return "📅 Keep today"
 	case apply.KindReschedule:

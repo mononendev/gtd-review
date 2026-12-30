@@ -110,10 +110,10 @@ func TestPlanButtonOnlyForTaskAndProjectWhenDirsExist(t *testing.T) {
 	r := e.start()
 	ps := e.proposals(r.ID)
 	want := [][]string{
-		{"✅ Apply", "✏️ Discuss", "🧭 Plan in omp", "💤 Someday", "🗑 Trash"},
-		{"✅ Apply", "✏️ Discuss", "🧭 Plan in omp", "💤 Someday", "🗑 Trash"},
-		{"✅ Apply", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
-		{"✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash", "🧭 Plan in omp"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash", "🧭 Plan in omp"},
+		{"✅ Apply", "✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
+		{"✔ Complete", "✏️ Discuss", "💤 Someday", "🗑 Trash"},
 	}
 	for i, p := range ps {
 		if got := buttonLabels(e.dc.msg(p.DiscordMessageID).Comps); !slices.Equal(got, want[i]) {

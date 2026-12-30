@@ -216,9 +216,13 @@ with `gtd-review relay result`; the bot posts it with `✅ Apply` / `🗑 Discar
 it in the task description), appends profile facts to `10-Resources/Personal/Profile.md`, creates subtasks and adds a
 comment, through the normal stale guard and dry-run. Discard writes nothing. One assist session per task runs at a time.
 
-Review items about one task (overdue, zombie, stale Someday/Maybe and waiting-for) have a second row: `🧭 Plan in omp`
+Review items about one task (overdue, zombie, stale Someday/Maybe and waiting-for) have a separate row: `🧭 Plan in omp`
 and `🤖 Assist` while plan directories are available, and an `Open in Todoist` link to the task. Plan and Assist
 launch on the task's title and leave the item open: tap Keep, Reschedule or another button to close it.
+
+`✔ Complete` closes the item's task in Todoist. Inbox, overdue, zombie, stale Someday/Maybe and Someday activation items
+have it. An Inbox item with `✅ Done it` and a waiting-for item with `✅ Resolved` do not: those buttons do the same. On a
+recurring task Todoist moves the due date to the next occurrence.
 
 Every assist and plan launch gets a relay: the session runs `gtd-review relay post|ask|result|done --launch <id>` on
 the VM. While any relay is open, the bot polls the VM every 10 s over the same SSH forced command and posts the

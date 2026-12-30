@@ -30,7 +30,7 @@ func (b *Bot) lookupFailed(i *discordgo.Interaction, what string, err error) {
 // open reports whether an item still takes taps and corrections.
 func open(status string) bool { return status == store.StatusProposed || status == store.StatusFailed }
 
-// onApply handles ✅, 💤, 🗑 and Keep today for one item.
+// onApply handles ✅, ✔, 💤, 🗑 and Keep today for one item.
 func (b *Bot) onApply(ctx context.Context, i *discordgo.Interaction, proposalID int64, kind apply.Kind) {
 	b.onApplyReq(ctx, i, apply.Request{ProposalID: proposalID, Kind: kind})
 }
@@ -475,7 +475,7 @@ func (b *Bot) recordTurns(ctx context.Context, proposalID int64, seed *proposer.
 
 func init() {
 	for verb, kind := range map[string]apply.Kind{
-		verbApply: apply.KindApply, verbSomeday: apply.KindSomeday, verbTrash: apply.KindTrash,
+		verbApply: apply.KindApply, verbSomeday: apply.KindSomeday, verbTrash: apply.KindTrash, verbComplete: apply.KindComplete,
 	} {
 		registerComponent(verb, componentHandler{run: func(b *Bot, ctx context.Context, i *discordgo.Interaction, id int64, _ string) {
 			b.onApply(ctx, i, id, kind)
